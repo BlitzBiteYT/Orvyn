@@ -200,7 +200,7 @@ def log(db, seq, action, task, details):
         if level == "detailed":
             if action in ("tested", "build.recorded"):
                 safe["command"] = (
-                    "local [arguments omitted]"
+                    details.get("command") or "local [arguments omitted]"
                     if details["source"] == "local"
                     else "import"
                 )
@@ -223,6 +223,15 @@ def log(db, seq, action, task, details):
     if not topic:
         return
     ref = f"T{task}" if task else "hub"
+    if action != "draft":
+        # Keep distinct approvals and stop scopes visible within the grouping interval.
+        ref += " · " + action
+        for key in ("worker", "schedule", "decision"):
+            value = details.get(key)
+            if type(value) == int or (
+                isinstance(value, str) and re.fullmatch(r"(?:all|[WRM][0-9]{2})", value)
+            ):
+                ref += " · " + str(value)
     now = int(time.time())
     for channel in CHANNELS:
         if not enabled(db, channel, topic):
@@ -321,7 +330,11 @@ def score(metrics, policy):
     value = (
         None
         if not total or set(missing) & set(policy["required"])
-        else round(sum(contributions.values()), 2)
+        else round(
+            sum(w * metrics[k] for k, w in weights.items() if metrics[k] is not None)
+            / total,
+            2,
+        )
     )
     return {
         "policy": policy,
@@ -353,6 +366,7 @@ def health(db, days=30):
     ]
     metrics = {}
     age = {}
+    evidence = {}
     for name, action in (("tests", "tested"), ("builds", "build.recorded")):
         sample = [c for c in checks if c["action"] == action]
         metrics[name] = (
@@ -361,6 +375,11 @@ def health(db, days=30):
             else None
         )
         age[name] = sample[-1]["created"] if sample else None
+        evidence[name] = {
+            "latest": sample[-1] if sample else None,
+            "passed": sum(bool(c["passed"]) for c in sample),
+            "failed": [c for c in sample if not c["passed"]],
+        }
     metrics["delivery"] = (
         100 * sum(t["state"] == "done" for t in approved) / len(approved)
         if approved
@@ -371,10 +390,31 @@ def health(db, days=30):
     for k in ("docs", "defects"):
         metrics[k] = signals.get(k)
         age[k] = signals.get("observed")
+    revision = approved[0]["revision"] if approved else None
+    if not revision or signals.get("revision") != revision:
+        metrics["docs"] = None
     from .scheduler import board
 
     result = {
         "period": [start, now],
+        "evidence": evidence,
+        "documents": [
+            {
+                "path": path,
+                "revision": rev,
+                "status": "missing"
+                if rev is None
+                else "current"
+                if rev == revision
+                else "outdated",
+            }
+            for path, rev in signals.get("documents", {}).items()
+        ],
+        "approvals": [
+            {"task": t["id"], "kind": "plan" if t["state"] == "draft" else "merge"}
+            for t in rows
+            if t["state"] in ("draft", "reviewed")
+        ],
         "scope": [
             {"id": t["id"], "goal": t["goal"], "revision": t["revision"]}
             for t in approved
@@ -401,8 +441,28 @@ def health(db, days=30):
         ],
         "queued": [t["id"] for t in approved if t["state"] == "approved"],
         "repairs": [dict(r) for r in db.execute("SELECT * FROM repairs")],
+        "period_failures": [
+            dict(r)
+            for r in db.execute(
+                """SELECT plan AS task, count(*) AS failures FROM events
+            WHERE action IN ('tested','build.recorded') AND json_extract(details,'$.passed')=0
+            AND CAST(strftime('%s',created) AS INTEGER)>=? GROUP BY plan""",
+                (start,),
+            )
+        ],
         "checks": checks,
         "observations": age,
+        "age_seconds": {
+            k: None
+            if v is None
+            else now
+            - (
+                v
+                if type(v) == int
+                else int(db.execute("SELECT strftime('%s',?)", (v,)).fetchone()[0])
+            )
+            for k, v in age.items()
+        },
         "quality": signals,
     }
     result.update(score(metrics, setting(db, "score", DEFAULT)))
@@ -410,8 +470,6 @@ def health(db, days=30):
 
 
 def deliver(db):
-    from .backup import snapshot
-
     if db.execute("SELECT 1 FROM triggers WHERE kind='report'").fetchone():
         with write(db, recover=True):
             db.execute("DELETE FROM triggers WHERE kind='report'")
@@ -420,12 +478,6 @@ def deliver(db):
                 (int(time.time()), json.dumps(health(db))),
             )
             event(db, "report.created")
-    if db.execute("SELECT 1 FROM triggers WHERE kind='backup'").fetchone():
-        try:
-            snapshot(db, automatic=True)
-        except (Problem, KeyError, ValueError, OSError, subprocess.SubprocessError):
-            with write(db, recover=True):
-                event(db, "backup.failed")
 
     for row in db.execute(
         "SELECT * FROM notices WHERE state='pending' LIMIT 8"

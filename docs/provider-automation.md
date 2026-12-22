@@ -2,7 +2,7 @@
 
 Use this runbook after [installing Orvyn](../README.md#install) or [backing up and upgrading](parallel.md#install-or-upgrade). Start with a disposable protected repository. Relay remains the default. Parallel Mode supports two to four active assignments. M01 plans and reviews, W01–W04 work independently and a paired R01 can fill a slot after the owner's single-use activation.
 
-See [Operations](operations.md) for emergency stops, scheduled launches and recovery. A scheduled pause or emergency interruption stays incomplete until a verified result, explicit handoff resolution or owner closure.
+See [Operations](operations.md) for emergency stops, scheduled launches and recovery. Any pause or emergency interruption stays incomplete until a verified result, explicit handoff resolution or owner closure.
 
 ## Choose a connector
 
@@ -125,7 +125,7 @@ orvyn context refresh W03 --session "$SESSION"
 
 1. At or above the limit, Orvyn records the flag and current running, launching and reporting attempts in one transaction. New offers, claims, starts and dispatches wait. A pending unclaimed offer stays pending. Reconcile reserved launches that have not actually started.
 2. Running work continues. Native automatic compaction remains available during the turn. After a flagged managed turn finishes, the controller requests native compaction at the turn boundary and looks for a completion event. A lower reading never clears a flag. Additional flagged participants join the same batch.
-3. Return verified checkpoints and confirm each attempt has finished or safely paused. For manual work record the next action with the checkpoint. Missing or moved commits, an active manager operation or a recovery hold block refresh. Resolve the missing evidence and run `orvyn context sync`. An owner can explicitly close abandoned inactive work with a reason. Closure grants no completion credit.
+3. Return verified checkpoints and confirm each attempt has finished. A pause or stopped recovery outcome requires a finished submission, `orvyn resolve "$RUN" --sha "$SHA"` for an owner-verified finished handoff, or an explicit closure. For manual work record the next action with the checkpoint. Missing or moved commits, an active manager operation or a recovery hold block refresh. Resolve the missing evidence and run `orvyn context sync`. An owner can explicitly close abandoned inactive work with a reason. Closure grants no completion credit.
 4. After verifying the batch, the hub archives only flagged Orvyn sessions and creates one fresh ID per predecessor in a single transaction. Other sessions retain their IDs. The scheduler can assign eligible work again. Native threads start on the next authorized launch, so refresh itself never spends quota or claims to have started a provider conversation. For an external client open a fresh conversation from the verified brief.
 
 `orvyn context history` and `orvyn report` are private owner data. Keep the state directory outside the checkout with mode 700. History includes attempts, branches, checkpoints, next steps, checks and provider references where available. No raw provider transcript is needed for handoff.

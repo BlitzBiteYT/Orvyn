@@ -102,6 +102,74 @@ class Shared(unittest.TestCase):
             "Implemented version flag",
         )
 
+    def test_collect_result_while_stopped_under_recovery(self):
+        p = self.p
+        self.pair("W01")
+        self.pair("W02")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        job = self.claim("W01", self.assign("W01"))
+        p.git("switch", "-qc", job["branch"], job["start"])
+        sha = p.commit(FIX)
+        p.stop(crash=True)
+        p.boot()
+        p.cli("stop", "all")
+        inbox = self.remote("W01", "inbox")
+        self.assertTrue(inbox["recovery_hold"])
+        self.assertEqual(inbox["pause_requested"], "emergency")
+        self.checkpoint("W01", job, sha)
+        result = ("result", job["run"], sha, "--stopped", "--evidence", p.plan)
+        self.remote("W02", *result, fail=True)
+        self.assertEqual(self.remote("W01", *result)["state"], "reporting")
+        self.remote("W01", *result, fail=True)
+        status = p.status()
+        self.assertTrue(status["recovery"])
+        self.assertIn("finished", status["operations"]["controls"][0]["status"])
+        p.cli(
+            "recover",
+            "--approve",
+            "--run",
+            job["run"],
+            "--outcome",
+            "running",
+            fail=True,
+        )
+        p.cli("recover", "--approve", "--run", job["run"], "--outcome", "finished")
+        status = p.status()
+        self.assertEqual(status["operations"]["stops"], ["all"])
+        self.assertEqual(status["task"]["state"], "paused")
+        self.assertEqual(status["task"]["checkpoint"], sha)
+        self.assertEqual(status["task"]["attempt"], 1)
+        self.assertFalse(status["recovery"])
+        self.assertEqual(len(json.loads(p.cli("report"))["worker_evidence"]), 1)
+
+    def test_worker_pause_does_not_complete_context_batch(self):
+        p = self.p
+        self.pair("W01")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        job = self.claim("W01", self.assign("W01"))
+        p.git("switch", "-qc", job["branch"], job["start"])
+        sha = p.commit(FIX)
+        p.cli(
+            "context",
+            "sample",
+            "W01",
+            "--session",
+            p.status()["context"]["sessions"][0]["session"],
+            "--run",
+            job["run"],
+            "--used",
+            "90",
+            "--window",
+            "100",
+        )
+        self.checkpoint("W01", job, sha)
+        self.remote("W01", "pause", job["run"], "--reason", "interrupted", "--stopped")
+        self.assertTrue(p.status()["context"]["hold"])
+        p.cli("resolve", job["run"], "--sha", sha)
+        self.assertFalse(p.status()["context"]["hold"])
+
     def test_handoff(self):
         p = self.p
         self.pair("W01")
@@ -503,9 +571,15 @@ class Shared(unittest.TestCase):
         with self.sql:
             self.sql.execute("UPDATE permissions SET expires=0")
         self.remote("W01", "elevated", fail=True)
+        self.remote("W01", "inspect", fail=True)
+        p.cli(*grant)
+        p.cli("priority", "T1", "7")
+        self.remote("W01", "elevated", fail=True)
+        self.assertEqual(p.status()["task"]["priority"], 7)
         p.cli(*grant)
         self.remote("W01", "elevated")
         self.remote("W01", "elevated", fail=True)
+        self.remote("W01", "inspect", fail=True)
         self.assertEqual(p.status()["task"]["priority"], 5)
         p.cli("permission", "W01", "development")
         ticket = self.assign("W01")

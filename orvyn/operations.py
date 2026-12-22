@@ -182,14 +182,17 @@ def emergency(db, scope, clear=False):
 
 
 def status(db):
+    from .accounts import SLOTS
     from .context import held
 
     stops = [r[0] for r in db.execute("SELECT scope FROM stops ORDER BY scope")]
     controls = []
     rows = db.execute("""SELECT p.id,p.worker,p.state,p.uncertain,c.pause,c.incomplete,
-        p.source,j.state job,j.cancel,m.last_seen FROM plans p JOIN controls c USING(run)
+        p.source,j.state job,j.observed,j.cancel,m.last_seen,
+        EXISTS(SELECT 1 FROM worker_evidence w WHERE w.run=p.run) returned FROM plans p JOIN controls c USING(run)
         LEFT JOIN jobs j USING(run) LEFT JOIN members m ON m.slot=p.worker
-        WHERE p.state NOT IN ('closed','done') AND (c.pause IS NOT NULL OR p.uncertain)""")
+        WHERE p.state NOT IN ('closed','done') AND (c.pause IS NOT NULL OR p.uncertain OR c.incomplete
+        OR ((SELECT recovery FROM hub) AND p.state IN ('running','reporting')))""")
     for r in rows:
         label = "confirmed stopped"
         if r["state"] in ACTIVE:
@@ -204,11 +207,28 @@ def status(db):
                 or r["job"] == "unknown"
             ):
                 label = "unreachable / uncertain"
+        if not r["uncertain"] and not r["pause"]:
+            label = {
+                "running": "confirmed running",
+                "reporting": "finished · awaiting result",
+            }.get(r["state"], label)
+        if r["uncertain"]:
+            if r["returned"] or (
+                r["observed"] and r["job"] in ("completed", "retrieved", "verified")
+            ):
+                label = "finished · awaiting reconciliation"
+            elif r["observed"] and r["job"] in ("failed", "interrupted", "stopped"):
+                label = "confirmed stopped · awaiting reconciliation"
+            elif r["observed"] and not r["cancel"]:
+                if r["job"] == "running":
+                    label = "confirmed running · awaiting reconciliation"
+                elif r["job"] == "pending":
+                    label = "provider pending · awaiting reconciliation"
         controls.append(
             {
                 "task": r["id"],
                 "worker": r["worker"],
-                "reason": r["pause"],
+                "reason": r["pause"] or ("incomplete" if r["incomplete"] else None),
                 "status": label,
                 "provider": r["job"],
             }
@@ -219,10 +239,22 @@ def status(db):
         "context": held(db),
         "controls": controls,
         "limits": list(limits(db)),
-        "waiting": {
-            r[0]: list(limits(db, r[0], True))
-            for r in db.execute("SELECT slot FROM members WHERE joined IS NOT NULL")
-        },
+        "duration_limit": [
+            dict(r)
+            for r in db.execute(
+                "SELECT scope,seconds FROM budgets WHERE seconds=(SELECT min(seconds) FROM budgets)"
+            )
+        ],
+        "waiting": {slot: list(limits(db, slot, True)) for slot in (*SLOTS, "M01")},
+        "scheduled_waits": [
+            dict(r)
+            for r in db.execute(
+                """SELECT s.task,s.worker,o.status FROM schedules s JOIN occurrences o ON o.schedule=s.id
+            WHERE s.enabled AND s.kind='work' AND o.status LIKE 'waiting%'
+              AND o.start<=? AND o.end>? ORDER BY s.id""",
+                (int(time.time()), int(time.time())),
+            )
+        ],
     }
 
 

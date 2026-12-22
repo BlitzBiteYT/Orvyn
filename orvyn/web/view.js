@@ -198,7 +198,7 @@ function providerLabel(task) {
   const stale = Date.now() / 1000 - job.observed > 300;
   return [
     name, job.cancel ? "Cancellation pending" : job.state,
-    new Date(job.observed * 1000).toLocaleTimeString(),
+    job.observed ? new Date(job.observed * 1000).toLocaleTimeString() : "Awaiting observation",
     stale && "Stale", job.compact && "Compaction " + job.compact,
   ].filter(Boolean).join(" · ");
 }
@@ -259,6 +259,8 @@ async function poll() {
       ...operations.stops.map(scope => "Emergency stop · " + scope),
       ...operations.controls.map(c => "T" + c.task + " · " + c.worker + " · " + c.status),
       ...operations.limits,
+      ...operations.scheduled_waits.map(w => "T" + w.task + " · " + w.worker + " · " + w.status),
+      ...operations.duration_limit.map(d => d.scope + " duration cap · " + d.seconds + "s"),
       mode === "relay" && tasks[0]?.reason
     ].filter(Boolean).join("  /  ");
     get("#inbox").hidden = !inbox.length;

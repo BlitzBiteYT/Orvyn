@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import secrets
 import time
 from pathlib import Path
@@ -194,6 +195,33 @@ def health(db, a):
                 ops.save(db, "score", p)
             if a.quality:
                 q = json.loads(text_file(a.quality))
+                require(type(q) == dict, "Invalid quality metrics.")
+                revision = db.execute(
+                    "SELECT max(id) FROM revisions WHERE state='approved'"
+                ).fetchone()[0]
+                documents = q.pop("documents", None)
+                if documents is not None:
+                    from .scheduler import path
+
+                    require(
+                        revision
+                        and type(documents) == dict
+                        and 1 <= len(documents) <= 100
+                        and "docs" not in q
+                        and all(
+                            path(k) == k
+                            and len(k) <= 256
+                            and (v is None or type(v) == int and 1 <= v <= revision)
+                            for k, v in documents.items()
+                        ),
+                        "Supply required document paths and revision numbers or null.",
+                    )
+                    q["docs"] = round(
+                        100
+                        * sum(v == revision for v in documents.values())
+                        / len(documents),
+                        2,
+                    )
                 require(
                     type(q) == dict
                     and set(q)
@@ -207,7 +235,7 @@ def health(db, a):
                         "minor",
                     }
                     and all(
-                        type(v) == int
+                        (type(v) == int or (k == "docs" and documents is not None))
                         and 0
                         <= v
                         <= (100 if k in ("docs", "defects", "coverage") else 1000000)
@@ -215,7 +243,11 @@ def health(db, a):
                     ),
                     "Invalid quality metrics.",
                 )
-                ops.save(db, "quality", dict(q, observed=int(time.time())))
+                if documents:
+                    q["documents"] = documents
+                ops.save(
+                    db, "quality", dict(q, revision=revision, observed=int(time.time()))
+                )
             event(db, "health.configured")
     if a.history:
         return json.dumps(
@@ -310,5 +342,7 @@ def standalone(a):
     if a.command == "backup":
         with backup.key_path().open("xb") as stream:
             stream.write(secrets.token_bytes(32))
+            stream.flush()
+            os.fsync(stream.fileno())
         return "Recovery key created. Keep an independent private copy."
     return backup.restore(a)

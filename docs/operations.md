@@ -12,7 +12,7 @@ orvyn stop all
 orvyn status --json
 ```
 
-Use `!` for all or `1` through `4` for W01 through W04 in the foreground terminal hub. In the interactive menu use S or ! for all and W to select a worker. The menu shortcuts !1 through !4 also work. CLI targets include M01 and R01. Ctrl+C exits the hub process. It does **not** cancel external work.
+In the foreground terminal hub, use `!` for all, `1` through `4` for W01 through W04, `r` for R01 or `m` for M01. In the interactive menu use S or ! for all and W to select a worker. The menu shortcuts !1 through !4 also work. CLI targets include M01 and R01. Ctrl+C exits the hub process. It does **not** cancel external work.
 
 The hub commits each stop and withdraws affected open offers before sending cancellation requests. Stops persist across shutdown. Even with the optional local PIN locked, the authenticated OS owner can assert a stop. New assignments, retries, affected provider starts and affected session replacements stay blocked. Other workers may continue under an individual stop. A launched App Server controller requests an interrupt for its exact turn. A recognized local Codex pane receives Ctrl+C. Check the pane and exit the TUI. A detached manager call, manually operated tool or remote Cloud run can continue. Cancel it at the provider and check its outcome. Inspect pending, confirmed and unreachable runs separately. An observation, a sent interrupt or silence cannot prove termination.
 
@@ -21,7 +21,16 @@ The hub commits each stop and withdraws affected open offers before sending canc
 3. After a crash restart `orvyn hub`. Inspect `orvyn status` and reconcile every uncertain run with `orvyn recover --approve --run "$RUN" --outcome stopped`. Use `running` only for confirmed live work without an applicable stop. Use `finished` for a paired result or retrieved provider result awaiting verification. With no uncertain runs use `orvyn recover --approve`. Recovery grants no plan, change or merge approval.
 4. Inspect remaining holds. Clear each reconciled scope explicitly with `orvyn clear-stop W01 --approve` and `orvyn clear-stop all --approve`. Disable unwanted schedules before releasing holds. A valid open window can dispatch immediately once eligible.
 
-At **90%** the first flag captures the active team and holds new assignments. Workers keep working. Subsequent lower readings never erase flags. All captured workers must finish, and M01 must finish active work. A window pause, duration stop or emergency interruption remains incomplete even with a checkpoint. Submit a finished result or explicitly accept a finished paused handoff with `orvyn resolve "$RUN" --sha "$SHA"`. Only the exact verified attempt checkpoint is eligible. Close abandoned work explicitly with `orvyn close 1 --reason "..."`. Run `orvyn context sync` to retry verification. Only flagged IDs rotate. See [Context Mode](provider-automation.md).
+During recovery a paired worker can still read the active assignment's `recovery_hold` and `pause_requested`, publish its checkpoint and report a stopped result. No new tickets are issued. For work without a managed provider, run these commands on the assigned device after pushing the commit and confirming the run has ended.
+
+```sh
+orvyn remote HOST checkpoint "$RUN" "$SHA" --next "Run checks" --summary "Implementation returned"
+orvyn remote HOST result "$RUN" "$SHA" --stopped --evidence ./result.txt
+```
+
+The hub verifies the branch and records private evidence in `report`. A returned result stays under review until the owner confirms `recover --approve --run "$RUN" --outcome finished`. This rechecks the commit and leaves the task paused for checks. For a provider job, use the provider sync flow and sync again after recovery to verify the published tree. The status report treats pre-crash activity as uncertain until fresh evidence arrives. A pending Cloud job may still be queued. Neither a result nor recovery approval clears an emergency stop.
+
+At **90%** the first flag captures the active team and holds new assignments. Workers keep working. Subsequent lower readings never erase flags. All captured workers must finish, and M01 must finish active work. A pause or stopped recovery outcome stays incomplete even with a checkpoint. This includes a manual pause, worker interruption, window pause, duration stop and emergency stop. Submit a finished result or explicitly accept a finished paused handoff with `orvyn resolve "$RUN" --sha "$SHA"`. Only the exact verified attempt checkpoint is eligible. Close abandoned work explicitly with `orvyn close 1 --reason "..."`. Run `orvyn context sync` to retry verification. Only flagged IDs rotate. See [Context Mode](provider-automation.md).
 
 ## Authorize a schedule
 
@@ -46,7 +55,7 @@ Only W01–W04 can be scheduled. Match the connector, identity, installation and
 
 - Choose `once` (default), `daily` or `weekly`. Windows include their start and exclude their end. Overnight windows use the next date. Recurrences preserve local wall time, skip nonexistent local times and use the first instance of an ambiguous time. List previews up to five windows with offsets and the last 100 occurrences.
 - One enabled window per task prevents contradictory policies. It also limits manual starts for that task. Disabling removes the restriction and withdraws pending offers. Active runs retain their original deadline. Competing tasks use priority then schedule ID, with fresh checks for slot, path, dependency, role, origin, context, budget, emergency and recovery holds.
-- The hub polls about once per second while awake. It records reservations with the assignment transaction. A missed window remains history. An open blocked window can become eligible later. The scheduler never blindly repeats an uncertain launch. An already reserved occurrence stays consumed after a cancellation or restart. A later occurrence can resume eligible paused work.
+- The hub polls about once per second while awake. It records reservations with the assignment transaction. A missed window remains history. An open blocked window can become eligible later. The scheduler never blindly repeats an uncertain launch. An already reserved occurrence stays consumed after a cancellation or restart. A later occurrence can resume eligible paused work. When the host sleeps across windows, the scheduler withdraws the expired SSH ticket and rechecks the queue for the current occurrence.
 - Both policies close dispatch at the end. `finish` lets existing work finish. `pause` requests a cooperative halt at the next safe checkpoint. Inspect status or the worker inbox, push and verify the checkpoint and confirm the stop. Automatic interruption is reserved for emergencies and duration limits. An uncooperative external runner can continue outside the window.
 
 ## Budgets and repair limits
@@ -60,7 +69,7 @@ orvyn budget list
 orvyn budget clear project
 ```
 
-Each set replaces that scope's caps. All enabled limits apply alongside Relay's one slot or the configured Parallel slots. Pending offers consume capacity. Seconds measure elapsed time per attempt from assignment. At the earliest duration cap the hub requests cancellation and requires reconciliation. View the binding scope in status, occurrence history and budget list.
+The terminal and dashboard display the shortest applicable duration cap and current schedule waits. Use `status --json` for the per-worker readings needed to release a wait. Each set replaces that scope's caps. All enabled limits apply alongside Relay's one slot or the configured Parallel slots. Pending offers consume capacity. Seconds measure elapsed time per attempt from assignment. At the earliest duration cap the hub requests cancellation and requires reconciliation. View the binding scope in status, occurrence history and budget list.
 
 Usage is the highest used percentage of the connected worker's last requested subscription windows. A missing, erroneous, reset or five-minute-old reading blocks dispatch. Unpaired labels have no reading. Refresh explicitly with `usage`. API spending uses separate owner-attested cumulative cents for each configured scope. Obtain actual billing figures and use `budget spent` for each scope. Refresh within five minutes. At or over the cap new execution waits. These are dispatch controls. Configure provider billing limits for hard enforcement during a run. Context occupancy never supplies a budget reading.
 
@@ -83,11 +92,11 @@ orvyn backup run --reason pre-update
 orvyn backup list
 ```
 
-Run keygen once. It refuses to overwrite a file. Use `backup run` for on-demand snapshots. Pre-update is an explicit trigger before changing software. Use `backup remove NAME` to remove a destination and `backup completion off` to disable completion snapshots. Configure Google Drive and private SFTP aliases separately with rclone, verify access and pin SSH host keys. The alias determines the actual backend. Only add destinations you control. No credentials belong in arguments.
+Run keygen once. Use an owner-only, regular 32-byte key file. Orvyn rejects symlinks, keys inside a Git checkout and keys under the state directory. It refuses to overwrite a file. Use `backup run` for on-demand snapshots. Pre-update is an explicit trigger before changing software. Use `backup remove NAME` to remove a destination and `backup completion off` to disable completion snapshots. Configure Google Drive and private SFTP aliases separately with rclone, verify access and pin SSH host keys. The alias determines the actual backend. Only add destinations you control. No credentials belong in arguments.
 
 The SQLite backup API captures a consistent copy. The hub strips device access, invitations, PIN records, cached usage, raw test commands and outputs, external delivery targets and file grants, then vacuums and checks the copy. Plans, roles, decisions, approvals, checks with outcomes, attempts, repair counters, stops, audit records and verified handoffs remain. Keep secrets out of project text and evidence. No software can reliably identify arbitrary passwords pasted into a draft. Terminal screens, private keys, Codex profiles, Git objects and worktrees are outside the snapshot.
 
-Pending backup triggers share one snapshot. AES-256-GCM authenticates the header and encrypts the database with a fresh nonce before delivery. The hub compares each delivered copy byte for byte and records failures independently. Manual partial failure returns a nonzero exit. Check delivery history after interruptions. Leave space for private staging and enough RAM for encryption and read-back. The portable snapshot limit is 128 MiB.
+Pending backup triggers share one snapshot. AES-256-GCM authenticates the header and encrypts the database with a fresh nonce before delivery. The hub compares each delivered copy byte for byte and records failures independently. Manual partial failure returns a nonzero exit. Preparation failures mark all configured destinations failed. If the hub loses a snapshot writer, the next backup cycle marks its pending deliveries interrupted and captures a fresh snapshot with the current destinations. Verified copies remain available. The backup worker runs separately from notification delivery. Check delivery history after interruptions. Leave space for private staging and enough RAM for encryption and read-back. The portable snapshot limit is 128 MiB.
 
 ### Verify and restore
 
@@ -105,7 +114,7 @@ Use a new empty private directory. Authentication, schema, SQLite integrity, for
 
 ## Restricted access and mobile control
 
-OS authentication remains mandatory. Optional `orvyn lock set --ttl 900` prompts privately for a PIN or password. Use `lock unlock` in the same shell, `lock now` or `lock remove`. Failed attempts incur increasing delays up to five minutes. Unlock expires by time and is tied to the parent process. It does not suspend an already running hub or invalidate its independent viewer. Never unlock in a mirrored pane.
+OS authentication remains mandatory. Optional `orvyn lock set --ttl 900` prompts privately for a PIN or password. Use `lock unlock` in the same shell, `lock now` or `lock remove`. Failed attempts incur increasing delays up to five minutes. Unlock expires by time and is tied to the parent process and OS session. Where procfs allows it, the binding also checks the controlling terminal, process start time and boot ID. An unavailable hidden prompt fails closed. It does not suspend an already running hub or invalidate its independent viewer. Never unlock in a mirrored pane.
 
 ```sh
 orvyn permission W01 read-only --task T1 --file src/api.py
@@ -115,7 +124,7 @@ orvyn audit --level detailed
 orvyn audit --after 50
 ```
 
-Use [restricted worker keys](shared-relay.md). Default development preserves the existing assignment workflow. A task filter limits new work to that task. Read-only blocks dispatch. The optional task grant exposes selected task and result metadata through `orvyn remote HOST inspect`. The owner can explicitly include one reviewed, ordinary UTF-8 Git file up to 64 KiB at the current base or checkpoint. No directory listings, symlinks or path selection by the caller. Check content yourself before granting access. Elevation permits exactly one predefined priority change to one approved queued task for up to one hour via `orvyn remote HOST elevated`. It confers no shell, Git, credential or approval privilege. Return to development explicitly after restricted use. Stop active work before changing its permissions. Use revocation for lost devices.
+Use [restricted worker keys](shared-relay.md). Default development preserves the existing assignment workflow. A task filter limits new work to that task. Read-only blocks dispatch. Pair the device before granting inspection access. Reissue inspection and elevated grants made before this audit update. The optional task grant is bound to that paired device and exposes selected task and result metadata through `orvyn remote HOST inspect`. The owner can explicitly include one reviewed, ordinary UTF-8 Git file up to 64 KiB at the current base or checkpoint. No directory listings, symlinks or path selection by the caller. Check content yourself before granting access. Elevation permits exactly one predefined priority change to one approved queued task for up to one hour via `orvyn remote HOST elevated`. A change to the task version invalidates a pending elevation. Using the grant or reaching its expiry also ends the accompanying inspection and file access. It confers no shell, Git, credential or approval privilege. Return to development explicitly after restricted use. Stop active work before changing its permissions. Use revocation for lost devices.
 
 Use a **different** OpenSSH Ed25519 or hardware-backed security key for mobile owner controls. Pin the host key out of band. Keep the private key on the authenticated phone and use the public key on the hub.
 
@@ -133,7 +142,7 @@ orvyn device revoke phone
 
 Remove the revoked authorized_keys line too. The fixed endpoint accepts only status, brief, inbox, stop, clear-stop, recover, approve, reject, priority, assign, cancel, schedule list and schedule disable. Review exact revision and commit IDs before approval. The gateway checks expiry and revocation for each request and again inside writes. Lifetime ranges from 60 seconds to 30 days. Never reuse a worker or interactive shell key. The read-only loopback dashboard uses a separate monitoring token. It has no command endpoint.
 
-Audit is local-owner only. Summary retains critical decisions and privilege events, standard includes operational details and detailed adds bounded changed paths on checkpoints and command categories with arguments omitted. Older events are labeled legacy. Use the sequence cursor for pages of up to 1,000 records. The private pilot `report` export includes raw project evidence and requires separate protection.
+Audit is local-owner only. Summary retains critical decisions and privilege events, standard includes operational details and detailed adds bounded changed paths on checkpoints and recognized command names with arguments omitted. Unknown executables appear as `local`. New check and build evidence excludes command arguments. Keep credentials out of test output, imported reports and other free text. Older events are labeled legacy. Use the sequence cursor for pages of up to 1,000 records. The private pilot `report` export includes raw project evidence and requires separate protection.
 
 ## Health, notifications and themes
 
@@ -167,8 +176,10 @@ Example `quality.json`
 {"coverage":88,"critical":0,"major":1,"minor":4,"overdue":2,"docs":80,"defects":75}
 ```
 
+To track individual required documents, replace `"docs":80` with `"documents":{"README.md":3,"docs/setup.md":2,"docs/install.md":null}` for approved revision P3. Values are the last approved revisions the owner verified, with null for a missing document. Orvyn derives the percentage current, marks outdated and missing paths, and excludes old documentation scores after a revision change until renewed. Reports include age in seconds, latest and failing evidence, outstanding approvals and period failures alongside persistent repair counters.
+
 Missing optional metrics are listed and the remaining weights are normalized. Missing required metrics produce insufficient data. Reports include individual contributions and measurement times. Scores never authorize work.
 
-Choose terminal, dashboard, android, discord or telegram for each of approval, blocked, failure, exhausted, refresh and completion. Terminal and dashboard default on. Duplicates within one minute are grouped. External messages contain only the event category and a hub or task reference. Use Termux:API with `termux-notification` for Android. For Discord set `ORVYN_DISCORD_WEBHOOK`, or for Telegram set `ORVYN_TELEGRAM_TOKEN` and `ORVYN_TELEGRAM_CHAT` privately in the hub environment. Keep runner environments isolated. Inspect sent, pending or failed deliveries using `inbox --channel CHANNEL`. Verify ambiguous sending states externally before retrying. Approvals always stay in the hub.
+Choose terminal, dashboard, android, discord or telegram for each of approval, blocked, failure, exhausted, refresh and completion. Terminal and dashboard default on. Duplicates within one minute are grouped. External messages contain the category and a short event reference. Separate approval stages and stop scopes have independent counts. Use Termux:API with `termux-notification` for Android. For Discord set `ORVYN_DISCORD_WEBHOOK`, or for Telegram set `ORVYN_TELEGRAM_TOKEN` and `ORVYN_TELEGRAM_CHAT` privately in the hub environment. Keep runner environments isolated. Inspect sent, pending or failed deliveries using `inbox --channel CHANNEL`. After a restart, an interrupted send becomes `unknown`. Check delivery externally before retrying. Approvals always stay in the hub.
 
 Themes support night, paper and contrast. Edit background, foreground and accent with six-digit hex colors. The minimum text contrast ratio is 4.5 to 1. Logos use 1–16 printable ASCII characters. Import accepts only these four JSON fields. Set `NO_COLOR=1` for a plain terminal. Mirrored panes preserve original terminal styles.

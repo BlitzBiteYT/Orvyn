@@ -193,8 +193,7 @@ def manager(db):
 def refresh_blocked(db):
     return db.execute("""SELECT 1 FROM stops WHERE scope='all'
         OR scope IN (SELECT worker FROM sessions WHERE flagged=1 AND archived IS NULL)
-        OR scope IN (SELECT worker FROM batch JOIN attempts USING(run))
-        UNION ALL SELECT 1 FROM batch JOIN controls USING(run) WHERE incomplete=1""").fetchone()
+        OR scope IN (SELECT worker FROM batch JOIN attempts USING(run))""").fetchone()
 
 
 def advance(db):
@@ -226,6 +225,14 @@ def advance(db):
                 ),
                 f"T{t['id']} needs a verified handoff or owner closure.",
             )
+            if t["captured"] == t["run"]:
+                require(
+                    not db.execute(
+                        "SELECT 1 FROM controls WHERE run=? AND incomplete=1",
+                        (t["run"],),
+                    ).fetchone(),
+                    f"T{t['id']} needs a finished result or explicit handoff resolution.",
+                )
             sha = t["saved"]
             if t["state"] == "done":
                 git.ancestor(cfg, sha, git.head(cfg, cfg["target"]))

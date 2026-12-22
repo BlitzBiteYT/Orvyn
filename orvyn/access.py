@@ -11,7 +11,9 @@ import shlex
 import subprocess
 import sys
 import time
+import warnings
 from contextvars import ContextVar
+from pathlib import Path
 
 from .operations import permission, save, setting
 from .store import Problem, event, home, require, write
@@ -30,14 +32,36 @@ def validate_device(db):
         actor.set("mobile/" + row[0])
 
 
+def private_prompt(prompt):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except (getpass.GetPassWarning, EOFError) as exc:
+            raise Problem("Use a private interactive terminal.") from exc
+
+
+def shell_id():
+    parent = os.getppid()
+    identity = [parent, os.getsid(0)]
+    # Linux and Termux may restrict individual procfs entries.
+    try:
+        fields = Path(f"/proc/{parent}/stat").read_text().rsplit(")", 1)[1].split()
+        identity.extend([fields[4], fields[19]])  # controlling TTY and start ticks
+        identity.append(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+    except (OSError, IndexError):
+        pass
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def local(db, a):
     if a.command == "stop":
         return  # authenticated OS owner can always assert a stop
     policy = setting(db, "unlock")
-    session = str(os.getppid())
+    session = shell_id()
     if a.command == "lock" and a.action == "unlock":
         require(policy, "No PIN configured.")
-        attempt = getpass.getpass("Owner PIN or password: ")
+        attempt = private_prompt("Owner PIN or password: ")
         with write(db, admin=True):
             policy = setting(db, "unlock")
             now = int(time.time())
@@ -65,10 +89,10 @@ def local(db, a):
     if a.command != "lock":
         return
     if a.action == "set":
-        value = getpass.getpass("New PIN or password: ")
+        value = private_prompt("New PIN or password: ")
         require(
             6 <= len(value) <= 512
-            and getpass.getpass("Confirm: ") == value
+            and private_prompt("Confirm: ") == value
             and 30 <= a.ttl <= 86400,
             "Use matching 6–512 characters and a 30–86400 second lifetime.",
         )
@@ -259,6 +283,21 @@ def grant(db, a):
                 not share or (t["checkpoint"] or t["base"]) == share["sha"],
                 "Task changed.",
             )
+        member = db.execute(
+            "SELECT binding FROM members WHERE slot=? AND joined IS NOT NULL",
+            (a.worker,),
+        ).fetchone()
+        require(not share or member, "Pair the worker before sharing files.")
+        save(
+            db,
+            "scope_" + a.worker,
+            {
+                "version": t["version"],
+                "device": hashlib.sha256(member[0].encode()).hexdigest(),
+            }
+            if member and a.task
+            else None,
+        )
         save(db, "file_" + a.worker, share)
         if a.level == "elevated":
             require(
@@ -293,18 +332,31 @@ def grant(db, a):
     return "Permission saved."
 
 
-def limited(db, m, msg):
-    from .workflow import change, current
+def inspect(db, binding):
+    from . import git
+    from .store import config
 
-    p = permission(db, m["slot"])
-    require(p and p["task"] and m["enabled"], "No task grant.")
-    t = current(db, p["task"])
-    if msg["action"] == "inspect":
-        from . import git
-        from .store import config
+    def authorize():
+        m = db.execute(
+            "SELECT * FROM members WHERE binding=? AND joined IS NOT NULL", (binding,)
+        ).fetchone()
+        require(m, "Unknown or revoked device.")
+        _, t = grant_scope(db, m)
+        return m, t, setting(db, "file_" + m["slot"])
 
+    with write(db):
+        _, t, share = authorize()
+        cfg = config(db)
+    text = None
+    if share:
+        text = git.git(cfg["repo"], "cat-file", "blob", share["blob"], raw=True).decode(
+            "utf8"
+        )
+    with write(db, lease=cfg["lease"]):
+        active, current, granted = authorize()
+        require(granted == share and current["id"] == t["id"], "Grant changed.")
         result = {
-            k: t[k]
+            k: current[k]
             for k in (
                 "id",
                 "goal",
@@ -315,22 +367,40 @@ def limited(db, m, msg):
                 "result",
             )
         }
-        share = setting(db, "file_" + m["slot"])
         if share:
-            result["file"] = dict(
-                share,
-                text=git.git(
-                    config(db)["repo"], "cat-file", "blob", share["blob"], raw=True
-                ).decode("utf8"),
-            )
-        event(db, "permission.inspected", task_id=t["id"], worker=m["slot"])
+            result["file"] = dict(share, text=text)
+        event(db, "permission.inspected", task_id=current["id"], worker=active["slot"])
         return result
+
+
+def grant_scope(db, m):
+    from .workflow import current
+
+    p = permission(db, m["slot"])
+    require(p and p["task"] and m["enabled"], "No task grant.")
+    t = current(db, p["task"])
+    scope = setting(db, "scope_" + m["slot"])
     require(
-        p["level"] == "elevated"
-        and p["expires"] > time.time()
-        and t["state"] == "approved",
-        "Expired or unsupported grant.",
+        scope and scope["device"] == hashlib.sha256(m["binding"].encode()).hexdigest(),
+        "Renew the grant for this device.",
     )
+    if p["level"] == "elevated":
+        require(
+            p["expires"] > time.time() and t["version"] == scope["version"],
+            "Expired or stale grant.",
+        )
+    return p, t
+
+
+def elevated(db, m):
+    from .operations import check_stop
+    from .workflow import change
+
+    check_stop(db, m["slot"])
+    p, t = grant_scope(db, m)
+    require(p["level"] == "elevated" and t["state"] == "approved", "Unsupported grant.")
+    save(db, "file_" + m["slot"], None)
+    save(db, "scope_" + m["slot"], None)
     change(
         db,
         t,
@@ -339,7 +409,7 @@ def limited(db, m, msg):
         details={"worker": m["slot"], "priority": p["priority"]},
     )
     db.execute(
-        "UPDATE permissions SET level='read-only',priority=NULL,expires=NULL WHERE worker=?",
+        "UPDATE permissions SET level='read-only',task=NULL,priority=NULL,expires=NULL WHERE worker=?",
         (m["slot"],),
     )
     return {"updated": t["id"]}

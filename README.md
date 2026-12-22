@@ -76,7 +76,7 @@ Activate that environment in each terminal. Parallel Mode needs Git 2.38+ for me
 | `orvyn context status` | Inspect session IDs, thresholds, readings and the active batch |
 | `orvyn context history --worker W01` | See private handoffs, previous attempts and check references |
 
-The first validated reading at **90%** holds new assignments while the whole team finishes. Only flagged sessions rotate after checkpoint verification and any required recovery approval. Use `orvyn context set --threshold 85` to change the default, or add `--worker W03` for a worker override. Without reliable telemetry, context stays unknown and you can request a refresh manually.
+The first validated reading at **90%** holds new assignments while the whole team finishes. Only flagged sessions rotate after the entire batch has returned verified outcomes and the owner has approved any recovery. If a paused handoff is finished, confirm its exact checkpoint with `orvyn resolve "$RUN" --sha "$SHA"`. Use `orvyn context set --threshold 85` to change the default, or add `--worker W03` for a worker override. Without reliable telemetry, context stays unknown and you can request a refresh manually.
 
 ## Use a real project in Relay Mode
 

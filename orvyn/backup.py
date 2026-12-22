@@ -27,9 +27,16 @@ def key_path():
         path,
         "Set ORVYN_BACKUP_KEY to a private key file outside the state and backup directories.",
     )
-    path = Path(path).expanduser().resolve()
+    path = Path(path).expanduser()
+    require(not path.is_symlink(), "Use a regular recovery key file.")
+    path = path.resolve()
     require(
-        not path.is_relative_to(home()), "Keep recovery material outside ORVYN_HOME."
+        not path.is_relative_to(home())
+        and not any(
+            (parent / ".git" / "HEAD").is_file() or (parent / ".git").is_file()
+            for parent in path.parents
+        ),
+        "Keep recovery material outside ORVYN_HOME and Git checkouts.",
     )
     return path
 
@@ -42,25 +49,53 @@ def cipher():
             "Install the backup extra or Termux python-cryptography."
         ) from exc
     key = key_path()
-    info = key.stat()
-    require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_size == 32
-        and info.st_uid == os.getuid()
-        and not info.st_mode & 0o077,
-        "Expected a private 32-byte owner key.",
-    )
-    return AESGCM(key.read_bytes())
+    with os.fdopen(
+        os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
+        info = os.fstat(stream.fileno())
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_size == 32
+            and info.st_uid == os.getuid()
+            and not info.st_mode & 0o077,
+            "Expected a private 32-byte owner key.",
+        )
+        return AESGCM(stream.read(32))
 
 
 def verify(db):
+    from .migrations import migrate
+    from .store import SCHEMA, SHARED_SCHEMA
+
+    db.execute("PRAGMA trusted_schema=OFF")
     require(
         db.execute("PRAGMA user_version").fetchone()[0] == 5
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
     )
+    # A valid SQLite file with the right user_version can still lack safety tables.
+    with closing(sqlite3.connect(":memory:")) as template:
+        template.executescript(SCHEMA)
+        migrate(template, SHARED_SCHEMA)
+        for (table,) in template.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ):
+            required = {r[1] for r in template.execute(f"PRAGMA table_info({table})")}
+            present = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+            require(required <= present, "Incomplete snapshot schema.")
     config(db)
+    require(
+        not db.execute("""SELECT 1 FROM devices
+        UNION ALL SELECT 1 FROM members WHERE binding IS NOT NULL OR fingerprint IS NOT NULL OR joined IS NOT NULL
+        UNION ALL SELECT 1 FROM offers WHERE binding IS NOT NULL OR state='pending'
+        UNION ALL SELECT 1 FROM permissions WHERE level='elevated'
+        UNION ALL SELECT 1 FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%'
+        UNION ALL SELECT 1 FROM destinations
+        UNION ALL SELECT 1 FROM routes WHERE enabled AND channel NOT IN ('terminal','dashboard')
+        UNION ALL SELECT 1 FROM plans p LEFT JOIN controls c USING(run) WHERE p.run IS NOT NULL AND c.run IS NULL""").fetchone(),
+        "Snapshot retains capabilities or lacks run controls.",
+    )
 
 
 def export(db, path):
@@ -71,12 +106,13 @@ def export(db, path):
         copy.executescript("""
           UPDATE hub SET lease=NULL;
           DELETE FROM devices;
-          DELETE FROM settings WHERE name='unlock' OR name LIKE 'file_%';
+          DELETE FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%';
           UPDATE schedules SET enabled=0 WHERE via='ssh';
           UPDATE permissions SET task=NULL WHERE level!='development';
           DELETE FROM spending;
           DELETE FROM worker_evidence;
           DELETE FROM destinations;
+          DELETE FROM deliveries WHERE state='pending';
           DELETE FROM triggers;
           UPDATE routes SET enabled=0 WHERE channel NOT IN ('terminal','dashboard');
           DELETE FROM notices WHERE channel NOT IN ('terminal','dashboard');
@@ -99,7 +135,7 @@ def export(db, path):
 def remote_path(value):
     require(
         re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*:[a-zA-Z0-9_./ -]*", value)
-        and ".." not in value.split("/"),
+        and ".." not in value.partition(":")[2].split("/"),
         "Use a preconfigured rclone remote:path.",
     )
     return value
@@ -126,7 +162,8 @@ def publish(dest, name, data, file):
             os.link(out.name, root / name)
         require((root / name).read_bytes() == data, "Backup read-back failed.")
     else:
-        remote = remote_path(dest["path"]).rstrip("/") + "/" + name
+        root = remote_path(dest["path"])
+        remote = root + ("" if root.endswith((":", "/")) else "/") + name
         transfer(file, remote)
         check = file.with_suffix("." + dest["name"] + ".check")
         transfer(remote, check)
@@ -138,8 +175,20 @@ def snapshot(db, automatic=False, reason="manual"):
         (home() / "backup.lock").open("a+") as lock,
         tempfile.TemporaryDirectory(dir=home()) as folder,
     ):
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if automatic else 0))
+        except BlockingIOError:
+            return None  # a concurrent snapshot owns its pending deliveries
+        name = f"orvyn-{int(time.time())}-{secrets.token_hex(6)}.ovb"
         with write(db, admin=True):
+            # Only the holder of backup.lock can declare an interrupted snapshot.
+            if db.execute(
+                "UPDATE deliveries SET state='interrupted' WHERE state='pending'"
+            ).rowcount:
+                db.execute(
+                    "INSERT OR IGNORE INTO triggers VALUES('backup','interrupted')"
+                )
+                event(db, "backup.failed", state="interrupted")
             pending = [
                 r[0]
                 for r in db.execute("SELECT reason FROM triggers WHERE kind='backup'")
@@ -150,19 +199,40 @@ def snapshot(db, automatic=False, reason="manual"):
             destinations = db.execute(
                 "SELECT * FROM destinations ORDER BY name"
             ).fetchall()
+            db.executemany(
+                "INSERT INTO deliveries VALUES(?,?,'pending')",
+                [(name, d["name"]) for d in destinations],
+            )
             event(db, "backup.requested", state=reason)
-        require(destinations, "Configure a backup destination.")
-        aes = cipher()
-        nonce = secrets.token_bytes(12)
-        plain = Path(folder) / "snapshot"
-        export(db, plain)
-        require(
-            plain.stat().st_size <= LIMIT, "Database exceeds portable backup limit."
-        )
-        data = HEADER + nonce + aes.encrypt(nonce, plain.read_bytes(), HEADER)
-        name = f"orvyn-{int(time.time())}-{secrets.token_hex(6)}.ovb"
-        file = Path(folder) / name
-        file.write_bytes(data)
+        try:
+            require(destinations, "Configure a backup destination.")
+            key = key_path()
+            require(
+                not key.is_relative_to(Path(config(db)["repo"]))
+                and not any(
+                    d["kind"] == "local"
+                    and key.is_relative_to(Path(d["path"]).resolve())
+                    for d in destinations
+                ),
+                "Keep recovery material outside the project and backup destinations.",
+            )
+            aes = cipher()
+            nonce = secrets.token_bytes(12)
+            plain = Path(folder) / "snapshot"
+            export(db, plain)
+            require(
+                plain.stat().st_size <= LIMIT, "Database exceeds portable backup limit."
+            )
+            data = HEADER + nonce + aes.encrypt(nonce, plain.read_bytes(), HEADER)
+            file = Path(folder) / name
+            file.write_bytes(data)
+        except (Problem, OSError, ValueError, sqlite3.Error):
+            with write(db, admin=True):
+                db.execute(
+                    "UPDATE deliveries SET state='failed' WHERE snapshot=?", (name,)
+                )
+                event(db, "backup.failed", state="preparation")
+            raise
         results = {}
         for dest in destinations:
             try:
@@ -173,7 +243,8 @@ def snapshot(db, automatic=False, reason="manual"):
             results[dest["name"]] = state
             with write(db, admin=True):
                 db.execute(
-                    "INSERT INTO deliveries VALUES(?,?,?)", (name, dest["name"], state)
+                    "UPDATE deliveries SET state=? WHERE snapshot=? AND destination=?",
+                    (state, name, dest["name"]),
                 )
                 event(db, "backup." + state)
         result = json.dumps(

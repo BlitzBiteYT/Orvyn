@@ -124,6 +124,7 @@ def event(db, action, *, task_id=None, **details):
     # Never copy invitations or raw free-form operator input into history.
     private = {
         "ticket",
+        "command",
         "fingerprint",
         "cloud",
         "reason",
@@ -134,7 +135,7 @@ def event(db, action, *, task_id=None, **details):
         "changed_paths",
     }
     history = {k: v for k, v in details.items() if k not in private}
-    if action == "worker.result":
+    if action in ("worker.result", "worker.returned"):
         history.pop("evidence", None)
         db.execute(
             "INSERT OR REPLACE INTO worker_evidence VALUES(?,?)",
@@ -150,6 +151,10 @@ def event(db, action, *, task_id=None, **details):
 def hold_recovery(db):
     db.execute(
         "UPDATE plans SET uncertain=1,version=version+1 WHERE state IN ('running','launching','reporting')"
+    )
+    # A pre-crash observation cannot establish current provider liveness.
+    db.execute(
+        "UPDATE jobs SET observed=NULL WHERE run IN (SELECT run FROM plans WHERE uncertain=1)"
     )
     db.execute("UPDATE hub SET recovery=1")
 
@@ -221,6 +226,7 @@ def serve(db):
             )
             if hold:
                 hold_recovery(db)
+            db.execute("UPDATE notices SET state='unknown' WHERE state='sending'")
             db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)
         stops = [r[0] for r in db.execute("SELECT scope FROM stops")]
@@ -234,7 +240,7 @@ def serve(db):
         from .windows import service
 
         stop = threading.Event()
-        for kind in ("delivery", "limits", "schedule"):
+        for kind in ("delivery", "limits", "schedule", "backup"):
             threading.Thread(target=service, args=(stop, kind), daemon=True).start()
         try:
             if sys.stdout.isatty():
@@ -294,6 +300,8 @@ def monitor(db):
                 rows[0] = theme["logo"] + " " + rows[0]
                 if op["stops"]:
                     rows.insert(1, "STOP · " + ", ".join(op["stops"]))
+                for item in op["controls"] + op["scheduled_waits"]:
+                    rows.append(f"T{item['task']} {item['worker']} · {item['status']}")
                 for msg in inbox(db, "terminal")[:5]:
                     rows.append(f"{msg['topic']} · {msg['ref']} ×{msg['count']}")
                 rows += ["", "ACTIVITY"]
@@ -302,6 +310,7 @@ def monitor(db):
                 rows += [
                     "",
                     "! Stop all · 1–4 Stop W01–W04",
+                    "r Stop R01 · m Stop M01",
                     "Ctrl+C stops the hub.",
                 ]
                 safe = [
@@ -317,8 +326,14 @@ def monitor(db):
                 from .operations import emergency
 
                 key = os.read(sys.stdin.fileno(), 1)
-                if key in (b"!", b"1", b"2", b"3", b"4"):
-                    emergency(db, "all" if key == b"!" else "W0" + key.decode())
+                scopes = {
+                    b"!": "all",
+                    b"r": "R01",
+                    b"m": "M01",
+                    **{str(i).encode(): f"W0{i}" for i in range(1, 5)},
+                }
+                if key in scopes:
+                    emergency(db, scopes[key])
                     previous = None
     finally:
         if original:

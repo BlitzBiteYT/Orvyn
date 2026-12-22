@@ -4,6 +4,7 @@ import json
 import subprocess
 import tempfile
 from contextlib import nullcontext
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import git, github, scheduler
@@ -11,7 +12,35 @@ from . import workflow as wf
 from .store import Problem, home, require, tasks
 
 
-def test(cfg, args, sha, *, isolated=False):
+def redacted_command(argv):
+    # Even executable paths can be sensitive. Retain known tool names only.
+    program = Path(argv[0]).name
+    if program not in {
+        "python",
+        "python3",
+        "pytest",
+        "ruff",
+        "node",
+        "npm",
+        "pnpm",
+        "yarn",
+        "make",
+        "cmake",
+        "go",
+        "cargo",
+        "gradle",
+        "gradlew",
+        "mvn",
+        "sh",
+        "bash",
+        "true",
+        "false",
+    }:
+        program = "local"
+    return program + " [arguments omitted]"
+
+
+def test(db, cfg, t, args, sha, *, isolated=False):
     argv = args.argv
     if args.file:
         require(
@@ -37,6 +66,9 @@ def test(cfg, args, sha, *, isolated=False):
     )
     with workspace as repo, tempfile.TemporaryFile(dir=home()) as log:
         git.clean_at(repo, sha)
+        # Isolation and Git verification can take time. Check again at launch.
+        with wf.commit(db, cfg, t, guarded=True):
+            pass
         result = subprocess.run(
             argv,
             check=False,
@@ -49,7 +81,7 @@ def test(cfg, args, sha, *, isolated=False):
         log.seek(max(0, log.tell() - 24000))
         return (
             "local",
-            json.dumps(argv),
+            redacted_command(argv),
             log.read().decode(errors="replace"),
             result.returncode == 0,
         )
@@ -129,7 +161,7 @@ def prepare(db, args):
     require(wf.parallel(cfg), "Candidates require Parallel Mode.")
     sha = t["candidate"] or git.candidate(cfg, t)
     git.verify(cfg, t)
-    with wf.commit(db, cfg, t):
+    with wf.commit(db, cfg, t, guarded=True):
         wf.change(
             db,
             t,
@@ -199,7 +231,7 @@ def record(db, args):
         require(args.sha == t["candidate"], "Specify the exact candidate SHA.")
     if t[kind]:
         # An interrupted rerun must not leave an earlier pass authorizing a merge.
-        with wf.commit(db, cfg, t):
+        with wf.commit(db, cfg, t, guarded=True):
             wf.change(
                 db,
                 t,
@@ -210,7 +242,7 @@ def record(db, args):
             )
             t = wf.current(db, t["id"])
     if kind == "build":
-        source, command, output, passed = test(cfg, args, args.sha)
+        source, command, output, passed = test(db, cfg, t, args, args.sha)
         evidence = {"command": command, "output": output}
     else:
         try:
@@ -233,7 +265,7 @@ def record(db, args):
         )
         output = f"PR #{evidence['pr']} · {source}"
     git.verify(cfg, t)
-    with wf.commit(db, cfg, t):
+    with wf.commit(db, cfg, t, guarded=True):
         i = db.execute(
             """INSERT INTO integrations(task,run,head,target,candidate,kind,source,passed,evidence)
                          VALUES(?,?,?,?,?,?,?,?,?)""",
@@ -260,6 +292,7 @@ def record(db, args):
                 "evidence": i,
                 "passed": passed,
                 "source": source,
+                "command": command if kind == "build" else None,
                 "candidate": t["candidate"],
             },
         )

@@ -17,6 +17,7 @@ def change(db, t, action, *, details=None, **fields):
         "paused",
         "worker.pause",
         "worker.result",
+        "worker.returned",
         "checkpoint",
     ):
         require(
@@ -59,6 +60,8 @@ def change(db, t, action, *, details=None, **fields):
     if action in ("assign.approved", "handoff.approved"):
         windows.reserve(db, t["id"])
     if fields.get("state") == "paused":
+        # A paused checkpoint establishes progress, never a finished assignment.
+        db.execute("UPDATE controls SET incomplete=1 WHERE run=?", (t["run"],))
         # A stop acknowledgement can race the timer tick, particularly on wake.
         db.execute(
             """UPDATE controls SET incomplete=1,pause='checkpoint'
@@ -97,7 +100,7 @@ def select(db, args, *states, attempt=True):
             not t["decision"] or args.command == "refresh",
             "Resolve the major change first.",
         )
-        if args.command in ("check", "build", "candidate", "review", "approve"):
+        if args.command in ("check", "build", "ci", "candidate", "review", "approve"):
             ops.check_stop(db, t["worker"])
         if args.command in ("check", "build"):
             require(
@@ -113,9 +116,12 @@ def select(db, args, *states, attempt=True):
 
 
 @contextmanager
-def commit(db, cfg, t):
+def commit(db, cfg, t, *, recover=False, guarded=False):
     """External work uses a snapshot. Reject changes to its lease or task."""
-    with write(db, lease=cfg["lease"]):
+    with write(db, lease=cfg["lease"], recover=recover):
+        if guarded:
+            ops.check_stop(db, t["worker"])
+            require(not ops.exhausted(db, t["id"]), "Repair limit reached.")
         require(
             current(db, t["id"])["version"] == t["version"],
             "Stale operation. Inspect status.",
@@ -596,6 +602,10 @@ def pause(db, args):
     return "Paused. Later edits are unverified."
 
 
+def returned(db, run):
+    return db.execute("SELECT 1 FROM worker_evidence WHERE run=?", (run,)).fetchone()
+
+
 def recover(db, args):
     with write(db, recover=True):
         cfg = config(db)
@@ -611,6 +621,11 @@ def recover(db, args):
             )
     pane = None
     if pending:
+        staged = returned(db, t["run"])
+        if staged:
+            require(args.outcome != "running", "Worker returned a stopped result.")
+            if args.outcome == "finished":
+                git.verify(cfg, t)
         pane = t["pane"]
         if t["state"] == "launching" and t["source"] == "tmux":
             pane = providers.find_pane(t["run"])
@@ -625,16 +640,29 @@ def recover(db, args):
             job = db.execute(
                 "SELECT state FROM jobs WHERE run=?", (t["run"],)
             ).fetchone()
+            paired = db.execute(
+                "SELECT 1 FROM offers JOIN members USING(binding) WHERE offers.run=? AND members.joined IS NOT NULL",
+                (t["run"],),
+            ).fetchone()
+            if args.outcome == "running":
+                require(t["source"] != "ssh" or paired, "Worker revoked.")
+                require(
+                    not job
+                    or job["state"]
+                    not in (
+                        "completed",
+                        "retrieved",
+                        "failed",
+                        "stopped",
+                        "interrupted",
+                        "verified",
+                    ),
+                    "Provider already finished.",
+                )
             if args.outcome == "finished":
                 require(
                     (job and job["state"] in ("completed", "retrieved"))
-                    or (
-                        t["source"] == "ssh"
-                        and db.execute(
-                            "SELECT 1 FROM offers JOIN members USING(binding) WHERE offers.run=? AND members.joined IS NOT NULL",
-                            (t["run"],),
-                        ).fetchone()
-                    ),
+                    or (t["source"] == "ssh" and paired and (not job or staged)),
                     "Require a retrieved result or a still-paired device.",
                 )
             if args.outcome == "stopped":
@@ -645,7 +673,7 @@ def recover(db, args):
             outcome = {
                 "running": "running",
                 "stopped": "paused",
-                "finished": "reporting",
+                "finished": "paused" if staged else "reporting",
             }[args.outcome]
             with (
                 launch_guard(t["run"])
@@ -660,6 +688,11 @@ def recover(db, args):
                     uncertain=0,
                     pane=pane,
                     details={"outcome": args.outcome},
+                )
+            if staged and args.outcome == "finished":
+                db.execute(
+                    "UPDATE controls SET incomplete=0,pause=NULL WHERE run=?",
+                    (t["run"],),
                 )
             if any(r["uncertain"] or r["state"] == "launching" for r in tasks(db)):
                 return "Recovery hold. Reconcile remaining runs."
@@ -686,13 +719,15 @@ def record_check(db, args):
     )
     sha = git.verify(cfg, t)
     if t["result"]:
-        with commit(db, cfg, t):
+        with commit(db, cfg, t, guarded=True):
             change(db, t, "retesting", result=None)
             t = current(db, t["id"])
     automated = db.execute("SELECT 1 FROM jobs WHERE run=?", (t["run"],)).fetchone()
-    source, command, output, passed = test(cfg, args, sha, isolated=bool(automated))
+    source, command, output, passed = test(
+        db, cfg, t, args, sha, isolated=bool(automated)
+    )
     git.verify(cfg, t)
-    with commit(db, cfg, t):
+    with commit(db, cfg, t, guarded=True):
         evidence = db.execute(
             "INSERT INTO checks(plan,sha,command,output,passed,source,run,target) VALUES(?,?,?,?,?,?,?,?)",
             (t["id"], sha, command, output, passed, source, t["run"], t["target_sha"]),
@@ -705,6 +740,7 @@ def record_check(db, args):
             details={
                 "sha": sha,
                 "source": source,
+                "command": command,
                 "passed": passed,
                 "evidence": evidence,
             },
@@ -749,6 +785,8 @@ def review(db, args):
         checks = dict(
             db.execute("SELECT * FROM checks WHERE id=?", (t["result"],)).fetchone()
         )
+        # Legacy evidence can contain raw arguments. Never send these to M01.
+        checks.pop("command", None)
         accounts.verify_manager(db)
         diff = git.delta(cfg, t)
         if parallel(cfg) and t["candidate"]:
@@ -762,7 +800,7 @@ def review(db, args):
             diff = git.delta(
                 cfg, dict(t, base=t["target_sha"], checkpoint=t["candidate"])
             )
-        with commit(db, cfg, t):
+        with commit(db, cfg, t, guarded=True):
             ops.gate(db, "M01", reserved=True)
             ops.check_stop(db, t["worker"])
         report = providers.review(cfg["repo"], brief(db, t), diff, checks, args.model)
@@ -773,7 +811,7 @@ def review(db, args):
         "Review must begin with PASS or CHANGES on its own line, then findings.",
     )
     git.verify(cfg, t)
-    with commit(db, cfg, t):
+    with commit(db, cfg, t, guarded=True):
         change(
             db,
             t,
@@ -802,7 +840,7 @@ def approve_merge(db, args):
         sha == args.sha and args.target == cfg["target"],
         "Approval must match the reviewed SHA and target.",
     )
-    with commit(db, cfg, t):
+    with commit(db, cfg, t, guarded=True):
         if parallel(cfg):
             require(
                 args.candidate

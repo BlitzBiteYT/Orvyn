@@ -163,7 +163,10 @@ def command(db, a):
                     "Schedule conflict. Disable the existing task schedule first.",
                 )
                 if a.via == "managed":
-                    require(a.workspace, "Provide the authorized Business workspace.")
+                    require(
+                        a.workspace and a.workspace.strip(),
+                        "Provide the authorized Business workspace.",
+                    )
                 if a.via == "ssh":
                     require(
                         db.execute(
@@ -171,6 +174,17 @@ def command(db, a):
                             (a.worker,),
                         ).fetchone(),
                         "Pair the worker first.",
+                    )
+                    require(
+                        t["worker"] in (None, a.worker),
+                        "Use an explicit worker handoff first.",
+                    )
+                else:
+                    require(
+                        not db.execute(
+                            "SELECT 1 FROM members WHERE slot=?", (a.worker,)
+                        ).fetchone(),
+                        "Use SSH for a paired worker.",
                     )
                 ops.development(db, a.worker, a.task)
                 require(
@@ -284,7 +298,14 @@ def due(db, now):
                 if b <= now:
                     boundary = True
                     if t and t["state"] == "offered" and old and old[0] == "reserved":
-                        relay.cancel(db, t["id"])
+                        offer = db.execute(
+                            "SELECT context FROM offers WHERE plan=? AND state='pending'",
+                            (t["id"],),
+                        ).fetchone()
+                        if offer and json.loads(offer[0] or "{}").get("expires") == b:
+                            relay.cancel(db, t["id"])
+                            # Recompute blockers before evaluating the next occurrence.
+                            queue = {row["id"]: row for row in scheduler.board(db)}
                     record(db, s, a, b, "missed")
                     continue
                 if old and not old[0].startswith("waiting"):
@@ -300,10 +321,12 @@ def due(db, now):
                     db.execute("UPDATE schedules SET enabled=0 WHERE id=?", (s["id"],))
                     record(db, s, a, b, "finished")
                     continue
-                if t["state"] not in scheduler.READY:
-                    record(db, s, a, b, "already active or in review")
-                    continue
                 try:
+                    ops.check_stop(db, s["worker"])
+                    require(not config(db)["recovery"], "Recovery hold.")
+                    if t["state"] not in scheduler.READY:
+                        record(db, s, a, b, "already active or in review")
+                        continue
                     ops.gate(db, s["worker"], t["id"])
                     require(not t["reason"], t["reason"])
                     require(
@@ -385,7 +408,14 @@ def service(stop, kind):
     with closing(connect()) as db:
         while not stop.is_set():
             try:
-                if kind == "delivery":
+                if kind == "backup":
+                    # Slow destination verification must not delay stop notifications.
+                    from .backup import snapshot
+
+                    if db.execute("""SELECT 1 FROM triggers WHERE kind='backup'
+                        UNION ALL SELECT 1 FROM deliveries WHERE state='pending' LIMIT 1""").fetchone():
+                        snapshot(db, automatic=True)
+                elif kind == "delivery":
                     reporting.deliver(db)
                 elif kind == "limits":
                     ops.enforce(db, int(time.time()))
@@ -400,4 +430,4 @@ def service(stop, kind):
                 KeyError,
             ) as exc:
                 print("Operations need attention · " + type(exc).__name__, flush=True)
-            stop.wait(2 if kind == "delivery" else 1)
+            stop.wait(2 if kind in ("delivery", "backup") else 1)

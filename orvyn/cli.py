@@ -196,6 +196,10 @@ def describe(data):
     for c in ops["controls"]:
         lines.append(f"T{c['task']} {c['worker']} {c['reason'] or ''} · {c['status']}")
     lines.extend(ops["limits"])
+    for item in ops["scheduled_waits"]:
+        lines.append(f"T{item['task']} {item['worker']} · {item['status']}")
+    for limit in ops["duration_limit"]:
+        lines.append(f"{limit['scope']} duration cap · {limit['seconds']}s")
     lines.extend(context.lines(data["context"]))
     t = data["task"]
     if data["mode"] == "parallel":

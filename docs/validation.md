@@ -8,25 +8,25 @@ python -m unittest discover -v
 python -m orvyn demo
 ```
 
-The final Linux run passed **57 tests with no skips** across four unittest processes. Automation passed 13, Parallel passed 9, operations and Relay passed 22, and shared and terminal passed 13. The environment used Python 3.12.14, Git 2.56.1 and tmux 3.5a. Ruff lint and format checks and the JavaScript syntax check passed.
+The final Linux run passed **65 tests with no skips** across four unittest processes. Automation passed 13, Parallel passed 9, operations and Relay passed 28, and shared and terminal passed 15. The environment used Python 3.12.14, Git 2.56.1 and tmux 3.5a. Ruff lint and format checks and the JavaScript syntax check passed.
 
 The test projects use private temporary state and local bare Git origins. No Cloud or external notification credentials are required. The backup tests skip without cryptography. Install tmux to include the real terminal tests.
 
 | Area | Evidence |
 |---|---|
-| Scheduling and recovery | A recurring occurrence blocked by both a worker and global stop survives a killed hub. Clearing stops leaves recovery intact. A consumed occurrence cannot start twice. A missed window stays missed. Additional cases cover conflicting schedules, DST gaps and folds, both stop policies and overlapping duration caps. |
-| Team refresh | A 90% reading holds dispatch without stopping the worker. A window pause keeps the flag until the owner resolves a verified handoff. The four-worker regression checks two sticky flags, compaction, a restart and a queued fifth task. |
-| Emergency stop | A scheduled managed turn uses the local Codex fixture and a real controller. The matching turn receives an interrupt. An unclaimed SSH ticket is withdrawn. A running attempt prevents premature clearance. |
-| Backups | The tests remove pairing and PIN material, combine pending triggers, authenticate ciphertext and reject altered bytes. A failed destination leaves other copies usable. Recovery from the second copy retains a checkpoint, stop and repair count. Another failed repair produces one escalation. |
-| Authorization | Tests use generated SSH keys with a local forced-command transport fixture. Coverage includes rejected worker actions, expiry, revocation, scoped file inspection, one-use elevation, rate-limited local unlock and a mobile command allowlist. |
-| Reports and delivery | Tests check stale readings, explicit spending, grouped and disabled notification routes, scheduled and event reports, unavailable score inputs, audit redaction and data-only theme round trips. |
+| Scheduling and recovery | A recurring occurrence blocked by both a worker and global stop survives a killed hub. Clearing stops leaves recovery intact. A consumed occurrence cannot start twice. A missed window stays missed. Sleeping through an expired SSH offer leaves only one fresh ticket in the next window. A paired worker can read a stop and return a verified result during recovery. The owner must reconcile the run and clear the stop separately. Additional cases cover conflicting schedules, DST gaps and folds, both stop policies and overlapping duration caps. |
+| Team refresh | A 90% reading holds dispatch without stopping the worker. A worker pause, window pause or stopped recovery outcome keeps the flag until the owner resolves a verified handoff. The four-worker regression checks two sticky flags, compaction, a restart and a queued fifth task. |
+| Emergency stop | A scheduled managed turn uses the local Codex fixture and a real controller. The matching turn receives an interrupt. A stop during Git preparation prevents the test command from starting. An unclaimed SSH ticket is withdrawn. A running attempt prevents premature clearance. |
+| Backups | The tests remove pairing and PIN material, combine pending triggers, authenticate ciphertext and reject altered bytes, incomplete schemas and misplaced recovery keys. Interrupted writers and preparation failures leave delivery records. A failed destination leaves other copies usable. Recovery from the second copy retains a checkpoint, stop and repair count. Another failed repair produces one escalation. |
+| Authorization | Tests use generated SSH keys with a local forced-command transport fixture. Coverage includes rejected worker actions, expiry, revocation, scoped file inspection, expired and consumed grants, invalidation of elevation on task changes, rate-limited local unlock and a mobile command allowlist. |
+| Reports and delivery | Tests check stale readings, explicit spending, grouped and disabled notification routes, independent stop alerts, scheduled and event reports, revision-bound documentation, missing score inputs, rounding, audit redaction and data-only theme round trips. |
 
 ## Additional local exercises
 
 - Created a project with the [Phase 4 source](https://github.com/BlitzBiteYT/Orvyn/commit/dba468b72fe239f166c4b78a6ffb9cada3a15b2d), published a checkpoint to a disposable origin, recorded a passing check and killed the hub. Installed the new package, upgraded the database and verified the original run ID and checkpoint, recovery approval, review, schema version 5, SQLite integrity and foreign keys.
 - Checked a 40-column pseudo-terminal with NO_COLOR and both stop shortcuts. Headless Chromium at 390 and 1366 pixels displayed live tmux text, the paper theme, a stop and grouped inbox entries. Verified the mirror retained its original foreground color and the page fit each viewport.
 - Used a disposable loopback OpenSSH daemon, an installed package, a dedicated Ed25519 key and a pinned test host key. Mobile status and emergency stop worked. An out-of-scope command and a revoked key were denied. The disposable daemon required StrictModes off because of the sandbox's root directory ownership. Production SSH permissions and normal StrictModes still need deployment verification.
-- Exercised the actual rclone copy, download and independent authentication path using a local test remote.
+- Exercised the actual rclone copy, download and independent authentication path using a local test remote. Verified a scheduled local snapshot under a global stop and checked that the stop remained in place.
 
 ## Deployment checks still open
 

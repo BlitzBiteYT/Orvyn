@@ -72,6 +72,68 @@ class Operations(unittest.TestCase):
             **kwargs,
         )
 
+    def test_stop_during_git_verification_prevents_check_launch(self):
+        from orvyn import cli, git, workflow
+        from orvyn.store import Problem
+
+        p = self.p
+        p.assign()
+        sha = p.commit(FIX)
+        p.cli("checkpoint", sha, "--next", "Review")
+        marker = p.root / "unexpected"
+        args = cli.parser().parse_args(["check", "--", "touch", str(marker)])
+        original = git.clean_at
+
+        def stop(*args):
+            original(*args)
+            operations.emergency(self.db, "all")
+
+        with (
+            patch("orvyn.git.clean_at", side_effect=stop),
+            self.assertRaisesRegex(Problem, "Emergency stop"),
+        ):
+            workflow.record_check(self.db, args)
+        self.assertFalse(marker.exists())
+
+    def test_sleep_over_expired_offer_reopens_next_window_once(self):
+        from orvyn.store import write
+
+        p = self.p
+        p.cli("approve", "plan", "1")
+        now = int(time.time())
+        start, end = now - 86460, now - 85800
+        # Recreate sleep with a reserved, unclaimed ticket and a new window due.
+        with write(self.db):
+            self.db.execute(
+                """INSERT INTO members(slot,role,workspace,binding,joined,enabled)
+                VALUES('W01','worker','Studio','device',?,1)""",
+                (start,),
+            )
+            self.db.execute(
+                """INSERT INTO schedules(kind,task,worker,model,via,start,end,zone,repeat,policy,checked)
+                VALUES('work',1,'W01','test','ssh',?,?,'UTC','daily','finish',?)""",
+                (iso(start), iso(end), start + 20),
+            )
+            self.db.execute(
+                "INSERT INTO occurrences VALUES(1,?,?,'reserved')", (start, end)
+            )
+            self.db.execute(
+                """INSERT INTO offers(ticket,plan,binding,worker,state,previous,context)
+                VALUES('expired',1,'device','W01','pending','approved',?)""",
+                (json.dumps({"expires": end}),),
+            )
+            self.db.execute("UPDATE plans SET state='offered'")
+        windows.tick(self.db)
+        windows.tick(self.db)
+        self.assertEqual(
+            [r[0] for r in self.db.execute("SELECT state FROM offers ORDER BY rowid")],
+            ["cancelled", "pending"],
+        )
+        self.assertEqual(
+            [r[0] for r in self.db.execute("SELECT status FROM occurrences")],
+            ["reserved", "reserved"],
+        )
+
     def test_schedule_conflict_crash_and_stacked_stops(self):
         p = self.p
         self.schedule(fail=True)
@@ -142,6 +204,23 @@ class Operations(unittest.TestCase):
         p.cli("resolve", t["run"], "--sha", "wrong", fail=True)
         p.cli("resolve", t["run"], "--sha", sha)
         self.assertFalse(p.status()["context"]["hold"])
+
+    def test_independent_stops_and_missing_scheduled_usage(self):
+        p = self.p
+        p.cli("approve", "plan", "1")
+        p.cli("budget", "set", "project", "--usage", "75")
+        self.schedule()
+        self.wait(lambda: operations.status(self.db)["scheduled_waits"])
+        self.assertIn("request fresh usage for W01", p.cli("status"))
+        self.assertEqual(p.status()["task"]["attempt"], 0)
+        for scope in ("W01", "all", "all"):
+            p.cli("stop", scope)
+        alerts = [
+            n
+            for n in reporting.inbox(self.db, "terminal")
+            if "stop.requested" in n["ref"]
+        ]
+        self.assertEqual(sorted(n["count"] for n in alerts), [1, 2])
 
     def test_finish_and_duration(self):
         p = self.p
@@ -224,6 +303,33 @@ class Operations(unittest.TestCase):
             sum(n["topic"] == "exhausted" for n in json.loads(p.cli("inbox"))), 1
         )
 
+    def test_documentation_ages_out_with_approved_revision(self):
+        p = self.p
+        self.assertEqual(
+            json.loads(p.cli("health"))["approvals"], [{"task": 1, "kind": "plan"}]
+        )
+        p.cli("approve", "plan", "1")
+        quality = p.root / "quality.json"
+        quality.write_text(
+            json.dumps(
+                {"documents": {"README.md": 1, "docs/run.md": None}, "coverage": 78}
+            )
+        )
+        report = json.loads(p.cli("health", "--quality", str(quality)))
+        self.assertEqual(report["metrics"]["docs"], 50)
+        self.assertGreaterEqual(report["age_seconds"]["docs"], 0)
+        self.assertEqual(
+            [d["status"] for d in report["documents"]], ["current", "missing"]
+        )
+        quality.write_text(json.dumps({"documents": {"README.md": 2}}))
+        p.cli("health", "--quality", str(quality), fail=True)
+        p.cli("close", "1", "--reason", "superseded")
+        p.draft()
+        p.cli("approve", "plan", "2")
+        report = json.loads(p.cli("health"))
+        self.assertIsNone(report["metrics"]["docs"])
+        self.assertEqual(report["documents"][0]["status"], "outdated")
+
     def test_private_theme_health_and_audit(self):
         p = self.p
         p.cli("audit", "--level", "detailed")
@@ -232,10 +338,15 @@ class Operations(unittest.TestCase):
         sha = p.commit(FIX)
         p.cli("checkpoint", sha, "--next", "secret-123")
         p.cli("check", "--", "false", "secret-456", fail=True)
+        self.assertIn("false [arguments omitted]", p.cli("audit"))
         self.assertNotIn("secret", p.cli("audit"))
+        self.assertNotIn("secret-456", p.cli("report"))
         self.assertNotIn("failure", p.cli("inbox"))
         self.assertIn("failure", p.cli("inbox", "--channel", "dashboard"))
-        self.assertEqual(json.loads(p.cli("health"))["score"], 0)
+        report = json.loads(p.cli("health"))
+        self.assertEqual(report["score"], 0)
+        self.assertEqual(report["period_failures"], [{"task": 1, "failures": 1}])
+        self.assertEqual(report["evidence"]["tests"]["latest"]["passed"], 0)
         theme = p.root / "palette"
         p.cli("theme", "use", "--preset", "contrast")
         p.cli("theme", "export", str(theme))
@@ -360,6 +471,41 @@ class Operations(unittest.TestCase):
         n = len(backup.HEADER)
         plain = AESGCM(k).decrypt(data[n : n + 12], data[n + 12 :], backup.HEADER)
         self.assertNotIn(b"PRIVATE_", plain)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("cryptography"), "backup extra required"
+    )
+    def test_interrupted_snapshot_and_preparation_failures_are_visible(self):
+        from orvyn import backup
+        from orvyn.store import Problem
+
+        p = self.p
+        p.env["ORVYN_BACKUP_KEY"] = str(p.repo / "misplaced")
+        p.cli("backup", "keygen", fail=True)
+        self.assertFalse((p.repo / "misplaced").exists())
+        p.env["ORVYN_BACKUP_KEY"] = str(p.root / "key")
+        p.cli("backup", "add", "vault", "local", str(p.root / "vault"))
+        p.cli("backup", "run", fail=True)
+        self.assertEqual(
+            json.loads(p.cli("backup", "list"))["deliveries"][0]["state"], "failed"
+        )
+        p.cli("backup", "keygen")
+        p.stop()
+        db = self.db
+        db.execute("INSERT INTO deliveries VALUES('old','vault','pending')")
+        with patch.dict(os.environ, ORVYN_BACKUP_KEY=p.env["ORVYN_BACKUP_KEY"]):
+            result = json.loads(backup.snapshot(db, automatic=True))
+        self.assertIn("interrupted", result["triggers"])
+        self.assertEqual(result["delivery"], {"vault": "verified"})
+        self.assertEqual(
+            db.execute("SELECT state FROM deliveries WHERE snapshot='old'").fetchone()[
+                0
+            ],
+            "interrupted",
+        )
+        db.execute("DROP TABLE stops")
+        with self.assertRaisesRegex(Problem, "Incomplete snapshot schema"):
+            backup.verify(db)
 
     def test_schedule_and_completion_reports(self):
         p = self.p
@@ -486,6 +632,16 @@ class Unit(unittest.TestCase):
         s.update(start="2026-10-31T01:15", end="2026-10-31T01:45")
         slots = list(windows.spans(s, 0, 3))
         self.assertEqual(slots[2][0] - slots[1][0], 25 * 3600)
+
+    def test_score_rounds_after_combining_weights(self):
+        policy = {
+            "weights": {"tests": 1, "builds": 1, "delivery": 1},
+            "required": [],
+            "threshold": 100,
+        }
+        result = reporting.score(dict.fromkeys(policy["weights"], 100), policy)
+        self.assertEqual(result["score"], 100)
+        self.assertEqual(result["rating"], "healthy")
 
     def test_score_explains_missing_inputs(self):
         policy = {

@@ -125,6 +125,7 @@ def manage(db, args):
                 (args.slot,),
             )
             ops.save(db, "file_" + args.slot, None)
+            ops.save(db, "scope_" + args.slot, None)
             db.execute(
                 "UPDATE permissions SET task=NULL,level='read-only',expires=NULL,priority=NULL WHERE worker=?",
                 (args.slot,),
@@ -317,6 +318,7 @@ def active_brief(db, t, m):
         "next": t["next_step"],
         "cloud": row["cloud"],
         "handoff": json.loads(row["context"]),
+        "recovery_hold": bool(config(db)["recovery"]),
         "pause_requested": db.execute(
             "SELECT pause FROM controls WHERE run=?", (t["run"],)
         ).fetchone()[0],
@@ -337,6 +339,8 @@ def worker_action(db, m, msg, action, t):
         )
         if t:
             return active_brief(db, t, m)
+        if config(db)["recovery"]:
+            return {"status": "Recovery hold"}
         row = db.execute(
             "SELECT plan,ticket,start_sha,model FROM offers WHERE binding=? AND state='pending'",
             (m["binding"],),
@@ -418,6 +422,12 @@ def worker_action(db, m, msg, action, t):
         details["evidence"] = field(msg, "evidence", 65536)
     else:
         details["reason"] = field(msg, "reason")
+    if config(db)["recovery"]:
+        require(action == "result", "Recovery hold.")
+        workflow.change(
+            db, t, "worker.returned", state="reporting", uncertain=1, details=details
+        )
+        return {"state": "reporting", "owner_review_required": True}
     workflow.change(db, t, "worker." + action, state="paused", details=details)
     return {
         "state": "paused",
@@ -445,7 +455,12 @@ def _dispatch(db, binding, msg):
         from .automation import request
 
         return request(db, binding, msg)
-    with write(db):
+    if action == "inspect":
+        from .access import inspect
+
+        return inspect(db, binding)
+    collect = action in ("checkpoint", "result")
+    with write(db, recover=collect or action == "inbox"):
         m = db.execute("SELECT * FROM members WHERE binding=?", (binding,)).fetchone()
         require(m and m["role"] in ("worker", "reserve"), "Unknown or revoked device.")
         now = int(time.time())
@@ -483,10 +498,10 @@ def _dispatch(db, binding, msg):
                 db, m["slot"], request, rows, "Unavailable or workspace mismatch"
             )
             return {"received": True}
-        if action in ("inspect", "elevated"):
-            from .access import limited
+        if action == "elevated":
+            from .access import elevated
 
-            return limited(db, m, msg)
+            return elevated(db, m)
         require(
             action in ("inbox", "claim", "checkpoint", "attach", "pause", "result"),
             "Unsupported worker action.",
@@ -529,6 +544,11 @@ def _dispatch(db, binding, msg):
                 )
             else:
                 offer = shared_attempt(db, t, m, run)
+                if cfg["recovery"]:
+                    require(
+                        not workflow.returned(db, run),
+                        "Recovery hold. Reconcile the run first.",
+                    )
                 if action in ("pause", "attach"):
                     return worker_action(db, m, msg, action, t)
     if not t:
@@ -546,7 +566,7 @@ def _dispatch(db, binding, msg):
         require(
             t["checkpoint"] and git.verify(cfg, t) == field(msg, "sha"), "Stale result."
         )
-    with workflow.commit(db, cfg, t):
+    with workflow.commit(db, cfg, t, recover=collect and cfg["recovery"]):
         active = member(db, m["slot"])
         require(active["binding"] == binding and active["joined"], "Revoked device.")
         return worker_action(db, active, msg, action, t)

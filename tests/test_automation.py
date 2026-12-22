@@ -399,6 +399,7 @@ class Automation(unittest.TestCase):
                     "--run",
                     t["run"],
                 )
+                p.cli("resolve", t["run"], "--sha", sha)
         self.assertEqual(self.task(5)["group"], "blocked")
         p.stop(crash=True)
         p.boot()
@@ -409,6 +410,13 @@ class Automation(unittest.TestCase):
             before,
         )
         p.cli("recover", "--approve", "--run", runs[3]["run"], "--outcome", "stopped")
+        self.assertTrue(p.status()["context"]["hold"])
+        self.assertEqual(
+            {s["worker"]: s["session"] for s in p.status()["context"]["sessions"]},
+            before,
+        )
+        self.assertEqual(self.task(5)["group"], "blocked")
+        p.cli("resolve", runs[3]["run"], "--sha", sha)
         p.cli("context", "sync")
         after = {s["worker"]: s["session"] for s in p.status()["context"]["sessions"]}
         self.assertEqual({w for w in before if before[w] != after[w]}, {"W01", "W03"})
@@ -525,7 +533,9 @@ class Automation(unittest.TestCase):
         (p.root / "state.txt").write_text("READY")
         p.stop(crash=True)
         p.boot()
+        self.assertIn("uncertain", p.status()["operations"]["controls"][0]["status"])
         self.assertIn("retrieved", self.provider("sync", t, "--watch"))
+        self.assertIn("finished", p.status()["operations"]["controls"][0]["status"])
         self.assertTrue(p.status()["recovery"])
         self.assertIsNone(self.task()["checkpoint"])
         p.cli("recover", "--approve", "--run", t["run"], "--outcome", "finished")
