@@ -1,0 +1,163 @@
+"""Orvyn terminal mirror. Only explicit local tmux panes are readable."""
+
+import hmac
+import json
+import re
+import secrets
+import subprocess
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .store import connect, require
+from .workflow import status
+
+
+def serve_view(db, args):
+    require(
+        not (args.status_only and args.panes),
+        "Select either a status page or terminal panes.",
+    )
+    require(0 <= args.port <= 65535, "Invalid port.")
+    automatic = not args.panes and not args.status_only
+    if automatic:
+        task = status(db)["task"]
+        require(
+            task
+            and task["pane"]
+            and task["state"] == "running"
+            and args.socket == "orvyn",
+            "Supply W01=%0 or start a local Codex session.",
+        )
+        args.panes = [task["worker"] + "=" + task["pane"]]
+
+    def invalid(reason):
+        require(False, reason)
+
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", args.socket):
+        invalid("Invalid socket name")
+
+    def tmux(*cmd):
+        return subprocess.check_output(
+            ["tmux", "-L", args.socket, *cmd], timeout=2, stderr=subprocess.DEVNULL
+        ).decode("utf-8", "replace")
+
+    def info(pane):
+        meta = tmux(
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{pid} #{start_time} #{pane_id} #{pane_pid} #{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{pane_dead}",
+        ).split()
+        if len(meta) != 10 or meta[2] != pane or meta[-1] != "0":
+            raise ValueError("Pane unavailable")
+        return meta[:4], list(map(int, meta[4:9]))
+
+    selected = {}
+    for spec in args.panes:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}=%[0-9]+", spec):
+            invalid("Expected a label and pane ID such as W01=%0")
+        name, pane = spec.split("=")
+        if name in selected or len(selected) >= 6:
+            invalid("Choose up to six unique names")
+        try:
+            selected[name] = (pane, info(pane)[0])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            invalid(f"Cannot read {pane}. Check tmux -L {args.socket} list-panes -a")
+
+    if automatic:
+        from .providers import pane_alive
+
+        require(pane_alive(task["pane"], task["run"]), "Session no longer available.")
+
+    def snapshot(name, pane, original):
+        try:
+            ident, geo = info(pane)
+            if ident != original or geo[0] * geo[1] > 100000:
+                raise ValueError()
+            screen = tmux("capture-pane", "-p", "-e", "-t", pane)
+            if info(pane)[0] != original:
+                raise ValueError()
+            # Only printable cells, line breaks and SGR color/style sequences.
+            clean = "".join(
+                re.findall(r"\x1b\[[0-9:;]*m|[^\x00-\x09\x0b-\x1f\x7f-\x9f]+", screen)
+            )
+            return {"name": name, "source": pane, "geo": geo, "screen": clean}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {"name": name, "source": pane}
+
+    root = Path(__file__).resolve().parent / "web"
+    files = {
+        "/": ("index.html", "text/html"),
+        "/xterm.css": ("xterm.css", "text/css"),
+        "/style.css": ("style.css", "text/css"),
+        "/xterm.js": ("xterm.js", "text/javascript"),
+        "/view.js": ("view.js", "text/javascript"),
+    }
+    token = secrets.token_urlsafe(32)
+
+    class Viewer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path in files:
+                path, kind = files[self.path]
+                body = (root / path).read_bytes()
+            elif self.path == "/frames":
+                if not hmac.compare_digest(
+                    self.headers.get("Authorization", "").encode(),
+                    ("Bearer " + token).encode(),
+                ):
+                    self.send_error(403)
+                    return
+                kind = "application/json"
+                with closing(connect()) as reader:
+                    data = status(reader)
+                t = data["task"] or {}
+                summary = {
+                    k: t.get(k)
+                    for k in (
+                        "id",
+                        "state",
+                        "worker",
+                        "source",
+                        "checkpoint",
+                        "model",
+                        "attempt",
+                    )
+                }
+                summary.update(online=data["online"], recovery=data["recovery"])
+                body = json.dumps(
+                    {
+                        "task": summary,
+                        "frames": [snapshot(n, *v) for n, v in selected.items()],
+                    }
+                ).encode()
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+            )
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Viewer) as server:
+        print("Read-only link. Keep private. Stop with Ctrl+C.", flush=True)
+        print(f"http://127.0.0.1:{server.server_port}/#{token}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

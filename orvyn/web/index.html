@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Orvyn · Terminal monitor</title>
+    <link rel="stylesheet" href="/xterm.css" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <strong><b>◈</b> Orvyn</strong><span>Terminal monitor</span
+      ><small id="health">Connecting…</small><small>READ ONLY</small>
+    </header>
+    <main>
+      <aside>
+        <label>WORKSPACE</label><button id="all">▦ &nbsp; All panes</button
+        ><label>TERMINALS</label>
+        <nav></nav>
+      </aside>
+      <article>
+        <section>
+          <h1>Sessions</h1>
+          <span id="count"></span><button id="zoom">Actual size</button>
+        </section>
+        <div id="summary" aria-live="polite"></div>
+        <div id="grid"></div>
+        <p id="notice">Connecting to the local terminal mirror…</p>
+      </article>
+    </main>
+    <script src="/xterm.js"></script>
+    <script src="/view.js"></script>
+  </body>
+</html>

@@ -1,0 +1,110 @@
+"""Remote Git evidence. Never checkout, reset, merge or push an owner's branch."""
+
+import os
+import subprocess
+from pathlib import Path
+
+from .store import Problem, require
+
+
+def git(repo, *args):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat")
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        env.pop(key, None)
+    p = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        check=False,
+        env=env,
+        timeout=90,
+    )
+    if p.returncode:
+        raise Problem(
+            f"Git {args[0]} failed. Check the checkout, history, branch and origin access."
+        )
+    return p.stdout.decode(errors="replace").strip()
+
+
+def root():
+    return Path(git(".", "rev-parse", "--show-toplevel")).resolve()
+
+
+def remote_id(repo):
+    # Bind projects to an origin without persisting URLs containing credentials.
+    import hashlib
+
+    return hashlib.sha256(git(repo, "remote", "get-url", "origin").encode()).hexdigest()
+
+
+def head(cfg, branch):
+    repo = cfg["repo"]
+    require(
+        remote_id(repo) == cfg["remote"],
+        "Origin changed. Check the registered repository.",
+    )
+    ref = f"refs/heads/{branch}"
+    # Compare the exact fetched ref with a second remote observation.
+    # A locally cached object alone does not prove that origin still points to it.
+    local = f"refs/orvyn/verified/{branch}"
+    git(
+        repo,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "origin",
+        f"+{ref}:{local}",
+    )
+    data = git(repo, "ls-remote", "--refs", "origin", ref).splitlines()
+    require(
+        len(data) == 1 and data[0].split()[1] == ref,
+        f"Push branch {branch} to origin first.",
+    )
+    sha = data[0].split()[0]
+    require(
+        git(repo, "rev-parse", "--verify", local + "^{commit}") == sha,
+        "Remote moved during verification. Retry.",
+    )
+    return sha
+
+
+def ancestor(cfg, base, sha):
+    try:
+        git(cfg["repo"], "merge-base", "--is-ancestor", base, sha)
+    except Problem:
+        raise Problem(
+            "History diverged or incomplete. Inspect both commits before continuing."
+        ) from None
+
+
+def verify(cfg, task):
+    sha = head(cfg, task["branch"])
+    require(
+        sha == task["checkpoint"],
+        "Stale checkpoint. Record the new pushed head and repeat checks and review.",
+    )
+    require(
+        head(cfg, cfg["target"]) == task["base"],
+        "Target moved. Replan against the current base.",
+    )
+    return sha
+
+
+def clean_at(repo, sha):
+    require(
+        git(repo, "rev-parse", "HEAD") == sha
+        and not git(repo, "status", "--porcelain"),
+        "Check out the verified commit with a clean worktree first.",
+    )
+
+
+def delta(cfg, task):
+    return git(
+        cfg["repo"],
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        task["base"],
+        task["checkpoint"],
+        "--",
+    )
