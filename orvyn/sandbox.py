@@ -52,6 +52,10 @@ def main(argv):
     except (OSError, AttributeError):
         sys.exit("Network isolation unavailable. Require Linux libseccomp.")
     if argv:
+        if getattr(sys, "frozen", False):
+            for key in tuple(os.environ):
+                if key.startswith("_PYI_"):
+                    del os.environ[key]
         os.execvp(argv[0], argv)
 
 

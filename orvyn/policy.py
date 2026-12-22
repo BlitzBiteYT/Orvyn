@@ -52,6 +52,10 @@ def environment():
         "ANDROID_ROOT",
         "ANDROID_DATA",
     )
+    # A frozen helper shares its parent’s extracted runtime. Dropping this
+    # metadata would unpack the whole executable again for every Git command.
+    if getattr(sys, "frozen", False) and not filtered:
+        keep += tuple(key for key in os.environ if key.startswith("_PYI_"))
     return {k: os.environ[k] for k in keep if k in os.environ} | {
         "HOME": "/nonexistent",
         "GIT_CONFIG_GLOBAL": os.devnull,

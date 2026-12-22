@@ -6,7 +6,7 @@ This branch builds Orvyn 0.6.0.dev0. No package has been published by this work.
 
 ## Choose an installation
 
-Use Python 3.10+ with venv and pip, Git 2.38+ and a POSIX filesystem. The Python core has no required third-party packages. For a source build, provision setuptools 68+ and wheel in advance. Install cryptography 42+ for encrypted backups and update verification. Install zone data for schedules, tmux for mirroring, OpenSSH for paired devices and the relevant CLIs for optional integrations.
+Use Python 3.10+ with venv and pip, Git 2.38+ and a POSIX filesystem. The Python core has no required third-party packages. For a source build, provision setuptools 77.0.3+ and wheel in advance. Install cryptography 42+ for encrypted backups and update verification. Install zone data for schedules, tmux for mirroring, OpenSSH for paired devices and the relevant CLIs for optional integrations.
 
 - **Python package** works from a reviewed checkout or verified wheel. In an activated virtual environment run `python -m pip install .` or `python -m pip install --no-index --no-deps "$WHEEL"`. For signed activation and rollback use the managed installer below.
 - **Termux** should use private home storage. Start with `pkg install python python-pip git openssh tmux` and add `python-cryptography` for backups. Use a venv with `--system-site-packages` to see Termux packages. Connected operations need neither Ollama nor the offline filter. Check `orvyn doctor` before choosing an offline project. Native Android operation remains unverified.
@@ -85,7 +85,7 @@ The previous installation verifies its version and the encrypted snapshot. A mat
 From a clean reviewed source tree in a dedicated build environment on the target platform, run
 
 ```sh
-python -m pip install 'setuptools>=68' wheel build pyinstaller cffi pycparser 'cryptography>=42'
+python -m pip install 'setuptools>=77.0.3' wheel build pyinstaller cffi pycparser 'cryptography>=42'
 python -m build --no-isolation
 sh scripts/build-linux.sh
 cd dist
