@@ -2,7 +2,21 @@
 
 A terminal hub for an owner-approved coding task. Start with a draft, assign one worker, inspect a live terminal, verify a pushed checkpoint, and recover after a crash. The owner decides whether the reviewed commit can merge.
 
-**Phase 1 · Relay pilot · Python 3.10+ · MIT**
+**Phase 2 · Shared Relay · Python 3.10+ · MIT**
+
+## Shared Relay
+
+[Set up the hub and worker devices](docs/shared-relay.md) to transfer an approved task between people. Each worker pairs with a dedicated restricted SSH key and signs into Codex locally. The owner controls assignment, reserve activation, handoff and merge approval. Each attempt gets a distinct branch. The next worker resumes from a verified Git commit.
+
+| Owner command | Purpose |
+|---|---|
+| `orvyn accounts` | Show registered roles and cached usage |
+| `orvyn usage --all` | Request new Codex readings from connected profiles |
+| `orvyn assign T1 W01 --model "$MODEL"` | Offer a task to a specific paired worker |
+| `orvyn handoff T1 W02 --model "$MODEL"` | Transfer a stopped task after a verified checkpoint |
+| `orvyn watch --status-only` | Monitor task status and account windows privately |
+
+Existing Phase 1 users should back up hub state and upgrade all clients together. The original single-owner workflow and offline demo are still available.
 
 ## Try it without an account
 
@@ -26,7 +40,7 @@ orvyn --version
 orvyn demo
 ```
 
-Activate that environment in each terminal. You can also install the wheel with `python -m pip install ./orvyn-0.1.0-py3-none-any.whl`. The hub has no third-party Python runtime dependencies. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
+Activate that environment in each terminal. You can also install the wheel with `python -m pip install ./orvyn-0.2.0-py3-none-any.whl`. The hub has no third-party Python runtime dependencies. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
 
 ## Use a real project
 
@@ -41,7 +55,7 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 
 ## Boundaries
 
-- One trusted OS owner, one registered checkout and one active task per state directory. W01–W04 are role labels. Orvyn does not automatically switch accounts.
+- One trusted OS owner, one registered checkout and one active task per state directory. Paired workers authenticate through restricted SSH keys. Unpaired local starts still use role labels. Orvyn does not automatically switch accounts.
 - A real local Codex worker runs under tmux. Cloud launch, progress confirmation, pushes and merges remain operator actions. A registered Cloud ID is a reference supplied by the owner. A local pane shows exactly what that terminal displays.
 - No parallel scheduling, account usage polling, context-based rollover or automatic remote cancellation yet. This pilot does not enforce provider-side permissions or repository protection rules.
 - Local checks run as your OS user. Treat source, test commands and the configured Codex environment as trusted. Use isolated runners or import evidence for untrusted code. Never mirror sign-in screens. The viewer does not redact visible text.
@@ -53,4 +67,4 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 python3 -m unittest discover -v
 ```
 
-The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).
+Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).

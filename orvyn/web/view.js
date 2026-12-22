@@ -119,6 +119,74 @@ function draw(data) {
     t.write(frame, arrange);
   }
 }
+function usageLabel(w) {
+  return w.bucket + " " + w.window + " · " + w.used + "% used";
+}
+function showMembers(members, task) {
+  get("#members").hidden = !members.length;
+  const now = Math.floor(Date.now() / 1000);
+  const cards = members.map((m) => {
+    const card = document.createElement("div");
+    card.className = "account";
+    const heading = document.createElement("div");
+    const slot = document.createElement("b");
+    slot.textContent = m.slot;
+    const role = document.createElement("span");
+    const active = task.worker === m.slot && task.state === "running";
+    role.textContent = !m.paired
+      ? "Invitation"
+      : active
+        ? "Running"
+        : !m.enabled
+          ? "Standby"
+          : m.role;
+    heading.append(slot, role);
+    card.append(heading);
+    const label = document.createElement("div");
+    label.textContent = m.workspace;
+    card.append(label);
+    for (const w of m.windows) {
+      const row = document.createElement("div");
+      row.className = "windowUsage";
+      const bar = document.createElement("progress");
+      bar.max = 100;
+      bar.value = w.used;
+      bar.setAttribute("aria-label", usageLabel(w));
+      const reset = document.createElement("span");
+      const left = w.reset - now;
+      reset.textContent =
+        w.reset == null
+          ? "Reset unknown"
+          : left > 0
+            ? "Reset in " +
+              Math.floor(left / 3600) +
+              "h " +
+              Math.floor((left % 3600) / 60) +
+              "m"
+            : "Refresh to verify";
+      if (w.reset != null)
+        reset.title = new Date(w.reset * 1000).toLocaleString();
+      row.append(usageLabel(w), bar, reset);
+      card.append(row);
+    }
+    const stamp = document.createElement("small");
+    const updated = m.observed
+      ? new Date(m.observed * 1000).toLocaleString()
+      : "No reading";
+    stamp.textContent =
+      (m.error ? m.error + " · " : "") +
+      (m.stale && m.observed ? "STALE · " : "") +
+      updated;
+    card.append(stamp);
+    const pane = panes.get(m.slot);
+    if (pane && !pane.wrap.hidden && m.windows.length) {
+      pane.info.textContent +=
+        " · " + usageLabel(m.windows[0]) + " · " + stamp.textContent;
+    }
+    return card;
+  });
+  get("#roster").replaceChildren(...cards);
+}
 async function poll() {
   try {
     const response = await fetch("/frames", {
@@ -128,13 +196,14 @@ async function poll() {
     if (response.status === 403) {
       get("#grid").replaceChildren();
       get("#summary").replaceChildren();
+      get("#roster").replaceChildren();
       get("#health").textContent = "Access denied";
       get("#notice").textContent =
         "Open the private link printed by orvyn watch.";
       return;
     }
     if (!response.ok) throw Error();
-    const { task, frames: data } = await response.json();
+    const { task, members, frames: data } = await response.json();
     const state = task.recovery
       ? "Recovery hold"
       : task.online
@@ -149,7 +218,11 @@ async function poll() {
     if (task.worker) info.push(task.worker + " · " + task.model);
     if (task.source)
       info.push(
-        task.source === "cloud" ? "Cloud · operator reported" : task.source,
+        task.source === "cloud"
+          ? "Cloud · operator reported"
+          : task.source === "ssh"
+            ? "Shared Relay"
+            : task.source,
       );
     if (task.checkpoint) info.push("Commit " + task.checkpoint.slice(0, 9));
     get("#summary").replaceChildren(
@@ -175,6 +248,7 @@ async function poll() {
       get("#notice").textContent =
         "Read-only terminal snapshots · Use the hub CLI for commands. Select Focus or Actual size to inspect a pane.";
     }
+    showMembers(members, task);
   } catch {
     get("#health").textContent = "Offline";
     get("#notice").textContent =

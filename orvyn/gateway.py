@@ -1,0 +1,45 @@
+"""Restricted OpenSSH forced command. No remote shell or owner CLI dispatch."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+
+from .relay import dispatch
+from .store import Problem, connect
+
+MAX_MESSAGE = 512 * 1024
+
+
+def main():
+    os.umask(0o077)
+    if len(sys.argv) != 3 or os.environ.get("SSH_ORIGINAL_COMMAND") != "orvyn-relay":
+        return 1
+    os.environ["ORVYN_HOME"] = sys.argv[1]
+    with closing(connect()) as db:
+        while True:
+            line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
+            if not line or len(line) > MAX_MESSAGE or not line.endswith(b"\n"):
+                return 0
+            try:
+                reply = {"ok": dispatch(db, sys.argv[2], json.loads(line))}
+            except Problem as exc:
+                reply = {"error": str(exc)}
+            except (
+                ValueError,
+                TypeError,
+                RecursionError,
+                sqlite3.Error,
+                OSError,
+                subprocess.SubprocessError,
+            ):
+                reply = {
+                    "error": "Invalid request or unavailable hub. Inspect status before retrying."
+                }
+            print(json.dumps(reply), flush=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

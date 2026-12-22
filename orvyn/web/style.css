@@ -180,3 +180,56 @@ p {
   color: #80ebc9;
   background: #162823;
 }
+
+#members h2 {
+  font-size: 17px;
+  margin: 28px 0 0;
+}
+#roster {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(238px, 100%), 1fr));
+  gap: 12px;
+}
+.account {
+  border: 1px solid #2d3440;
+  background: #131821;
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account > div:first-child {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.account > div:first-child span {
+  text-transform: capitalize;
+  font-size: 12px;
+}
+.account small {
+  display: block;
+  margin-top: 14px;
+  letter-spacing: 0.1px;
+  line-height: 1.6;
+}
+.windowUsage {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.windowUsage span {
+  font-size: 12px;
+}
+progress {
+  display: block;
+  width: 100%;
+  accent-color: #61dab2;
+  margin: 5px 0;
+  height: 8px;
+}
+footer {
+  flex-wrap: wrap;
+}
+[hidden] {
+  display: none !important;
+}

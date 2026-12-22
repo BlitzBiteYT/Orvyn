@@ -4,7 +4,7 @@ import json
 import shutil
 import subprocess
 
-from . import git, providers
+from . import accounts, git, providers
 from .store import Problem, config, event, home, latest, online, require, write
 
 
@@ -79,6 +79,7 @@ def new_plan(db, args):
                     "SELECT details FROM events WHERE plan=? AND action='rejected'",
                     (last["id"],),
                 ).fetchone()[0]
+            accounts.verify_manager(db)
             draft = providers.plan(cfg["repo"], args.goal, base, feedback, args.model)
             author = "M01 / " + (args.model or "Codex default")
         require(draft, "No plan received.")
@@ -116,9 +117,16 @@ def brief(db):
     feedback = (
         ("Review feedback: " + t["review"] + "\n") if t["verdict"] == "CHANGES" else ""
     )
+    require(t["state"] != "offered", "Wait for the recipient to claim the offer.")
+    if t["source"] == "ssh" and t["state"] == "running":
+        branch = db.execute(
+            "SELECT branch FROM offers WHERE run=?", (t["run"],)
+        ).fetchone()[0]
+    else:
+        branch = t["branch"]
     return (
         f"T{t['id']}  /  P{t['id']}  ·  {t['goal']}\n{t['draft']}\n"
-        f"Task branch: {t['branch']}\nStart commit: {t['checkpoint'] or t['base']}\n"
+        f"Task branch: {branch}\nStart commit: {t['checkpoint'] or t['base']}\n"
         f"Next: {t['next_step'] or 'Implement the approved plan and test it.'}\n"
         f"{feedback}Stay within scope. Stop for major changes. Never merge the task yourself."
     )
@@ -134,6 +142,13 @@ def start(db, args):
     with write(db):
         cfg = config(db)
         t = current(db, "approved", "paused", "changes")
+        require(
+            not db.execute(
+                "SELECT 1 FROM members WHERE slot=?", (args.worker,)
+            ).fetchone(),
+            "Use assign or handoff for a registered worker.",
+        )
+        require(t["source"] != "ssh", "Use assign or handoff to resume shared work.")
         if t["checkpoint"]:
             git.verify(cfg, t)
         else:
@@ -206,6 +221,9 @@ def checkpoint(db, args):
             db, "running", "paused", "submitted", "reviewed", "authorized", "changes"
         )
         cfg = config(db)
+        require(
+            t["source"] != "ssh", "The assigned device must report its own checkpoint."
+        )
         require(args.next_step.strip(), "Provide the next action.")
         sha = git.head(cfg, t["branch"])
         git.ancestor(cfg, t["checkpoint"] or t["base"], sha)
@@ -349,6 +367,10 @@ def submit(db):
         t = current(db, "running", "paused")
         ensure_stopped(t)
         require(
+            t["source"] != "ssh" or t["state"] == "paused",
+            "Confirm remote stop before submission.",
+        )
+        require(
             t["checkpoint"] and t["checkpoint"] != t["base"],
             "Push and checkpoint a change first.",
         )
@@ -381,6 +403,7 @@ def review(db, args):
             checks = dict(
                 db.execute("SELECT * FROM checks WHERE id=?", (t["result"],)).fetchone()
             )
+            accounts.verify_manager(db)
             report = providers.review(
                 cfg["repo"], brief(db), git.delta(cfg, t), checks, args.model
             )
@@ -469,6 +492,20 @@ def status(db):
         "mode": "relay",
         "task": dict(t) if t else None,
     }
+    if t and t["state"] == "offered":
+        pending = db.execute(
+            "SELECT worker,branch,model,start_sha FROM offers WHERE state='pending' AND plan=?",
+            (t["id"],),
+        ).fetchone()
+        if pending:
+            data["relay"] = dict(pending)
+    elif t and t["source"] == "ssh":
+        active = db.execute(
+            "SELECT branch,cloud,start_sha,note FROM offers WHERE run=?", (t["run"],)
+        ).fetchone()
+        if active:
+            data["relay"] = dict(active)
+            data["task"]["branch"] = active["branch"]
     if t and t["pane"]:
         data["pane_alive"] = providers.pane_alive(t["pane"], t["run"])
     return data

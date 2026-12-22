@@ -10,14 +10,14 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from . import __version__
+from . import __version__, shared_cli
 from . import workflow as wf
 from .store import Problem, connect, serve
 
 
 def parser():
     root = argparse.ArgumentParser(
-        prog="orvyn", description="Relay pilot • one project, one active worker"
+        prog="orvyn", description="Shared Relay • one project, one active worker"
     )
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True)
@@ -115,6 +115,7 @@ def parser():
     p.add_argument("--sha")
     add("complete", "Verify the approved commit was merged on origin")
     add("demo", "Exercise the pilot with a temporary Git origin and scripted operator")
+    shared_cli.options(add)
     return root
 
 
@@ -150,6 +151,8 @@ def describe(data):
     ):
         if t[key]:
             lines.append(f"{key:>12}  {t[key]}")
+    if data.get("relay"):
+        lines.append("Shared relay  " + json.dumps(data["relay"]))
     if t["state"] == "draft":
         lines.append(t["draft"])
     if t["source"] == "cloud":
@@ -169,7 +172,12 @@ def report(db):
     db.execute("BEGIN")
     try:
         data = wf.status(db)
-        for key, order in (("plans", "id"), ("events", "seq"), ("checks", "id")):
+        for key, order in (
+            ("plans", "id"),
+            ("events", "seq"),
+            ("checks", "id"),
+            ("late_reports", "created"),
+        ):
             data[key] = [
                 dict(row) for row in db.execute(f"SELECT * FROM {key} ORDER BY {order}")
             ]
@@ -180,11 +188,15 @@ def report(db):
 
 def execute(a):
     name = a.command
+    if name in ("account", "remote"):
+        return shared_cli.local(a)
     if name == "demo":
         from .demo import run
 
         return run()
     with closing(connect(create=name == "init")) as db:
+        if name in ("accounts", "usage", "doctor", "assign", "handoff", "cancel"):
+            return shared_cli.owner(db, a)
         if name == "init":
             return wf.initialize(db, a.target)
         if name == "hub":
@@ -262,11 +274,15 @@ def main():
             "3": "hub",
             "4": "watch",
             "5": "demo",
+            "6": "accounts",
+            "7": "account login",
+            "8": "usage --all",
+            "9": "doctor",
             "?": "--help",
         }
         while True:
             print(
-                "\n◈ ORVYN   /   Relay pilot\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      ? Commands\nType a subcommand or q to exit."
+                "\n◈ ORVYN   /   Shared Relay\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      6 Accounts\n7 Sign in    8 Usage     9 Doctor\n? Commands\nType a subcommand or q to exit."
             )
             choice = input("orvyn › ").strip()
             if choice in ("q", "quit", "exit"):

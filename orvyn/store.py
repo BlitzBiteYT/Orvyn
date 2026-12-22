@@ -52,6 +52,28 @@ CREATE TABLE IF NOT EXISTS checks (
 """
 
 
+# Additive migration. Keep the Phase 1 tables and pending decisions intact.
+SHARED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS members (
+ slot TEXT PRIMARY KEY, binding TEXT UNIQUE, fingerprint TEXT UNIQUE,
+ workspace TEXT NOT NULL, role TEXT NOT NULL, expires INTEGER,
+ joined INTEGER, enabled INTEGER DEFAULT 0, last_seen INTEGER,
+ request TEXT, deadline INTEGER, reading TEXT, observed INTEGER, error TEXT
+);
+CREATE TABLE IF NOT EXISTS offers (
+ ticket TEXT PRIMARY KEY, plan INTEGER REFERENCES plans(id), binding TEXT,
+ worker TEXT, model TEXT, start_sha TEXT, branch TEXT UNIQUE,
+ state TEXT, run TEXT UNIQUE, cloud TEXT UNIQUE, note TEXT, previous TEXT, context TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS single_offer ON offers(plan) WHERE state='pending';
+CREATE TABLE IF NOT EXISTS late_reports (
+ run TEXT PRIMARY KEY, plan INTEGER REFERENCES plans(id), slot TEXT, sha TEXT,
+ evidence TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
+);
+PRAGMA user_version=2;
+"""
+
+
 def connect(create=False):
     folder = home()
     if create:
@@ -70,6 +92,10 @@ def connect(create=False):
     db.execute("PRAGMA foreign_keys=ON")
     if create:
         db.executescript(SCHEMA)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    require(version <= 2, "This database requires a newer Orvyn.")
+    if version < 2:
+        db.executescript("BEGIN IMMEDIATE;" + SHARED_SCHEMA + "COMMIT;")
     return db
 
 

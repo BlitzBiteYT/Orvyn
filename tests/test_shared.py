@@ -1,0 +1,287 @@
+"""Shared relay with separate device keys, a private Git origin and simulated Codex profiles."""
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from orvyn.accounts import windows
+from orvyn.demo import FIX, TEST, Pilot
+
+APP = r"""
+import json,os,sys
+for line in sys.stdin:
+    rpc=json.loads(line)
+    if "id" not in rpc:
+        continue
+    result={}
+    if rpc["method"]=="account/read":
+        result={"account":{"type":"chatgpt","email":"private@example.invalid","planType":os.getenv("PLAN","business"),"workspaceName":"Studio"}}
+    if rpc["method"]=="account/rateLimits/read":
+        result={"accountId":"secret","rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":34,"windowDurationMins":300}}}}
+    print(json.dumps({"id":rpc["id"],"result":result}),flush=True)
+"""
+SSH = r"""
+import os,sys,shlex
+alias=sys.argv[-2]
+assert sys.argv[-1]=="orvyn-relay"
+os.environ['SSH_ORIGINAL_COMMAND']=sys.argv[-1]
+token=open(os.path.join(os.environ["KEYS"],alias)).read().split('"')[1]
+cmd=shlex.split(token)
+# Source checkout under test. The live OpenSSH test uses -I and a wheel.
+cmd.remove("-I")
+os.execv(cmd[0],cmd)
+"""
+
+
+def stub(path, code):
+    path.write_text("#!" + sys.executable + "\n" + code)
+    path.chmod(0o700)
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH not installed")
+class Shared(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.p = p = Pilot(tmp.name)
+        self.addCleanup(p.stop)
+        p.boot()
+        self.bin = p.root / "bin"
+        self.bin.mkdir()
+        stub(self.bin / "codex", APP)
+        stub(self.bin / "ssh", SSH)
+        p.env.update(PATH=str(self.bin) + os.pathsep + p.env["PATH"], KEYS=str(p.root))
+        self.sql = sqlite3.connect(p.root / "state" / "state.sqlite3")
+        self.addCleanup(self.sql.close)
+
+    def register(self, slot):
+        p = self.p
+        key = p.root / (slot + ".key")
+        p.call(["ssh-keygen", "-t", "ed25519", "-q", "-N", "", "-f", key])
+        entry = p.cli(
+            "accounts",
+            "pair",
+            slot,
+            "--workspace",
+            "Studio",
+            "--key",
+            str(key) + ".pub",
+        )
+        self.assertTrue(entry.startswith('restrict,command="'))
+        (p.root / slot).write_text(entry + "\n")
+
+    def remote(self, slot, *args, fail=False):
+        result = self.p.cli("remote", slot, *args, fail=fail)
+        return result if fail else json.loads(result)
+
+    def pair(self, slot):
+        self.register(slot)
+        self.remote(slot, "pair", "--workspace", "Studio")
+
+    def assign(self, slot, cmd="assign"):
+        self.p.cli(cmd, "T1", slot, "--model", "demo")
+        return self.remote(slot, "inbox")["ticket"]
+
+    def claim(self, slot, ticket, fail=False):
+        return self.remote(slot, "claim", ticket, "--workspace", "Studio", fail=fail)
+
+    def checkpoint(self, slot, task, sha):
+        return self.remote(
+            slot,
+            "checkpoint",
+            task["run"],
+            sha,
+            "--next",
+            "Run tests",
+            "--summary",
+            "Implemented version flag",
+        )
+
+    def test_handoff(self):
+        p = self.p
+        self.pair("W01")
+        self.pair("W02")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        ticket = self.assign("W01")
+        self.assertIn("unauthorized", self.claim("W02", ticket, fail=True))
+        one = self.claim("W01", ticket)
+        self.claim("W01", ticket, fail=True)
+        self.remote("W01", "attach", one["run"], "--cloud", "cloud-1")
+        p.cli("handoff", "T1", "W02", "--model", "demo", fail=True)
+        p.git("switch", "-qc", one["branch"], one["start"])
+        (p.repo / "test_version.py").write_text(TEST)
+        sha = p.commit("print('hello')\n")
+        self.remote(
+            "W02",
+            "checkpoint",
+            one["run"],
+            sha,
+            "--next",
+            "untrusted",
+            "--summary",
+            "other",
+            fail=True,
+        )
+        self.checkpoint("W01", one, sha)
+        p.test(fail=True)
+        self.remote("W01", "pause", one["run"], "--reason", "usage", "--stopped")
+        ticket = self.assign("W02", "handoff")
+        p.stop(crash=True)
+        p.boot()
+        self.assertIn("Recovery", self.claim("W02", ticket, fail=True))
+        p.cli("recover", "--approve")
+        two = self.claim("W02", ticket)
+        self.assertEqual(two["start"], sha)
+        self.assertNotEqual(one["branch"], two["branch"])
+        self.assertEqual(two["handoff"]["summary"], "Implemented version flag")
+        self.assertFalse(two["handoff"]["last_check"]["passed"])
+        self.assertIn(
+            "Stale",
+            self.remote(
+                "W01",
+                "result",
+                one["run"],
+                sha,
+                "--stopped",
+                "--evidence",
+                p.plan,
+                fail=True,
+            ),
+        )
+        self.assertEqual(len(json.loads(p.cli("report"))["late_reports"]), 1)
+        self.assertEqual(p.status()["task"]["attempt"], 2)
+        p.git("switch", "-qc", two["branch"], sha)
+        new = p.commit(FIX)
+        self.checkpoint("W02", two, new)
+        self.remote("W02", "result", two["run"], new, "--stopped", "--evidence", p.plan)
+        p.cli("submit", "--stopped", fail=True)
+        p.test()
+        p.submit()
+        self.assertEqual(p.status()["task"]["state"], "reviewed")
+
+    def test_pair_expiry_workspace_and_revocation(self):
+        p = self.p
+        self.register("W01")
+        self.assertIn(
+            "mismatch", self.remote("W01", "pair", "--workspace", "Other", fail=True)
+        )
+        p.env["PLAN"] = "plus"
+        self.assertIn(
+            "mismatch", self.remote("W01", "pair", "--workspace", "Studio", fail=True)
+        )
+        p.env.pop("PLAN")
+        self.sql.execute("UPDATE members SET expires=0")
+        self.sql.commit()
+        self.assertIn(
+            "expired", self.remote("W01", "pair", "--workspace", "Studio", fail=True)
+        )
+        self.pair("W02")
+        self.remote("W02", "pair", "--workspace", "Studio", fail=True)
+        p.draft()
+        p.cli("approve", "plan", "1")
+        self.claim("W02", self.assign("W02"))
+        p.cli("accounts", "revoke", "W02")
+        self.assertTrue(p.status()["recovery"])
+        self.remote("W02", "inbox", fail=True)
+
+    def test_reserve_and_cancel(self):
+        p = self.p
+        self.pair("R01")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        p.cli("assign", "T1", "R01", "--model", "demo", fail=True)
+        p.cli("accounts", "activate", "--reason", "scheduled coverage")
+        ticket = self.assign("R01")
+        p.cli("cancel", "T1")
+        self.claim("R01", ticket, fail=True)
+        self.claim("R01", self.assign("R01"))
+        self.assertFalse(
+            self.sql.execute("SELECT enabled FROM members WHERE slot='R01'").fetchone()[
+                0
+            ]
+        )
+
+    def test_usage(self):
+        p = self.p
+        self.pair("W01")
+        self.pair("W02")
+        p.cli("accounts", "local", "--workspace", "Studio")
+        proc = subprocess.Popen(
+            [*p.app, "remote", "W01", "listen", "--workspace", "Studio"],
+            cwd=p.repo,
+            env=p.env,
+            stdout=subprocess.PIPE,
+        )
+        try:
+            self.assertIn(b"Connected", proc.stdout.readline())
+            rows = json.loads(p.cli("usage", "--all", "--timeout", "4", "--json"))
+            self.assertEqual([r["slot"] for r in rows], ["M01", "W01", "W02"])
+            self.assertEqual(rows[0]["windows"], rows[1]["windows"])
+            self.assertEqual(rows[1]["windows"][0]["used"], 34)
+            self.assertIsNone(rows[1]["windows"][0]["reset"])
+            self.assertIn("Offline", rows[2]["error"])
+            self.assertNotIn("secret", str(rows))
+            self.assertNotIn("private@", str(rows))
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc.stdout.close()
+
+    def test_workspace_switch_blocks_manager(self):
+        p = self.p
+        p.cli("accounts", "local", "--workspace", "Studio")
+        p.env["PLAN"] = "plus"
+        self.assertIn("mismatch", p.cli("plan", "hello", fail=True))
+        self.assertIsNone(p.status()["task"])
+
+    def test_existing_phase_one_database(self):
+        p = self.p
+        p.draft()
+        p.stop()
+        self.sql.executescript(
+            "DROP TABLE offers; DROP TABLE late_reports; DROP TABLE members; PRAGMA user_version=0;"
+        )
+        p.boot()
+        self.assertEqual(p.status()["task"]["state"], "draft")
+        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.pair("W01")
+        p.cli("approve", "plan", "1")
+
+    def test_worker_cannot_call_owner_operations(self):
+        self.pair("W01")
+        p = self.p
+        p.draft()
+        gateway = [str(self.bin / "ssh"), "W01", "orvyn-relay"]
+        for action in (
+            "approve",
+            "recover",
+            "start",
+            "usage",
+            "revoke",
+            "report",
+            "check",
+        ):
+            proc = subprocess.run(
+                gateway,
+                input=json.dumps({"action": action, "slot": "M01"}) + "\n",
+                text=True,
+                cwd=p.repo,
+                env=p.env,
+                capture_output=True,
+                check=True,
+            )
+            self.assertIn("error", json.loads(proc.stdout))
+        self.assertEqual(p.status()["task"]["state"], "draft")
+
+    def test_legacy_bucket(self):
+        row = windows(
+            {"rateLimits": {"secondary": {"usedPercent": 0, "resetsAt": 1700000000}}}
+        )[0]
+        self.assertEqual(row["window"], "secondary")
+        self.assertEqual(row["used"], 0)

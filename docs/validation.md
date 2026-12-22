@@ -1,3 +1,11 @@
+# Phase 2 validation
+
+Run `python3 -m unittest discover -v` with Git, OpenSSH tools and tmux available. The shared tests use temporary keys, local Git and deterministic substitutes for the SSH transport and Codex account API. They cover the Phase 1 database upgrade, rejected claims, revocation, workspace mismatch, restricted owner operations, reserve activation, usage timeouts, interruption and stale results.
+
+A separate local run used a temporary loopback OpenSSH server and two distinct Ed25519 keys with the installed gateway. It exercised the two-worker flow against a local bare Git remote. The sandbox root directory has nonstandard ownership, so this isolated fixture skipped sshd's filesystem ownership check. Keep normal server checks enabled in production. Browser checks used 390 and 1366 pixel widths and simulated rate windows.
+
+**Outstanding live check.** Follow [Shared Relay](shared-relay.md) with two authorized Business users and a disposable Cloud project. Confirm workspace names, fresh quota windows, actual stop state, export, exact commit selection and a resumed Cloud task. The local tests do not establish those provider capabilities or physical Android compatibility.
+
 # Phase 1 evidence
 
 The CLI demo and tests use temporary repositories, local Git remotes and separate owner state. No provider credentials are needed. Run `python3 -m orvyn demo` and `python3 -m unittest discover -v` from the source checkout.

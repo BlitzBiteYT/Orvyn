@@ -9,6 +9,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .accounts import roster
 from .store import connect, require
 from .workflow import status
 
@@ -114,7 +115,9 @@ def serve_view(db, args):
                     return
                 kind = "application/json"
                 with closing(connect()) as reader:
+                    reader.execute("BEGIN")
                     data = status(reader)
+                    members = roster(reader)
                 t = data["task"] or {}
                 summary = {
                     k: t.get(k)
@@ -128,10 +131,17 @@ def serve_view(db, args):
                         "attempt",
                     )
                 }
+                if t.get("state") == "offered":
+                    summary.update(
+                        worker=data["relay"]["worker"],
+                        model=data["relay"]["model"],
+                        source="ssh",
+                    )
                 summary.update(online=data["online"], recovery=data["recovery"])
                 body = json.dumps(
                     {
                         "task": summary,
+                        "members": members,
                         "frames": [snapshot(n, *v) for n, v in selected.items()],
                     }
                 ).encode()
