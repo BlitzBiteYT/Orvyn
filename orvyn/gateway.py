@@ -16,7 +16,13 @@ MAX_MESSAGE = 512 * 1024
 
 def main():
     os.umask(0o077)
-    if len(sys.argv) != 3 or os.environ.get("SSH_ORIGINAL_COMMAND") != "orvyn-relay":
+    from .reporting import take_credentials
+
+    take_credentials()
+    mobile = len(sys.argv) == 4 and sys.argv[3] == "control"
+    if (not mobile and len(sys.argv) != 3) or os.environ.get(
+        "SSH_ORIGINAL_COMMAND"
+    ) != ("orvyn-control" if mobile else "orvyn-relay"):
         return 1
     os.environ["ORVYN_HOME"] = sys.argv[1]
     with closing(connect()) as db:
@@ -26,7 +32,12 @@ def main():
                 return 0
             try:
                 message = json.loads(line)
-                reply = {"ok": dispatch(db, sys.argv[2], message)}
+                if mobile:
+                    from .access import control
+
+                    reply = {"ok": control(db, sys.argv[2], message)}
+                else:
+                    reply = {"ok": dispatch(db, sys.argv[2], message)}
                 if message["action"] in ("pause", "result", "provider-update"):
                     maybe_advance(db)
             except Problem as exc:

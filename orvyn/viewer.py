@@ -122,6 +122,10 @@ def serve_view(db, args):
                     reader.execute("BEGIN")
                     data = status(reader)
                     members = roster(reader)
+                    from .reporting import inbox, palette
+
+                    theme = palette(reader)
+                    notices = inbox(reader, "dashboard")
                 t = data["task"] or {}
                 summary = {
                     k: t.get(k)
@@ -160,6 +164,9 @@ def serve_view(db, args):
                         "mode": data["mode"],
                         "context": data["context"],
                         "members": members,
+                        "theme": theme,
+                        "inbox": notices,
+                        "operations": data["operations"],
                         "frames": [snapshot(n, *v) for n, v in selected.items()],
                     }
                 ).encode()

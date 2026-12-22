@@ -23,7 +23,7 @@ python -m pip install .
 python -I -m orvyn --version
 ```
 
-On Termux, install Python, pip, Git and OpenSSH through its package manager. Use a supported computer or VPS for the hub if your device cannot run the Codex CLI or a compatible SSH server. On a new hub, run `orvyn init --target main` **inside the target checkout**. For an existing installation, stop the hub, back up the private state directory, upgrade all clients and restart. The first connection migrates state to schema 4 and preserves task IDs. Older clients must stay stopped.
+On Termux, install Python, pip, Git and OpenSSH through its package manager. Use a supported computer or VPS for the hub if your device cannot run the Codex CLI or a compatible SSH server. On a new hub, run `orvyn init --target main` **inside the target checkout**. For an existing installation, stop the hub, back up the private state directory, upgrade all clients and restart. The first connection migrates state to schema 5 and preserves task IDs. Older clients must stay stopped.
 
 Run `orvyn hub` in terminal A. Use another terminal under the same OS account and state directory for owner commands. The dashboard is read-only. For remote work use `orvyn watch --status-only` to see task metadata and cached account readings without granting shell access.
 

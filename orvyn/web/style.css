@@ -34,7 +34,7 @@ summary button {
 }
 small,
 label,
-span,
+:where(span:not(.xterm-rows *)),
 p,
 footer {
   color: #98a6b8;
@@ -276,4 +276,31 @@ footer {
   display: block;
   font-size: 12px;
   margin-top: 5px;
+}
+
+/* Keep the xterm screen and original SGR colors independent of project themes. */
+body, aside, .account, #context div, #summary span, #summary span:first-child,
+button, .tile summary, footer, #inbox summary {
+  background: var(--background, #0b0e13);
+  color: var(--foreground, #e6ebf2);
+}
+header b, #health, .job b, .account b, #holds, .offline, #summary span:first-child,
+#context .offline, #inbox summary {
+  color: var(--accent, #73dfbe);
+}
+header small, header span, article p, aside label, section span, summary span,
+.job span, #context span, .account span, .account small {
+  color: var(--foreground, #e6ebf2);
+}
+#holds:not(:empty), #inbox {
+  margin-bottom: 14px;
+  line-height: 1.6;
+}
+#inbox summary {
+  cursor: pointer;
+  display: list-item;
+  padding: 6px 0;
+}
+#logo {
+  overflow-wrap: anywhere;
 }

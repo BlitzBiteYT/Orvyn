@@ -1,4 +1,4 @@
-"""Schemas 3 and 4. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–5. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -114,6 +114,10 @@ def migrate(db, shared):
                 FROM attempts a JOIN sessions s ON s.worker=a.worker AND s.archived IS NULL
                 LEFT JOIN plans p ON p.run=a.run""")
             db.execute("PRAGMA user_version=4")
+        if version < 5:
+            for stmt in SCHEMA5.split(";"):
+                db.execute(stmt)
+            db.execute("PRAGMA user_version=5")
         db.commit()
     except BaseException:
         db.rollback()
@@ -145,4 +149,43 @@ CREATE TABLE IF NOT EXISTS jobs (
     thread TEXT, turn TEXT, actual_model TEXT, cancel INTEGER DEFAULT 0,
     tree TEXT, compact TEXT, UNIQUE(thread,turn)
 );
+"""
+
+SCHEMA5 = """
+CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS stops(scope TEXT PRIMARY KEY, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS permissions(worker TEXT PRIMARY KEY,level TEXT NOT NULL,task INTEGER REFERENCES plans(id),expires INTEGER,priority INTEGER);
+CREATE TABLE IF NOT EXISTS devices(name TEXT PRIMARY KEY,binding TEXT UNIQUE,fingerprint TEXT UNIQUE,expires INTEGER);
+CREATE TABLE IF NOT EXISTS budgets(scope TEXT PRIMARY KEY,workers INTEGER,seconds INTEGER,usage INTEGER,cents INTEGER);
+CREATE TABLE IF NOT EXISTS spending(scope TEXT PRIMARY KEY,cents INTEGER,observed INTEGER);
+CREATE TABLE IF NOT EXISTS schedules(
+ id INTEGER PRIMARY KEY, kind TEXT, task INTEGER REFERENCES plans(id), worker TEXT,
+ model TEXT, via TEXT, workspace TEXT, start TEXT, end TEXT, zone TEXT,
+ repeat TEXT, policy TEXT, enabled INTEGER DEFAULT 1, checked INTEGER
+);
+CREATE TABLE IF NOT EXISTS occurrences(
+ schedule INTEGER REFERENCES schedules(id),start INTEGER,end INTEGER,status TEXT,
+ PRIMARY KEY(schedule,start)
+);
+CREATE TABLE IF NOT EXISTS controls(
+ run TEXT PRIMARY KEY REFERENCES attempts(run), deadline INTEGER, policy TEXT, pause TEXT,
+ incomplete INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS repairs(task INTEGER PRIMARY KEY REFERENCES plans(id), failures INTEGER);
+CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY REFERENCES events(seq),actor TEXT,detail TEXT);
+CREATE TABLE IF NOT EXISTS routes(channel TEXT,topic TEXT,enabled INTEGER,PRIMARY KEY(channel,topic));
+CREATE TABLE IF NOT EXISTS notices(
+ id INTEGER PRIMARY KEY,channel TEXT,topic TEXT,ref TEXT,created INTEGER,count INTEGER,state TEXT
+);
+CREATE INDEX IF NOT EXISTS pending_notices ON notices(channel,state,id);
+CREATE TABLE IF NOT EXISTS triggers(kind TEXT,reason TEXT,PRIMARY KEY(kind,reason));
+CREATE TABLE IF NOT EXISTS destinations(name TEXT PRIMARY KEY,kind TEXT,path TEXT);
+CREATE TABLE IF NOT EXISTS deliveries(snapshot TEXT,destination TEXT,state TEXT,PRIMARY KEY(snapshot,destination));
+CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY,created INTEGER,body TEXT);
+CREATE TABLE IF NOT EXISTS worker_evidence(run TEXT PRIMARY KEY REFERENCES attempts(run),body TEXT);
+CREATE INDEX IF NOT EXISTS enabled_task_window ON schedules(task,enabled);
+CREATE TABLE IF NOT EXISTS notes(plan INTEGER PRIMARY KEY,feedback TEXT);
+CREATE INDEX IF NOT EXISTS event_actions ON events(action,seq);
+INSERT OR IGNORE INTO controls(run) SELECT run FROM attempts;
+INSERT OR IGNORE INTO audit SELECT seq,'legacy','{}' FROM events;
 """

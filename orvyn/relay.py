@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from . import accounts, git, workflow
+from . import operations as ops
 from .store import Problem, config, event, hold_recovery, home, require, tasks, write
 
 
@@ -52,6 +53,12 @@ def invite(db, slot, keyfile, workspace):
         "Unsupported install path.",
     )
     with write(db):
+        require(
+            not db.execute(
+                "SELECT 1 FROM devices WHERE fingerprint=?", (fingerprint,)
+            ).fetchone(),
+            "Use a dedicated key.",
+        )
         require(
             not db.execute(
                 "SELECT 1 FROM members WHERE slot=? OR fingerprint=?",
@@ -113,6 +120,15 @@ def manage(db, args):
                 cancel(db, pending["plan"])
             if active:
                 hold_recovery(db)
+            db.execute(
+                "UPDATE schedules SET enabled=0 WHERE worker=? AND via='ssh'",
+                (args.slot,),
+            )
+            ops.save(db, "file_" + args.slot, None)
+            db.execute(
+                "UPDATE permissions SET task=NULL,level='read-only',expires=NULL,priority=NULL WHERE worker=?",
+                (args.slot,),
+            )
             db.execute("DELETE FROM members WHERE slot=?", (args.slot,))
             event(db, "revoked", worker=args.slot)
             return "Hub access revoked. Remove the old authorized_keys entry. Confirm any active task stopped before recovery."
@@ -241,6 +257,11 @@ def claim(db, t, m, msg):
         row and t and row["plan"] == t["id"] and t["state"] == "offered",
         "Stale or unauthorized claim.",
     )
+    ops.gate(db, slot, t["id"], reserved=True)
+    if row["context"]:
+        require(
+            json.loads(row["context"])["expires"] > time.time(), "Offer window expired."
+        )
     require(not t["stale"] and not t["decision"], "Task blocked.")
     context = handoff_context(db, t)
     run = "relay-" + uuid.uuid4().hex
@@ -296,6 +317,9 @@ def active_brief(db, t, m):
         "next": t["next_step"],
         "cloud": row["cloud"],
         "handoff": json.loads(row["context"]),
+        "pause_requested": db.execute(
+            "SELECT pause FROM controls WHERE run=?", (t["run"],)
+        ).fetchone()[0],
     }
 
 
@@ -372,9 +396,13 @@ def worker_action(db, m, msg, action, t):
                 "sha": sha,
                 "next_step": next_step,
                 "summary": note,
+                "changed_paths": msg["_paths"],
             },
         )
-        return {"verified": sha}
+        pause = db.execute("SELECT pause FROM controls WHERE run=?", (run,)).fetchone()[
+            0
+        ]
+        return {"verified": sha, "pause_requested": pause}
     require(
         action in ("pause", "result") and msg.get("stopped") is True,
         "Confirm the run has stopped.",
@@ -399,6 +427,17 @@ def worker_action(db, m, msg, action, t):
 
 
 def dispatch(db, binding, msg):
+    from .access import actor
+
+    m = db.execute("SELECT slot FROM members WHERE binding=?", (binding,)).fetchone()
+    token = actor.set(m[0] if m else "unknown")
+    try:
+        return _dispatch(db, binding, msg)
+    finally:
+        actor.reset(token)
+
+
+def _dispatch(db, binding, msg):
     """Never accept a slot, path, shell command or owner action from the wire."""
     require(isinstance(msg, dict), "Expected an object.")
     action = field(msg, "action")
@@ -444,6 +483,10 @@ def dispatch(db, binding, msg):
                 db, m["slot"], request, rows, "Unavailable or workspace mismatch"
             )
             return {"received": True}
+        if action in ("inspect", "elevated"):
+            from .access import limited
+
+            return limited(db, m, msg)
         require(
             action in ("inbox", "claim", "checkpoint", "attach", "pause", "result"),
             "Unsupported worker action.",
@@ -497,7 +540,8 @@ def dispatch(db, binding, msg):
             workflow.verify_start(cfg, t) == offer["start_sha"], "Checkpoint changed."
         )
     elif action == "checkpoint":
-        git.checkpoint(cfg, t, offer["branch"], field(msg, "sha"))
+        sha = git.checkpoint(cfg, t, offer["branch"], field(msg, "sha"))
+        msg["_paths"] = git.audit_paths(db, cfg, t, sha)
     else:
         require(
             t["checkpoint"] and git.verify(cfg, t) == field(msg, "sha"), "Stale result."

@@ -58,6 +58,8 @@ def options(add):
         if name == "claim":
             q.add_argument("ticket")
     sub.add_parser("inbox")
+    sub.add_parser("inspect")
+    sub.add_parser("elevated")
     for name in ("checkpoint", "attach", "pause", "result"):
         q = sub.add_parser(name)
         q.add_argument("run")

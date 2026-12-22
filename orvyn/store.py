@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -93,8 +94,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 4, "This database requires a newer Orvyn.")
-    if version < 4:
+    require(version <= 5, "This database requires a newer Orvyn.")
+    if version < 5:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -118,10 +119,32 @@ def tasks(db):
 
 
 def event(db, action, *, task_id=None, **details):
-    db.execute(
+    from .reporting import log
+
+    # Never copy invitations or raw free-form operator input into history.
+    private = {
+        "ticket",
+        "fingerprint",
+        "cloud",
+        "reason",
+        "report",
+        "next_step",
+        "summary",
+        "proposal",
+        "changed_paths",
+    }
+    history = {k: v for k, v in details.items() if k not in private}
+    if action == "worker.result":
+        history.pop("evidence", None)
+        db.execute(
+            "INSERT OR REPLACE INTO worker_evidence VALUES(?,?)",
+            (details["run"], details["evidence"]),
+        )
+    seq = db.execute(
         "INSERT INTO events(plan,action,details,run) VALUES(?,?,?,?)",
-        (task_id, action, json.dumps(details), details.get("run")),
-    )
+        (task_id, action, json.dumps(history), details.get("run")),
+    ).lastrowid
+    log(db, seq, action, task_id, details)
 
 
 def hold_recovery(db):
@@ -158,6 +181,9 @@ def online(db):
 def write(db, *, admin=False, recover=False, lease=None):
     db.execute("BEGIN IMMEDIATE")
     try:
+        from .access import validate_device
+
+        validate_device(db)
         if not admin:
             cfg = config(db)
             require(online(db), "Hub offline. Start orvyn hub in a separate terminal.")
@@ -197,12 +223,19 @@ def serve(db):
                 hold_recovery(db)
             db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)
+        stops = [r[0] for r in db.execute("SELECT scope FROM stops")]
         print(
             f"Orvyn  /  {cfg['mode'].title()}   ·   "
-            + ("RECOVERY HOLD" if hold else "Ready"),
+            + ("RECOVERY HOLD" if hold else ("Dispatch held" if stops else "Ready"))
+            + (" · STOP " + ", ".join(stops) if stops else ""),
             flush=True,
         )
         print("Use another terminal for commands. Ctrl+C to stop.", flush=True)
+        from .windows import service
+
+        stop = threading.Event()
+        for kind in ("delivery", "limits", "schedule"):
+            threading.Thread(target=service, args=(stop, kind), daemon=True).start()
         try:
             if sys.stdout.isatty():
                 monitor(db)
@@ -210,6 +243,7 @@ def serve(db):
                 while True:
                     time.sleep(60)
         except KeyboardInterrupt:
+            stop.set()
             with write(db, admin=True):
                 db.execute("UPDATE hub SET lease=NULL")
                 event(db, "hub.stopped")
@@ -217,7 +251,14 @@ def serve(db):
 
 def monitor(db):
     """Live owner console. Render state transitions without printing credentials or prompts."""
+    import select
+    import termios
+    import tty
+
     previous = None
+    original = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
+    if original:
+        tty.setcbreak(sys.stdin.fileno())
     print("\033[?1049h\033[?25l", end="")
     try:
         while True:
@@ -245,24 +286,41 @@ def monitor(db):
                         rows.append("  " + task["reason"])
                 if not queue:
                     rows.append("Ready for your first plan.")
+                from .operations import status
+                from .reporting import inbox, paint, palette
+
+                op = status(db)
+                theme = palette(db)
+                rows[0] = theme["logo"] + " " + rows[0]
+                if op["stops"]:
+                    rows.insert(1, "STOP · " + ", ".join(op["stops"]))
+                for msg in inbox(db, "terminal")[:5]:
+                    rows.append(f"{msg['topic']} · {msg['ref']} ×{msg['count']}")
                 rows += ["", "ACTIVITY"]
                 for log in db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 6"):
                     rows.append(log["created"][11:19] + "   " + log["action"])
                 rows += [
                     "",
-                    "Use another terminal for hub commands.",
+                    "! Stop all · 1–4 Stop W01–W04",
                     "Ctrl+C stops the hub.",
                 ]
                 safe = [
                     "".join(c for c in line if c.isprintable())[:width] for line in rows
                 ]
                 print(
-                    "\033[2J\033[H\033[1;36m"
-                    + safe[0]
-                    + "\033[0m\n"
-                    + "\n".join(safe[1:]),
+                    "\033[2J\033[H" + paint(theme, "\n".join(safe)),
                     flush=True,
                 )
-            time.sleep(0.75)
+            if not original:
+                time.sleep(0.75)
+            elif select.select([sys.stdin], [], [], 0.75)[0]:
+                from .operations import emergency
+
+                key = os.read(sys.stdin.fileno(), 1)
+                if key in (b"!", b"1", b"2", b"3", b"4"):
+                    emergency(db, "all" if key == b"!" else "W0" + key.decode())
+                    previous = None
     finally:
+        if original:
+            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, original)
         print("\033[?25h\033[?1049l", end="", flush=True)

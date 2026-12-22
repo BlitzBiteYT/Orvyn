@@ -90,6 +90,8 @@ def overlaps(a, b):
 
 
 def board(db):
+    from . import operations as ops
+    from . import windows
     from .context import held
 
     hold = held(db)
@@ -193,6 +195,25 @@ def board(db):
                 ):
                     reason = "Worker capacity"
             group = "blocked" if reason else ("queued" if s == "approved" else s)
+        if s in READY or s in BUSY:
+            stop = ops.stopped(db, t["worker"] if s in BUSY else None)
+            if stop:
+                reason = "Emergency stop · " + stop[0]
+            elif s in READY and not reason:
+                if ops.exhausted(db, t["id"]):
+                    reason = "Repair limit reached"
+                elif not windows.allowed(db, t["id"]):
+                    reason = "Outside schedule window"
+                else:
+                    reason = next(ops.limits(db), "")
+            elif s in BUSY and t["run"]:
+                control = db.execute(
+                    "SELECT pause FROM controls WHERE run=?", (t["run"],)
+                ).fetchone()
+                if control and control[0]:
+                    reason = "Pause requested · " + control[0]
+            if reason and s in READY:
+                group = "blocked"
         t.update(group=group, reason=reason)
     return queue
 

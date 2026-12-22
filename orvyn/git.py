@@ -212,3 +212,43 @@ def integrated(cfg, t):
                 "Merge does not match the tested tree and approved parents.",
             )
     return target
+
+
+def audit_paths(db, cfg, task, sha):
+    """Bound the private path listing. Skip sensitive or unrenderable names."""
+    from .operations import setting
+
+    if setting(db, "audit") != "detailed":
+        return None
+    raw = git(
+        cfg["repo"],
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        task["base"],
+        sha,
+        raw=True,
+    )
+    result = []
+    for value in raw.split(b"\0")[:100]:
+        path = value.decode(errors="replace")
+        if path:
+            hidden = any(
+                part in path.lower()
+                for part in (
+                    ".env",
+                    "secret",
+                    "credential",
+                    "token",
+                    "password",
+                    "id_rsa",
+                    "id_ed25519",
+                    ".pem",
+                    ".key",
+                )
+            )
+            result.append(
+                "[redacted]" if hidden or not path.isprintable() else path[:200]
+            )
+    return result

@@ -2,9 +2,23 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 4 · Provider Automation · Python 3.10+ · MIT**
+**Phase 5 · Operations · Python 3.10+ · MIT**
 
-[Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
+[Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
+
+## Operations
+
+[Read the operations runbook](docs/operations.md) before enabling unattended dispatch. Emergency stops and recovery holds survive restarts and take precedence over every work window. The dashboard remains read-only. For phone control use a dedicated expiring SSH key.
+
+| Command | Purpose |
+|---|---|
+| `orvyn stop all` or `orvyn stop W01` | Persist a hold and request cancellation. Verify remote outcomes separately. |
+| `orvyn status --json` | Inspect attempts, holds, requests to pause and binding limits. |
+| `orvyn schedule list` | Preview work, backup and report windows and inspect recent occurrences. |
+| `orvyn backup list` | Check configured destinations and encrypted snapshot deliveries. |
+| `orvyn health` | Inspect test evidence, reviews, risks and weighted project metrics. |
+| `orvyn audit` and `orvyn inbox` | Review sanitized history and grouped notifications. |
+| `orvyn mobile HOST status` | Use a restricted owner command over SSH. |
 
 ## Choose a mode
 
@@ -24,7 +38,7 @@ After initialization, with the hub online, run `orvyn mode parallel` and follow 
 | `orvyn handoff T1 W02 --model "$MODEL"` | Transfer a stopped task after a verified checkpoint |
 | `orvyn watch --status-only` | Monitor task status and account windows privately |
 
-Before upgrading Phases 1–3, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
+Before upgrading Phases 1–4, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
 
 ## Try it without an account
 
@@ -48,7 +62,7 @@ orvyn --version
 orvyn demo
 ```
 
-Activate that environment in each terminal. Parallel Mode needs Git 2.38+ for merge candidates. Install the optional GitHub CLI for direct PR checks or import trusted evidence. The hub has no third-party Python runtime dependencies. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
+Activate that environment in each terminal. Parallel Mode needs Git 2.38+ for merge candidates. Install the optional GitHub CLI for direct PR checks or import trusted evidence. Core operation uses the standard library. Encrypted backups require the optional cryptography package. Install with `python -m pip install '.[backup]'` or use Termux's python-cryptography. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
 
 ## Provider Automation and Context Mode
 
@@ -79,7 +93,7 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 
 - One trusted OS owner, one registered project per state directory and a single active hub. Paired workers authenticate through restricted SSH keys. Unpaired local starts still use role labels. Orvyn does not automatically switch accounts.
 - Only real local tmux panes appear as terminals. Managed App Server turns and Cloud jobs show observations separately. A manually attached Cloud ID carries no live status. Operators still control publication, Cloud cancellation and merges.
-- Scheduling runs on owner request. Context refresh restores eligibility. It never starts a billable turn. Account limits are read on demand. This pilot does not enforce provider-side permissions or repository protection rules.
+- The hub executes explicitly configured schedules for approved tasks. Context refresh restores eligibility. It never starts a billable turn. Account limits are read on demand. This pilot does not enforce provider-side permissions or repository protection rules.
 - Local checks run as your OS user. Treat source, test commands and the configured Codex environment as trusted. Use isolated runners or import evidence for untrusted code. Never mirror sign-in screens. The viewer does not redact visible text.
 - The [validation notes](docs/validation.md) distinguish the local checks from a signed-in Cloud pilot.
 
@@ -89,4 +103,4 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 python3 -m unittest discover -v
 ```
 
-The [Phase 4 provider tests](docs/validation.md) use a deterministic Codex stand-in and exercise failure and recovery without a live account. The [Phase 3 acceptance tests](docs/validation.md) exercise concurrent processes against a local bare Git origin and simulated CI. Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).
+The [Phase 5 operations tests](tests/test_operations.py) include crash recovery, hold precedence, scheduled provider interrupts, backup authentication and mobile controls. Install the backup extra to exercise restoration. The [Phase 4 provider tests](docs/validation.md) use a deterministic Codex stand-in and exercise failure and recovery without a live account. The [Phase 3 acceptance tests](docs/validation.md) exercise concurrent processes against a local bare Git origin and simulated CI. Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).

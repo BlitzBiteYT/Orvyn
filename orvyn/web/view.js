@@ -241,13 +241,34 @@ async function poll() {
       get("#roster").replaceChildren();
       get("#queue").replaceChildren();
       get("#context").replaceChildren();
+      get("#holds").replaceChildren();
+      get("#inbox").hidden = true;
+      get("#inbox ul").replaceChildren();
       get("#health").textContent = "Access denied";
       get("#notice").textContent =
         "Open the private link printed by orvyn watch.";
       return;
     }
     if (!response.ok) throw Error();
-    const { task, tasks, mode, context, members, frames: data } = await response.json();
+    const { task, tasks, mode, context, members, frames: data, theme, inbox, operations } = await response.json();
+    for (const prop of ["accent", "background", "foreground"]) {
+      document.documentElement.style.setProperty("--" + prop, theme[prop]);
+    }
+    get("#logo").textContent = theme.logo;
+    get("#holds").textContent = [
+      ...operations.stops.map(scope => "Emergency stop · " + scope),
+      ...operations.controls.map(c => "T" + c.task + " · " + c.worker + " · " + c.status),
+      ...operations.limits,
+      mode === "relay" && tasks[0]?.reason
+    ].filter(Boolean).join("  /  ");
+    get("#inbox").hidden = !inbox.length;
+    get("#inbox summary").textContent = "Inbox (" + inbox.length + ")";
+    get("#inbox ul").replaceChildren(...inbox.map(n => {
+      const item = document.createElement("li");
+      item.textContent = n.topic + " · " + n.ref + " ×" + n.count +
+        " · " + new Date(n.created * 1000).toLocaleString();
+      return item;
+    }));
     showContext(context);
     const state = task.recovery
       ? "Recovery hold"

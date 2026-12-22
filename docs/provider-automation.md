@@ -2,6 +2,8 @@
 
 Use this runbook after [installing Orvyn](../README.md#install) or [backing up and upgrading](parallel.md#install-or-upgrade). Start with a disposable protected repository. Relay remains the default. Parallel Mode supports two to four active assignments. M01 plans and reviews, W01–W04 work independently and a paired R01 can fill a slot after the owner's single-use activation.
 
+See [Operations](operations.md) for emergency stops, scheduled launches and recovery. A scheduled pause or emergency interruption stays incomplete until a verified result, explicit handoff resolution or owner closure.
+
 ## Choose a connector
 
 | Operation | Managed local | Codex Cloud | Manual or tmux |

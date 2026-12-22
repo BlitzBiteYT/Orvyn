@@ -197,6 +197,10 @@ def run(db, args):
                 "Unverified thread, model or sandbox.",
             )
             with workflow.commit(db, cfg, t):
+                from .operations import gate
+
+                gate(db, t["worker"], t["id"], reserved=True, run=t["run"])
+                require(not job(db, args.run)["cancel"], "Cancellation pending.")
                 require(not context.held(db), "Context hold. Confirm no turn started.")
                 j = update(
                     db, j, "starting", thread=thread, actual_model=response["model"]
@@ -270,6 +274,7 @@ def monitor(db, server, j, events, telemetry, workspace):
                 state == "completed"
                 and not interrupted
                 and not config(db)["recovery"]
+                and not job(db, j["run"])["cancel"]
                 and db.execute(
                     "SELECT flagged FROM sessions WHERE id=?", (j["session"],)
                 ).fetchone()[0]

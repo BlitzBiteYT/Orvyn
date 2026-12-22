@@ -4,7 +4,7 @@ Relay stays the default. Use one trusted owner, one foreground hub, one register
 
 ## Install or upgrade
 
-Use Python 3.10+, Git 2.38+ with `merge-tree --write-tree`, OpenSSH for paired devices and tmux for mirroring. In Termux use private home storage and `pkg install python python-pip git openssh tmux`. Install the optional GitHub CLI for direct PR observations. Use SSH to a supported host for Codex if necessary. The Python package has no runtime dependencies.
+Use Python 3.10+, Git 2.38+ with `merge-tree --write-tree`, OpenSSH for paired devices and tmux for mirroring. In Termux use private home storage and `pkg install python python-pip git openssh tmux`. Install the optional GitHub CLI for direct PR observations. Use SSH to a supported host for Codex if necessary. The core uses only the standard library. See [Operations](operations.md) for optional encrypted backup dependencies.
 
 For a new installation follow the [README](../README.md#install). From the target checkout run `orvyn init --target main` once and start `orvyn hub`. Choose a trusted disposable project for the pilot. Keep the hub state outside all project checkouts. Use the [Shared Relay runbook](shared-relay.md) for restricted SSH keys and private Business sign-in. No login, developer token or quota reading belongs in a task file.
 
@@ -13,16 +13,16 @@ For a new installation follow the [README](../README.md#install). From the targe
 ```sh
 umask 077
 state=${ORVYN_HOME:-"$HOME/.local/state/orvyn"}
-backup="$state.pre-phase4.$(date +%s)"
+backup="$state.pre-phase5.$(date +%s)"
 cp -a "$state" "$backup"
 python -m pip install --upgrade .
 python -I -m orvyn --version
 orvyn status --json
 ```
 
-Upgrade all clients together and keep the forced command's Python path stable. The first database connection upgrades schema 0, 2 or 3 to 4 in a transaction. Existing attempts receive Orvyn session records without inferring any provider launches or context readings. Each old `plans` row remains a task with the same numeric ID. A new revision points to the same approved work. Assignment events populate attempt history. Membership, offers, checkpoints, decisions, evidence and lease history stay in place. Check the report before restarting the hub. Reconcile any recovery hold before dispatch.
+Upgrade all clients together and keep the forced command's Python path stable. The first database connection upgrades schemas 0–4 to 5 in a transaction. Existing attempts receive Orvyn session records without inferring any provider launches or context readings. Each old `plans` row remains a task with the same numeric ID. A new revision points to the same approved work. Assignment events populate attempt history. Membership, offers, checkpoints, decisions, evidence and lease history stay in place. Check the report before restarting the hub. Reconcile any recovery hold before dispatch.
 
-**Rollback** requires stopping every writer again. Preserve the upgraded state, worker worktrees and any new remote commits separately. Finish or account for all runs and offers created since the backup. Restore the backup at the original state path with mode 700, reinstall the previous code on all hosts, and check forced commands, memberships, remote heads and provider state before resuming. Never run the previous client against schema 4. Restoring a backup loses subsequent hub decisions and can restore a revoked key or a consumed ticket. Remove invalid SSH entries and reconcile these differences before reconnecting devices.
+**Rollback** requires stopping every writer again. Preserve the upgraded state, worker worktrees and any new remote commits separately. Finish or account for all runs and offers created since the backup. Restore the backup at the original state path with mode 700, reinstall the previous code on all hosts, and check forced commands, memberships, remote heads and provider state before resuming. Never run the previous client against schema 5. Restoring a backup loses subsequent hub decisions and can restore a revoked key or a consumed ticket. Remove invalid SSH entries and reconcile these differences before reconnecting devices.
 
 ## Approve a batch
 
@@ -50,7 +50,7 @@ orvyn status --task T1 --json
 orvyn brief --task T1
 ```
 
-Omit Codex planning by adding `--file "$HOME/plan.md"` to the plan command. The manifest and plan are approved together. Rejected drafts cannot run. New revisions use the first task ID as their revision number, so numbers can skip. Use `orvyn priority T2 12` to reprioritize a queued task. Automatic selection chooses the highest eligible priority first, then the lowest task ID. Explicit task selection overrides order only. The owner initiates dispatch. There is no unattended scheduler.
+Omit Codex planning by adding `--file "$HOME/plan.md"` to the plan command. The manifest and plan are approved together. Rejected drafts cannot run. New revisions use the first task ID as their revision number, so numbers can skip. Use `orvyn priority T2 12` to reprioritize a queued task. Automatic selection chooses the highest eligible priority first, then the lowest task ID. Explicit task selection overrides order only. The owner initiates dispatch or configures an explicit [work window](operations.md#authorize-a-schedule).
 
 ## Run independently
 

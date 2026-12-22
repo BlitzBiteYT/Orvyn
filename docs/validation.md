@@ -1,3 +1,37 @@
+# Phase 5 validation
+
+See the [operations runbook](operations.md) for the supported policies, controls and restore procedure. Reproduce the Linux checks from the project root with Git 2.38+, OpenSSH tools, tmux, Python 3.10+, IANA zone data and the backup extra.
+
+```sh
+python -m pip install '.[backup]'
+python -m unittest discover -v
+python -m orvyn demo
+```
+
+The final Linux run passed **57 tests with no skips** across four unittest processes. Automation passed 13, Parallel passed 9, operations and Relay passed 22, and shared and terminal passed 13. The environment used Python 3.12.14, Git 2.56.1 and tmux 3.5a. Ruff lint and format checks and the JavaScript syntax check passed.
+
+The test projects use private temporary state and local bare Git origins. No Cloud or external notification credentials are required. The backup tests skip without cryptography. Install tmux to include the real terminal tests.
+
+| Area | Evidence |
+|---|---|
+| Scheduling and recovery | A recurring occurrence blocked by both a worker and global stop survives a killed hub. Clearing stops leaves recovery intact. A consumed occurrence cannot start twice. A missed window stays missed. Additional cases cover conflicting schedules, DST gaps and folds, both stop policies and overlapping duration caps. |
+| Team refresh | A 90% reading holds dispatch without stopping the worker. A window pause keeps the flag until the owner resolves a verified handoff. The four-worker regression checks two sticky flags, compaction, a restart and a queued fifth task. |
+| Emergency stop | A scheduled managed turn uses the local Codex fixture and a real controller. The matching turn receives an interrupt. An unclaimed SSH ticket is withdrawn. A running attempt prevents premature clearance. |
+| Backups | The tests remove pairing and PIN material, combine pending triggers, authenticate ciphertext and reject altered bytes. A failed destination leaves other copies usable. Recovery from the second copy retains a checkpoint, stop and repair count. Another failed repair produces one escalation. |
+| Authorization | Tests use generated SSH keys with a local forced-command transport fixture. Coverage includes rejected worker actions, expiry, revocation, scoped file inspection, one-use elevation, rate-limited local unlock and a mobile command allowlist. |
+| Reports and delivery | Tests check stale readings, explicit spending, grouped and disabled notification routes, scheduled and event reports, unavailable score inputs, audit redaction and data-only theme round trips. |
+
+## Additional local exercises
+
+- Created a project with the [Phase 4 source](https://github.com/BlitzBiteYT/Orvyn/commit/dba468b72fe239f166c4b78a6ffb9cada3a15b2d), published a checkpoint to a disposable origin, recorded a passing check and killed the hub. Installed the new package, upgraded the database and verified the original run ID and checkpoint, recovery approval, review, schema version 5, SQLite integrity and foreign keys.
+- Checked a 40-column pseudo-terminal with NO_COLOR and both stop shortcuts. Headless Chromium at 390 and 1366 pixels displayed live tmux text, the paper theme, a stop and grouped inbox entries. Verified the mirror retained its original foreground color and the page fit each viewport.
+- Used a disposable loopback OpenSSH daemon, an installed package, a dedicated Ed25519 key and a pinned test host key. Mobile status and emergency stop worked. An out-of-scope command and a revoked key were denied. The disposable daemon required StrictModes off because of the sandbox's root directory ownership. Production SSH permissions and normal StrictModes still need deployment verification.
+- Exercised the actual rclone copy, download and independent authentication path using a local test remote.
+
+## Deployment checks still open
+
+Use a disposable project and authorized accounts before enabling unattended work. Repeat on the intended Termux device, including sleep and wake. Verify OpenSSH restrictions and phone key revocation over the deployed network. Exercise a real Business workspace, provider sandbox, Cloud cancellation and publication, provider billing limits, private Drive and SFTP destinations, and each opted-in notification channel. Test recovery from a second host with the old writer retired. Local fixtures cannot establish these deployment properties.
+
 # Phase 4 validation
 
 Run the following from the checkout with Python 3.10+, Git 2.38+, OpenSSH tools and tmux installed. No signed-in account is needed.

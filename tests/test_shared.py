@@ -249,7 +249,7 @@ class Shared(unittest.TestCase):
         )
         p.boot()
         self.assertEqual(p.status()["task"]["state"], "draft")
-        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 4)
+        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 5)
         self.pair("W01")
         p.cli("approve", "plan", "1")
 
@@ -478,3 +478,37 @@ class Shared(unittest.TestCase):
         self.assertEqual(p.status()["task"]["checkpoint"], p.git("rev-parse", "HEAD"))
         self.assertEqual(p.status()["task"]["state"], "paused")
         self.assertEqual(len((p.root / "launches").read_text().splitlines()), 1)
+
+    def test_permissions_scoped_read_and_one_use_change(self):
+        p = self.p
+        self.pair("W01")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        self.remote("W01", "inspect", fail=True)
+        p.cli(
+            "permission",
+            "W01",
+            "read-only",
+            "--task",
+            "T1",
+            "--file",
+            "../secret",
+            fail=True,
+        )
+        p.cli("permission", "W01", "read-only", "--task", "T1", "--file", "app.py")
+        self.assertIn("hello", self.remote("W01", "inspect")["file"]["text"])
+        p.cli("assign", "T1", "W01", "--model", "test", fail=True)
+        grant = ("permission", "W01", "elevated", "--task", "T1", "--priority", "5")
+        p.cli(*grant)
+        with self.sql:
+            self.sql.execute("UPDATE permissions SET expires=0")
+        self.remote("W01", "elevated", fail=True)
+        p.cli(*grant)
+        self.remote("W01", "elevated")
+        self.remote("W01", "elevated", fail=True)
+        self.assertEqual(p.status()["task"]["priority"], 5)
+        p.cli("permission", "W01", "development")
+        ticket = self.assign("W01")
+        p.cli("stop", "W01")
+        self.claim("W01", ticket, fail=True)
+        self.assertEqual(p.status()["task"]["state"], "approved")

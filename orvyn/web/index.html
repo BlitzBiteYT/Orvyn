@@ -9,7 +9,7 @@
   </head>
   <body>
     <header>
-      <strong><b>◈</b> Orvyn</strong><span>Terminal monitor</span
+      <strong><b id="logo">◈</b> Orvyn</strong><span>Terminal monitor</span
       ><small id="health">Connecting…</small><small>READ ONLY</small>
     </header>
     <main>
@@ -24,6 +24,11 @@
           <span id="count"></span><button id="zoom">Actual size</button>
         </section>
         <div id="summary" aria-live="polite"></div>
+        <div id="holds" role="status"></div>
+        <details id="inbox" hidden>
+          <summary>Inbox</summary>
+          <ul></ul>
+        </details>
         <div id="context" aria-label="Session context"></div>
         <div id="queue" aria-label="Task queue"></div>
         <div id="grid"></div>

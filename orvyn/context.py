@@ -181,15 +181,25 @@ def manager(db):
     # waiting on a subprocess. The OS releases the lock after a crash.
     with manager_lock():
         with write(db):
+            from .operations import gate
+
+            gate(db, "M01", reserved=True)
             require(not held(db), "Context refresh pending.")
             if not session(db, "M01"):
                 create(db, "M01")
         yield
 
 
+def refresh_blocked(db):
+    return db.execute("""SELECT 1 FROM stops WHERE scope='all'
+        OR scope IN (SELECT worker FROM sessions WHERE flagged=1 AND archived IS NULL)
+        OR scope IN (SELECT worker FROM batch JOIN attempts USING(run))
+        UNION ALL SELECT 1 FROM batch JOIN controls USING(run) WHERE incomplete=1""").fetchone()
+
+
 def advance(db):
     """Verify outside the writer, then atomically replace only the flagged sessions."""
-    if not held(db) or config(db)["recovery"]:
+    if not held(db) or config(db)["recovery"] or refresh_blocked(db):
         return
     with manager_lock():
         cfg = config(db)
@@ -227,6 +237,8 @@ def advance(db):
             git.ancestor(cfg, t["start_sha"], sha)
             git.scope(cfg, t, t["base"], sha)
         with write(db, lease=cfg["lease"]):
+            if refresh_blocked(db):
+                return
             require(
                 {r[0] for r in db.execute("SELECT run FROM batch")}
                 == {t["captured"] for t in rows},

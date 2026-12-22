@@ -119,6 +119,9 @@ def update(db, j, state, **fields):
 
 
 def reserve(db, t, provider, workspace, env, version):
+    from .operations import gate
+
+    gate(db, t["worker"], t["id"], reserved=True, run=t["run"])
     require(
         not context.held(db)
         and not t["stale"]

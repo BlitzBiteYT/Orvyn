@@ -13,7 +13,7 @@ from .workflow import text_file
 
 
 @contextmanager
-def connection(host):
+def connection(host, mobile=False):
     require(
         re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]*", host),
         "Use a trusted SSH host alias.",
@@ -29,7 +29,7 @@ def connection(host):
             "-oForwardAgent=no",
             "-oControlPath=none",
             host,
-            "orvyn-relay",
+            "orvyn-control" if mobile else "orvyn-relay",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

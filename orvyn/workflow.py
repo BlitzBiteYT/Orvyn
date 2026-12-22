@@ -6,7 +6,8 @@ import shutil
 import subprocess
 from contextlib import contextmanager, nullcontext
 
-from . import accounts, context, git, providers, scheduler
+from . import accounts, context, git, providers, scheduler, windows
+from . import operations as ops
 from .store import Problem, config, event, home, latest, online, require, tasks, write
 
 
@@ -54,6 +55,22 @@ def change(db, t, action, *, details=None, **fields):
         )
 
         context.assigned(db, fields["worker"], info["run"])
+        windows.reserve(db, t["id"], info["run"])
+    if action in ("assign.approved", "handoff.approved"):
+        windows.reserve(db, t["id"])
+    if fields.get("state") == "paused":
+        # A stop acknowledgement can race the timer tick, particularly on wake.
+        db.execute(
+            """UPDATE controls SET incomplete=1,pause='checkpoint'
+            WHERE run=? AND policy='pause' AND pause IS NULL AND deadline<=CAST(strftime('%s','now') AS INTEGER)""",
+            (t["run"],),
+        )
+    if action in ("submitted", "worker.result", "provider.verified", "closed"):
+        db.execute(
+            "UPDATE controls SET incomplete=0,pause=NULL WHERE run=?", (t["run"],)
+        )
+    if action in ("tested", "build.recorded") and not info["passed"]:
+        ops.failed(db, t)
     if fields.get("checkpoint"):
         context.checkpoint(db, t["run"], fields["checkpoint"], fields.get("next_step"))
     context.track(db, t["id"])
@@ -80,6 +97,13 @@ def select(db, args, *states, attempt=True):
             not t["decision"] or args.command == "refresh",
             "Resolve the major change first.",
         )
+        if args.command in ("check", "build", "candidate", "review", "approve"):
+            ops.check_stop(db, t["worker"])
+        if args.command in ("check", "build"):
+            require(
+                not ops.exhausted(db, t["id"]),
+                "Repair limit reached. Owner decision required.",
+            )
         if attempt and (args.run or (cfg["mode"] == "parallel" and len(tasks(db)) > 1)):
             require(
                 args.run and args.run == t["run"],
@@ -150,7 +174,7 @@ def new_plan(db, args):
         feedback = ""
         if last and last["state"] == "rejected":
             feedback = db.execute(
-                "SELECT details FROM events WHERE plan=? AND action='rejected'",
+                "SELECT feedback FROM notes WHERE plan=? UNION ALL SELECT details FROM events WHERE plan=?1 AND action='rejected'",
                 (last["id"],),
             ).fetchone()[0]
     if args.tasks:
@@ -176,6 +200,8 @@ def new_plan(db, args):
     else:
         git.clean_at(cfg["repo"], base)
         accounts.verify_manager(db)
+        with write(db, lease=cfg["lease"]):
+            ops.gate(db, "M01", reserved=True)
         draft = providers.plan(
             cfg["repo"],
             args.goal,
@@ -257,6 +283,7 @@ def decide(db, args):
                 else {"revision": args.revision},
             )
         if reject:
+            db.execute("INSERT INTO notes VALUES(?,?)", (row["id"], args.reason))
             return "Rejected. Submit a revised plan."
         return (
             brief(db, row)
@@ -328,7 +355,11 @@ def choose(db, args, worker):
         requested = current(db, requested)["id"]
     else:
         requested = None
-    return current(db, scheduler.eligible(db, requested, worker))
+    ops.check_stop(db, worker)
+    t = current(db, scheduler.eligible(db, requested, worker))
+    ops.gate(db, worker, t["id"])
+    windows.validate_launch(db, args, t)
+    return t
 
 
 def verify_start(cfg, t):
@@ -460,6 +491,8 @@ def start(db, args):
                         start_sha,
                     )
                 with commit(db, cfg, reserved):
+                    ops.gate(db, args.worker, t["id"], reserved=True, run=run)
+                    require(not context.held(db), "Context hold.")
                     require(reserved["state"] == "launching", "Launch cancelled.")
                 pane = (
                     providers.launch(workspace or cfg["repo"], run, args.model, prompt)
@@ -479,6 +512,8 @@ def start(db, args):
                 raise Problem(
                     f"Launch uncertain. Inspect {run} and worktree, then orvyn recover. {exc}"
                 ) from exc
+    if hasattr(args, "occurrence"):
+        return run
     if local:
         return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch {args.worker}={pane}"
     return f"Registered {source} attempt {run}. Operator manages execution.\nWorkspace: {workspace or 'operator'}\n{prompt}"
@@ -518,6 +553,7 @@ def checkpoint(db, args):
     )
     branch = attempt["branch"]
     sha = git.checkpoint(cfg, t, branch, args.sha)
+    paths = git.audit_paths(db, cfg, t, sha)
     with commit(db, cfg, t):
         change(
             db,
@@ -534,7 +570,12 @@ def checkpoint(db, args):
             build=None,
             ci=None,
             candidate=None,
-            details={"sha": sha, "next_step": args.next_step, "attempt": t["attempt"]},
+            details={
+                "changed_paths": paths,
+                "sha": sha,
+                "next_step": args.next_step,
+                "attempt": t["attempt"],
+            },
         )
     return f"Verified {sha}\nNext: {args.next_step}"
 
@@ -579,6 +620,8 @@ def recover(db, args):
             ensure_stopped(dict(t, pane=pane))
     with write(db, recover=True, lease=cfg["lease"]):
         if pending:
+            if args.outcome == "running":
+                ops.check_stop(db, t["worker"])
             job = db.execute(
                 "SELECT state FROM jobs WHERE run=?", (t["run"],)
             ).fetchone()
@@ -624,7 +667,7 @@ def recover(db, args):
             require(not any(r["uncertain"] for r in tasks(db)), "New recovery pending.")
         db.execute("UPDATE hub SET recovery=0")
         event(db, "recovery.approved")
-    return "Recovery approved. No new task launched."
+    return "Recovery approved. Remaining controls: " + json.dumps(ops.status(db))
 
 
 def record_check(db, args):
@@ -719,6 +762,9 @@ def review(db, args):
             diff = git.delta(
                 cfg, dict(t, base=t["target_sha"], checkpoint=t["candidate"])
             )
+        with commit(db, cfg, t):
+            ops.gate(db, "M01", reserved=True)
+            ops.check_stop(db, t["worker"])
         report = providers.review(cfg["repo"], brief(db, t), diff, checks, args.model)
         author = "M01 / " + (args.model or "Codex default")
     verdict = report.partition("\n")[0].strip()
@@ -883,6 +929,7 @@ def status(db, task_id=None):
     elif len(queue) == 1:
         t = queue[0]
     data = {
+        "operations": ops.status(db),
         "online": running,
         "recovery": hold,
         "repo": cfg["repo"],

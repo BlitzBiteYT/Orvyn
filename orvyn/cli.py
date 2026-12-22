@@ -10,7 +10,16 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from . import __version__, automation, context, integration, scheduler, shared_cli
+from . import (
+    __version__,
+    access,
+    automation,
+    context,
+    integration,
+    ops_cli,
+    scheduler,
+    shared_cli,
+)
 from . import workflow as wf
 from .store import Problem, connect, require, serve, write
 
@@ -33,6 +42,7 @@ def parser():
             p.add_argument("--run", help="Exact attempt ID from status or inbox")
         return p
 
+    ops_cli.options(add)
     automation.options(add)
     p = add("mode", "Choose execution mode after draining the queue")
     p.add_argument("mode", choices=["relay", "parallel"])
@@ -180,6 +190,12 @@ def describe(data):
         lines.append(
             "RECOVERY HOLD  ·  Verify remote activity before orvyn recover --approve"
         )
+    ops = data["operations"]
+    if ops["stops"]:
+        lines.append("EMERGENCY STOP · " + ", ".join(ops["stops"]))
+    for c in ops["controls"]:
+        lines.append(f"T{c['task']} {c['worker']} {c['reason'] or ''} · {c['status']}")
+    lines.extend(ops["limits"])
     lines.extend(context.lines(data["context"]))
     t = data["task"]
     if data["mode"] == "parallel":
@@ -252,6 +268,7 @@ def report(db):
             ("sessions", "rowid"),
             ("session_runs", "rowid"),
             ("jobs", "rowid"),
+            ("worker_evidence", "rowid"),
             ("plans", "id"),
             ("revisions", "id"),
             ("attempts", "created"),
@@ -279,83 +296,98 @@ def execute(a):
         from .demo import run
 
         return run()
+    if (
+        name in ("restore", "verify-backup", "mobile")
+        or name == "backup"
+        and a.action == "keygen"
+    ):
+        return ops_cli.standalone(a)
     with closing(connect(create=name == "init")) as db:
-        if name == "provider":
-            return automation.owner(db, a)
-        if name == "context":
-            return context.command(db, a)
-        if name in ("accounts", "usage", "doctor", "assign", "handoff", "cancel"):
-            return shared_cli.owner(db, a)
-        if name == "mode":
-            return scheduler.configure(db, a)
-        if name == "priority":
-            with write(db):
-                t = wf.current(db, a.task, "approved")
-                require(abs(a.value) <= 1000000, "Priority out of range.")
-                wf.change(
-                    db,
-                    t,
-                    "priority.changed",
-                    priority=a.value,
-                    details={"priority": a.value},
-                )
-            return "Priority updated."
-        if name == "major" or (name == "approve" and a.kind == "change"):
-            return wf.major(db, a)
-        if name == "refresh":
-            return integration.refresh(db, a)
-        if name == "candidate":
-            return integration.prepare(db, a)
-        if name in ("ci", "build"):
-            return integration.record(db, a)
-        if name == "attach":
-            return wf.attach(db, a)
-        if name == "init":
-            return wf.initialize(db, a.target)
-        if name == "hub":
-            return serve(db)
-        if name == "status":
-            db.execute("BEGIN")
-            data = wf.status(db, a.task)
-            return json.dumps(data, indent=2) if a.json else describe(data)
-        if name == "report":
-            return report(db)
-        if name == "plan":
-            if not a.file:
-                with context.manager(db):
-                    return wf.new_plan(db, a)
-            return wf.new_plan(db, a)
-        if name == "approve" and a.kind == "merge":
-            return wf.approve_merge(db, a)
-        if name in ("reject", "approve"):
-            return wf.decide(db, a)
-        if name == "brief":
-            return wf.brief(db, wf.current(db, a.task))
-        if name == "start":
-            return wf.start(db, a)
-        if name == "watch":
-            from .viewer import serve_view
+        message = access.local(db, a)
+        if message:
+            return message
+        return dispatch(db, a)
 
-            return serve_view(db, a)
-        if name == "checkpoint":
-            return wf.checkpoint(db, a)
-        if name == "check":
-            return wf.record_check(db, a)
-        if name == "pause":
-            return wf.pause(db, a)
-        if name == "recover":
-            return wf.recover(db, a)
-        if name == "submit":
-            return wf.submit(db, a)
-        if name == "review":
-            if not a.file:
-                with context.manager(db):
-                    return wf.review(db, a)
-            return wf.review(db, a)
-        if name == "complete":
-            return wf.complete(db, a)
-        if name == "close":
-            return wf.close_task(db, a)
+
+def dispatch(db, a):
+    name = a.command
+    if name == "provider":
+        return automation.owner(db, a)
+    if name == "context":
+        return context.command(db, a)
+    if name in ("accounts", "usage", "doctor", "assign", "handoff", "cancel"):
+        return shared_cli.owner(db, a)
+    if name == "mode":
+        return scheduler.configure(db, a)
+    if name == "priority":
+        with write(db):
+            t = wf.current(db, a.task, "approved")
+            require(abs(a.value) <= 1000000, "Priority out of range.")
+            wf.change(
+                db,
+                t,
+                "priority.changed",
+                priority=a.value,
+                details={"priority": a.value},
+            )
+        return "Priority updated."
+    if name == "major" or (name == "approve" and a.kind == "change"):
+        return wf.major(db, a)
+    if name == "refresh":
+        return integration.refresh(db, a)
+    if name == "candidate":
+        return integration.prepare(db, a)
+    if name in ("ci", "build"):
+        return integration.record(db, a)
+    if name == "attach":
+        return wf.attach(db, a)
+    if name == "init":
+        return wf.initialize(db, a.target)
+    if name == "hub":
+        return serve(db)
+    if name == "status":
+        db.execute("BEGIN")
+        data = wf.status(db, a.task)
+        return json.dumps(data, indent=2) if a.json else describe(data)
+    if name == "report":
+        return report(db)
+    if name == "plan":
+        if not a.file:
+            with context.manager(db):
+                return wf.new_plan(db, a)
+        return wf.new_plan(db, a)
+    if name == "approve" and a.kind == "merge":
+        return wf.approve_merge(db, a)
+    if name in ("reject", "approve"):
+        return wf.decide(db, a)
+    if name == "brief":
+        return wf.brief(db, wf.current(db, a.task))
+    if name == "start":
+        return wf.start(db, a)
+    if name == "watch":
+        from .viewer import serve_view
+
+        return serve_view(db, a)
+    if name == "checkpoint":
+        return wf.checkpoint(db, a)
+    if name == "check":
+        return wf.record_check(db, a)
+    if name == "pause":
+        return wf.pause(db, a)
+    if name == "recover":
+        return wf.recover(db, a)
+    if name == "submit":
+        return wf.submit(db, a)
+    if name == "review":
+        if not a.file:
+            with context.manager(db):
+                return wf.review(db, a)
+        return wf.review(db, a)
+    if name == "complete":
+        return wf.complete(db, a)
+    if name == "close":
+        return wf.close_task(db, a)
+    return ops_cli.command(db, a)
 
 
 def display(value):
@@ -369,6 +401,8 @@ def command(argv):
         result = execute(args)
         if args.command in (
             "checkpoint",
+            "clear-stop",
+            "resolve",
             "pause",
             "submit",
             "recover",
@@ -389,7 +423,8 @@ def command(argv):
         OSError,
         sqlite3.Error,
         subprocess.SubprocessError,
-        UnicodeError,
+        ValueError,
+        RecursionError,
     ) as exc:
         print("Orvyn: " + display(exc), file=sys.stderr)
         return 1
@@ -397,6 +432,9 @@ def command(argv):
 
 def main():
     os.umask(0o077)
+    from .reporting import take_credentials
+
+    take_credentials()
     try:
         if len(sys.argv) > 1:
             return command(sys.argv[1:])
@@ -413,13 +451,21 @@ def main():
             "7": "account login",
             "8": "usage --all",
             "9": "doctor",
+            "!": "stop all",
+            **{f"!{i}": f"stop W0{i}" for i in range(1, 5)},
+            "s": "stop all",
             "?": "--help",
         }
         while True:
             print(
-                "\n◈ ORVYN   /   Relay + Parallel\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      6 Accounts\n7 Sign in    8 Usage     9 Doctor\n? Commands\nType a subcommand or q to exit."
+                "\n◈ ORVYN   /   Relay + Parallel\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      6 Accounts\n7 Sign in    8 Usage     9 Doctor\nS/! Stop all  W Stop worker (!1–!4)\n? Commands\nType a subcommand or q to exit."
             )
             choice = input("orvyn › ").strip()
+            choice = choice.lower() if len(choice) == 1 else choice
+            if choice == "w":
+                choice = (
+                    "stop " + input("Worker (W01–W04, R01, M01) › ").strip().upper()
+                )
             if choice in ("q", "quit", "exit"):
                 return 0
             if not choice:
