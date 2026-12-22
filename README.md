@@ -4,6 +4,8 @@ A terminal hub for an owner-approved coding task. Start with a draft, assign one
 
 **Phase 2 · Shared Relay · Python 3.10+ · MIT**
 
+[Full master plan](MASTER_PLAN.md) · [Phase 3 handoff and AI prompt](docs/phase-3.md)
+
 ## Shared Relay
 
 [Set up the hub and worker devices](docs/shared-relay.md) to transfer an approved task between people. Each worker pairs with a dedicated restricted SSH key and signs into Codex locally. The owner controls assignment, reserve activation, handoff and merge approval. Each attempt gets a distinct branch. The next worker resumes from a verified Git commit.
