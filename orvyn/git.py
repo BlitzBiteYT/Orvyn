@@ -7,6 +7,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import policy
 from .scheduler import contains
 from .store import Problem, home, require
 
@@ -15,8 +16,29 @@ def git(repo, *args, raw=False):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat")
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         env.pop(key, None)
+    argv = ["git", "-C", str(repo), *args]
+    if policy.isolated:
+        env = policy.environment()
+        argv = [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "commit.gpgSign=false",
+            "-C",
+            str(repo),
+            *args,
+        ]
+        if not policy.filtered:
+            argv = policy.runner(argv)
     p = subprocess.run(
-        ["git", "-C", str(repo), *args],
+        argv,
         capture_output=True,
         check=False,
         env=env,
@@ -36,6 +58,10 @@ def root():
 
 
 def remote_id(repo):
+    if policy.isolated:
+        return "local:" + git(
+            repo, "rev-parse", "--verify", "refs/orvyn/project^{commit}"
+        )
     # Bind projects to an origin without persisting URLs containing credentials.
     import hashlib
 
@@ -49,6 +75,8 @@ def head(cfg, branch):
         "Origin changed. Check the registered repository.",
     )
     ref = f"refs/heads/{branch}"
+    if policy.local(cfg):
+        return git(repo, "rev-parse", "--verify", ref + "^{commit}")
     # Compare the exact fetched ref with a second remote observation.
     # A locally cached object alone does not prove that origin still points to it.
     local = f"refs/orvyn/verified/{branch}"
@@ -151,6 +179,8 @@ def checkpoint(cfg, t, branch, expected):
         t["verdict"] != "CHANGES" or sha != t["checkpoint"], "Push a revised commit."
     )
     scope(cfg, t, t["base"], sha)
+    if policy.local(cfg):
+        git(cfg["repo"], "update-ref", f"refs/orvyn/checkpoints/{sha}", sha)
     return sha
 
 

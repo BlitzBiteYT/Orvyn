@@ -156,7 +156,11 @@ def serve_view(db, args):
                     }
                     for r in data["tasks"]
                 ]
-                summary.update(online=data["online"], recovery=data["recovery"])
+                summary.update(
+                    online=data["online"],
+                    recovery=data["recovery"],
+                    offline=data["offline"],
+                )
                 body = json.dumps(
                     {
                         "task": summary,

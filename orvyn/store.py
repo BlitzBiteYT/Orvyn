@@ -94,11 +94,16 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 5, "This database requires a newer Orvyn.")
-    if version < 5:
+    require(version <= 6, "This database requires a newer Orvyn.")
+    if version < 6:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
+    row = db.execute("SELECT remote FROM hub").fetchone()
+    if row and row[0].startswith("local:"):
+        from .policy import activate
+
+        activate()
     return db
 
 
@@ -125,6 +130,7 @@ def event(db, action, *, task_id=None, **details):
     private = {
         "ticket",
         "command",
+        "prompt",
         "fingerprint",
         "cloud",
         "reason",
@@ -233,6 +239,7 @@ def serve(db):
         print(
             f"Orvyn  /  {cfg['mode'].title()}   ·   "
             + ("RECOVERY HOLD" if hold else ("Dispatch held" if stops else "Ready"))
+            + (" · OFFLINE" if cfg["remote"].startswith("local:") else "")
             + (" · STOP " + ", ".join(stops) if stops else ""),
             flush=True,
         )
@@ -240,7 +247,7 @@ def serve(db):
         from .windows import service
 
         stop = threading.Event()
-        for kind in ("delivery", "limits", "schedule", "backup"):
+        for kind in ("delivery", "limits", "schedule", "backup", "plugins"):
             threading.Thread(target=service, args=(stop, kind), daemon=True).start()
         try:
             if sys.stdout.isatty():

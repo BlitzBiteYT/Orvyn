@@ -123,6 +123,10 @@ def theme(db, a):
 
 
 def enabled(db, channel, topic):
+    from . import policy
+
+    if policy.isolated and channel not in ("terminal", "dashboard"):
+        return False
     r = db.execute(
         "SELECT enabled FROM routes WHERE channel=? AND topic=?", (channel, topic)
     ).fetchone()
@@ -136,6 +140,8 @@ def log(db, seq, action, task, details):
             (
                 "stop.",
                 "permission.",
+                "plugin.",
+                "update.",
                 "recovery.",
                 "device.",
                 "reserve.",
@@ -165,6 +171,7 @@ def log(db, seq, action, task, details):
         for k in (
             "worker",
             "recipient",
+            "plugin",
             "attempt",
             "revision",
             "schedule",

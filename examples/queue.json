@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "name": "waiting",
+  "version": "1.0.0",
+  "on": "completion",
+  "permissions": {
+    "repository": true,
+    "files": [],
+    "network": [],
+    "notifications": ["terminal", "dashboard"]
+  },
+  "metric": "blocked",
+  "minimum": 1
+}

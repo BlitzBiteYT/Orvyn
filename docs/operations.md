@@ -2,6 +2,8 @@
 
 Phase 5 adds opt-in operations to one active Orvyn hub. Each private `ORVYN_HOME` has one project, a local SQLite file and one process lease. Keep the directory outside the checkout, mode 700. Use the [installation instructions](../README.md#install) and [upgrade procedure](parallel.md#install-or-upgrade). Upgrade every writer and forced command together. Version 5 adds operational records in one transaction and preserves existing IDs, attempts, decisions, memberships and Context Mode flags. New installs have no schedules, external routes, caps or mobile keys.
 
+Schema 6 adds plugin grants and local model bindings. [Offline projects](extensions.md) allow only manual scheduled launches, local backups and local notices. State backups omit plugin grants. Reinspect plugin permissions after restore. Authenticated version 5 snapshots migrate on a temporary copy before validation. For offline restores keep the full local repository with its private refs. [Managed updates](distribution.md) also save a verified local snapshot before activation.
+
 Use a trusted OS account. A local process running as the owner can already read and change its database. Isolate untrusted users, runners, source and tests at the OS and Git host. Use SSH from Termux to an always-on host if Android suspends the hub. The scheduler uses system IANA zone data. Install `tzdata` if missing. No cron service, database server or web command listener is required.
 
 ## Stop first

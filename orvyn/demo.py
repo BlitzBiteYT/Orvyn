@@ -58,7 +58,10 @@ class Pilot:
             env=self.env,
             capture_output=True,
             text=True,
-            timeout=30,
+            # A local model can take up to three minutes on a CPU-only host.
+            timeout=210
+            if args[len(self.app) : len(self.app) + 2] == ["local", "generate"]
+            else 30,
         )
         require(
             (r.returncode == 0) != fail,
@@ -109,7 +112,8 @@ class Pilot:
         self.cli("start", "--manual", "--model", "scripted-demo")
 
     def test(self, fail=False):
-        return self.cli("check", "--", sys.executable, "test_version.py", fail=fail)
+        interpreter = "python3" if getattr(sys, "frozen", False) else sys.executable
+        return self.cli("check", "--", interpreter, "test_version.py", fail=fail)
 
     def submit(self):
         self.cli("submit", "--stopped")

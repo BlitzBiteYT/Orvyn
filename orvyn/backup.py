@@ -13,11 +13,12 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import git
+from . import git, policy
 from .operations import save
 from .store import Problem, config, event, hold_recovery, home, require, write
 
-HEADER = b"orvyn-snapshot-v5\0"
+LEGACY = b"orvyn-snapshot-v5\0"
+HEADER = b"orvyn-snapshot-v6\0"
 LIMIT = 128 * 1024 * 1024
 
 
@@ -69,7 +70,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 5
+        db.execute("PRAGMA user_version").fetchone()[0] == 6
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -87,6 +88,7 @@ def verify(db):
     config(db)
     require(
         not db.execute("""SELECT 1 FROM devices
+        UNION ALL SELECT 1 FROM plugins
         UNION ALL SELECT 1 FROM members WHERE binding IS NOT NULL OR fingerprint IS NOT NULL OR joined IS NOT NULL
         UNION ALL SELECT 1 FROM offers WHERE binding IS NOT NULL OR state='pending'
         UNION ALL SELECT 1 FROM permissions WHERE level='elevated'
@@ -106,6 +108,7 @@ def export(db, path):
         copy.executescript("""
           UPDATE hub SET lease=NULL;
           DELETE FROM devices;
+          DELETE FROM plugins;
           DELETE FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%';
           UPDATE schedules SET enabled=0 WHERE via='ssh';
           UPDATE permissions SET task=NULL WHERE level!='development';
@@ -142,6 +145,7 @@ def remote_path(value):
 
 
 def transfer(src, dst):
+    require(not policy.isolated, "No remote transfers offline.")
     subprocess.run(
         ["rclone", "copyto", "--retries", "1", "--", str(src), str(dst)],
         check=True,
@@ -170,7 +174,7 @@ def publish(dest, name, data, file):
         require(check.read_bytes() == data, "Backup read-back failed.")
 
 
-def snapshot(db, automatic=False, reason="manual"):
+def snapshot(db, automatic=False, reason="manual", *, private=False):
     with (
         (home() / "backup.lock").open("a+") as lock,
         tempfile.TemporaryDirectory(dir=home()) as folder,
@@ -195,10 +199,20 @@ def snapshot(db, automatic=False, reason="manual"):
             ]
             if automatic and not pending:
                 return
-            db.execute("DELETE FROM triggers WHERE kind='backup'")
-            destinations = db.execute(
-                "SELECT * FROM destinations ORDER BY name"
-            ).fetchall()
+            if private:
+                pending = []
+                destinations = [
+                    {
+                        "kind": "local",
+                        "name": "pre-update",
+                        "path": str(home() / "updates"),
+                    }
+                ]
+            else:
+                db.execute("DELETE FROM triggers WHERE kind='backup'")
+                destinations = db.execute(
+                    "SELECT * FROM destinations ORDER BY name"
+                ).fetchall()
             db.executemany(
                 "INSERT INTO deliveries VALUES(?,?,'pending')",
                 [(name, d["name"]) for d in destinations],
@@ -285,21 +299,33 @@ def restore(a):
             src.is_file() and src.stat().st_size <= LIMIT + 128, "Unsupported backup."
         )
         data = src.read_bytes()
+        header = LEGACY if data.startswith(LEGACY) else HEADER
         require(
-            data.startswith(HEADER) and len(data) > len(HEADER) + 28,
-            "Not an Orvyn v5 snapshot.",
+            data.startswith(header) and len(data) > len(header) + 28,
+            "Unsupported snapshot.",
         )
-        n = len(HEADER)
+        n = len(header)
         try:
-            path.write_bytes(aes.decrypt(data[n : n + 12], data[n + 12 :], HEADER))
+            path.write_bytes(aes.decrypt(data[n : n + 12], data[n + 12 :], header))
         except InvalidTag as exc:
             raise Problem("Snapshot authentication failed.") from exc
         with closing(sqlite3.connect(path, isolation_level=None)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
+            if header == LEGACY:
+                from .migrations import migrate
+                from .store import SHARED_SCHEMA
+
+                require(
+                    db.execute("PRAGMA user_version").fetchone()[0] == 5,
+                    "Invalid legacy snapshot.",
+                )
+                migrate(db, SHARED_SCHEMA)
             verify(db)
             if a.command == "verify-backup":
                 return "Authenticated snapshot. SQLite integrity and foreign keys verified."
+            if policy.local(config(db)):
+                policy.activate()
             repo = git.root()
             require(
                 not directory.is_relative_to(repo)

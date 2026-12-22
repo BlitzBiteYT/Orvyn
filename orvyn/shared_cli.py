@@ -1,7 +1,6 @@
 """Shared Relay commands for owners and worker devices."""
 
 import json
-import shutil
 from pathlib import Path
 
 from . import accounts, automation, relay, remote
@@ -101,11 +100,10 @@ def owner(db, args):
         rows = accounts.request_usage(db, args.slot, args.timeout)
         return json.dumps(rows, indent=2) if args.json else accounts.describe(rows)
     if args.command == "doctor":
+        from .diagnostics import inspect
+
         info = {
-            "tools": {
-                name: bool(shutil.which(name))
-                for name in ("git", "ssh", "ssh-keygen", "codex", "tmux")
-            },
+            **inspect(),
             "online": online(db),
             "recovery": bool(config(db)["recovery"]),
             "accounts": accounts.roster(db),

@@ -16,12 +16,14 @@ from . import (
     automation,
     context,
     integration,
+    local,
     ops_cli,
+    policy,
     scheduler,
     shared_cli,
 )
 from . import workflow as wf
-from .store import Problem, connect, require, serve, write
+from .store import Problem, connect, home, require, serve, write
 
 
 def parser():
@@ -58,13 +60,49 @@ def parser():
     p = target(add("ci", "Import a complete PR check snapshot"))
     ci = p.add_mutually_exclusive_group(required=True)
     ci.add_argument("--file", type=Path)
+    ci.add_argument(
+        "--local",
+        type=Path,
+        help="Offline JSON mapping of check names to approved argv arrays",
+    )
     ci.add_argument("--pr", type=int, help="Read this PR and its checks with gh")
     p.add_argument(
         "--simulated", action="store_true", help="Only for a disposable local origin"
     )
     p = target(add("attach", "Record an operator-launched Cloud task"))
     p.add_argument("--cloud", required=True)
-    add("init", "Register this checkout").add_argument("--target", default="main")
+    local.options(add)
+    p = add("init", "Register this checkout")
+    p.add_argument("--target", default="main")
+    p.add_argument(
+        "--offline",
+        action="store_true",
+        help="Local Git, offline runners, no remote services",
+    )
+    p = add("simulate", "Run a disposable, network-disabled scenario")
+    p.add_argument("--config", type=Path)
+    p = add(
+        "plugin", "Inspect, install, run or disable a versioned extension"
+    ).add_subparsers(dest="action", required=True)
+    p.add_parser("list")
+    p.add_parser("inspect").add_argument("manifest", type=Path)
+    install = p.add_parser("install")
+    install.add_argument("manifest", type=Path)
+    install.add_argument("--approve", required=True, metavar="SHA256")
+    for op in ("run", "disable"):
+        p.add_parser(op).add_argument("name")
+    changes = add(
+        "update", "Verify a signed release, apply or roll back"
+    ).add_subparsers(dest="action", required=True)
+    for op in ("check", "apply", "rollback"):
+        p = changes.add_parser(op)
+        if op != "rollback":
+            p.add_argument("source")
+            p.add_argument("--key", required=True, type=Path)
+        if op == "apply":
+            p.add_argument("--approve", required=True, metavar="MANIFEST_SHA256")
+        elif op == "rollback":
+            p.add_argument("--approve", required=True, action="store_true")
     add("hub", "Run the foreground hub until Ctrl+C")
     for name, summary in [
         ("status", "Inspect the hub and recovery state"),
@@ -135,6 +173,11 @@ def parser():
         help="Reserve a Cloud run in Parallel Mode or register an existing Relay run ID",
     )
     group.add_argument(
+        "--ollama",
+        action="store_true",
+        help="Reserve an isolated local-model assignment",
+    )
+    group.add_argument(
         "--manual", action="store_true", help="Register an operator-managed local run"
     )
     p = add("watch", "Mirror selected panes read-only on localhost")
@@ -181,11 +224,17 @@ def parser():
 
 
 def describe(data):
-    state = "ONLINE" if data["online"] else "OFFLINE"
+    state = (
+        ("HUB RUNNING" if data["offline"] else "ONLINE")
+        if data["online"]
+        else "OFFLINE"
+    )
     lines = [
         f"ORVYN  ·  {data['mode'].upper()}  /  {state}",
         f"{data['repo']}  →  origin/{data['target']}",
     ]
+    if data["offline"]:
+        lines[1] = f"{data['repo']}  →  local/{data['target']} · OFFLINE"
     if data["recovery"]:
         lines.append(
             "RECOVERY HOLD  ·  Verify remote activity before orvyn recover --approve"
@@ -292,6 +341,26 @@ def report(db):
 
 def execute(a):
     name = a.command
+    if name == "simulate":
+        from .simulation import simulate
+
+        return simulate(a.config)
+    if name == "init" and a.offline:
+        policy.activate()
+        require(policy.supported(), "Offline mode requires working Linux libseccomp.")
+    exists = (home() / "state.sqlite3").is_file()
+    if not exists and name == "doctor":
+        from .diagnostics import inspect
+
+        return json.dumps(inspect(), indent=2)
+    if exists and (
+        name
+        in ("account", "remote", "mobile", "verify-backup", "restore", "demo", "init")
+        or name == "provider"
+        and a.action == "probe"
+    ):
+        with closing(connect()):
+            policy.guard(a)
     if name in ("account", "remote"):
         return shared_cli.local(a)
     if name == "provider" and a.action == "probe":
@@ -307,6 +376,7 @@ def execute(a):
     ):
         return ops_cli.standalone(a)
     with closing(connect(create=name == "init")) as db:
+        policy.guard(a)
         message = access.local(db, a)
         if message:
             return message
@@ -314,7 +384,18 @@ def execute(a):
 
 
 def dispatch(db, a):
+    policy.guard(a)
     name = a.command
+    if name == "local":
+        return local.command(db, a)
+    if name == "plugin":
+        from .plugins import command as plugin
+
+        return plugin(db, a)
+    if name == "update":
+        from .updates import command as update
+
+        return update(db, a)
     if name == "provider":
         return automation.owner(db, a)
     if name == "context":

@@ -2,7 +2,13 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 5 · Operations · Python 3.10+ · MIT**
+**Phase 6 · Extensions, offline projects and distribution · Python 3.10+ · MIT**
+
+[Offline projects, plugins and simulation](docs/extensions.md) · [Installation and signed updates](docs/distribution.md)
+
+For a local project, provision Git and your tools first. Run `orvyn doctor` to check the Linux network filter. In a separate checkout with a private, unused `ORVYN_HOME`, choose `orvyn init --offline`. Orvyn keeps checkpoints in local Git and blocks remote services. Use manual assignments or an installed local Ollama model with cloud disabled. [Follow the workflow](docs/extensions.md#complete-a-local-assignment) through owner review and recovery.
+
+Use `orvyn simulate --config examples/scenario.json` from this checkout to try failure, virtual time and Context Mode in a temporary project. Protocol 1 plugins require explicit approval of each manifest. No plugins are enabled by default.
 
 [Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
 
@@ -38,7 +44,7 @@ After initialization, with the hub online, run `orvyn mode parallel` and follow 
 | `orvyn handoff T1 W02 --model "$MODEL"` | Transfer a stopped task after a verified checkpoint |
 | `orvyn watch --status-only` | Monitor task status and account windows privately |
 
-Before upgrading Phases 1–4, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
+Before upgrading Phases 1–5, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
 
 ## Try it without an account
 
@@ -51,6 +57,14 @@ python3 -m orvyn demo
 The demo creates a temporary checkout and local bare Git origin. It rejects a draft, approves a revision, records a failing test, kills its own demo hub, rejects a duplicate launch, recovers the attempt, fixes the test and verifies a merge. It uses scripted inputs, never contacts an AI service and cleans up its temporary project. It does not touch your project's branches.
 
 ## Install
+
+This branch is a development build. For a managed install from a reviewed GitHub commit, see [prerequisites, wheel verification and rollback](docs/distribution.md). From the reviewed source directory, with the full trusted commit ID in `COMMIT`, run
+
+```sh
+sh install.sh --commit "$COMMIT"
+export PATH="$HOME/.local/share/orvyn-tools/bin:$PATH"
+orvyn doctor
+```
 
 On Termux, use its private home directory and install prerequisites with `pkg install python python-pip git openssh tmux`. On a desktop use a POSIX terminal. On Windows use WSL. Install from the checked-out source in a virtual environment.
 
@@ -102,5 +116,7 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 ```sh
 python3 -m unittest discover -v
 ```
+
+[Phase 6 tests](docs/validation.md) cover permissions, network isolation, simulation, checkpoints, migration, installation and signed rollback. To include real local inference, set `ORVYN_TEST_MODEL=smollm2:135m` with that tag provisioned in cloud-disabled Ollama.
 
 The [Phase 5 operations tests](tests/test_operations.py) include crash recovery, hold precedence, scheduled provider interrupts, backup authentication and mobile controls. Install the backup extra to exercise restoration. The [Phase 4 provider tests](docs/validation.md) use a deterministic Codex stand-in and exercise failure and recovery without a live account. The [Phase 3 acceptance tests](docs/validation.md) exercise concurrent processes against a local bare Git origin and simulated CI. Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).

@@ -26,6 +26,10 @@ def main():
         return 1
     os.environ["ORVYN_HOME"] = sys.argv[1]
     with closing(connect()) as db:
+        from . import policy
+
+        if policy.isolated:
+            return 1
         while True:
             line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
             if not line or len(line) > MAX_MESSAGE or not line.endswith(b"\n"):

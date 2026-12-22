@@ -351,6 +351,10 @@ def tick(db):
 
     now = int(time.time())
     for _, _, s, a, b in due(db, now):
+        from . import policy
+
+        if policy.isolated and s["via"] != "manual":
+            continue
         args = SimpleNamespace(
             task=s["task"],
             worker=s["worker"],
@@ -408,7 +412,15 @@ def service(stop, kind):
     with closing(connect()) as db:
         while not stop.is_set():
             try:
-                if kind == "backup":
+                if kind == "plugins":
+                    try:
+                        from .plugins import process
+
+                        process(db)
+                    except Exception:  # noqa: BLE001 - contain all extension failures
+                        db.rollback()
+                        print("Extension service needs attention.", flush=True)
+                elif kind == "backup":
                     # Slow destination verification must not delay stop notifications.
                     from .backup import snapshot
 
@@ -430,4 +442,4 @@ def service(stop, kind):
                 KeyError,
             ) as exc:
                 print("Operations need attention · " + type(exc).__name__, flush=True)
-            stop.wait(2 if kind in ("delivery", "backup") else 1)
+            stop.wait(2 if kind in ("delivery", "backup", "plugins") else 1)

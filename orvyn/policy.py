@@ -1,0 +1,105 @@
+"""Offline projects have no transition to connected mode or automatic synchronization."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from .store import require
+
+# A hub, forced command or CLI process serves one project only. Include all
+# scheduler threads. The persistent source of truth is the project identity.
+isolated = False
+filtered = False
+
+
+def local(cfg):
+    return cfg["remote"].startswith("local:")
+
+
+def runner(argv):
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--isolated-child", *argv]
+    return [
+        sys.executable,
+        "-I",
+        "-S",
+        str(Path(__file__).with_name("sandbox.py")),
+        *argv,
+    ]
+
+
+def supported():
+    try:
+        return (
+            subprocess.run(
+                runner([]), check=False, capture_output=True, timeout=15
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def environment():
+    keep = (
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "PREFIX",
+        "TMPDIR",
+        "LD_LIBRARY_PATH",
+        "ANDROID_ROOT",
+        "ANDROID_DATA",
+    )
+    return {k: os.environ[k] for k in keep if k in os.environ} | {
+        "HOME": "/nonexistent",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_PAGER": "cat",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def activate():
+    global isolated
+    isolated = True
+
+
+def guard(a):
+    if not isolated:
+        return
+    name = a.command
+    allowed = name not in {
+        "account",
+        "accounts",
+        "remote",
+        "usage",
+        "device",
+        "mobile",
+        "assign",
+        "handoff",
+        "cancel",
+        "provider",
+        "attach",
+        "demo",
+        "update",
+    }
+    if name == "start":
+        allowed = a.manual or a.ollama
+    elif name == "schedule" and a.action == "add":
+        allowed = a.via in (None, "manual")
+    elif name == "ci":
+        allowed = bool(a.local and not a.simulated)
+    elif name == "backup" and a.action == "add":
+        allowed = a.kind == "local"
+    elif name == "notify":
+        allowed = a.channel in ("terminal", "dashboard") or a.enable == "off"
+    elif name in ("restore", "verify-backup"):
+        allowed = not a.source.startswith("rclone:")
+    elif name == "init":
+        allowed = a.offline
+    require(allowed, "Unavailable in offline mode.")

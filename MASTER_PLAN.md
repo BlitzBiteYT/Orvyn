@@ -1,6 +1,6 @@
 # Orvyn | Master plan
 
-**Product and engineering specification · MIT · Phase 5 operations**
+**Product and engineering specification · MIT · Phase 6 extensions, offline projects and distribution**
 
 [Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Parallel Mode runbook](docs/parallel.md) · [Current CLI](README.md) · [Shared Relay setup](docs/shared-relay.md) · [Validation notes](docs/validation.md)
 
@@ -56,7 +56,9 @@ Orvyn coordinates software projects from Termux or another terminal. You describ
 | 3 · Parallel pilot | **Implemented for local validation.** Opt-in priority queue, scope and dependency holds, isolated attempts, recovery, PR checks and combined candidate verification. [Local acceptance](docs/validation.md) uses simulated CI. Two live Cloud runs and a remote combined build still require pilot evidence. |
 | 4 · Provider automation | **Implemented for local validation.** Authorized Codex App Server turns, capability-checked experimental Cloud CLI dispatch, result retrieval, cancellation and recovery, on-demand limits, persistent handoffs, team Context Mode and dashboard status. [Validation](docs/validation.md) separates client inspection and simulated jobs from the outstanding live Business pilot. |
 | 5 · Operations | **Implemented and audited locally.** Schema 5, one-time and recurring windows, persistent global and worker stops, encrypted multi-destination snapshots and recovery, scoped grants, audit levels, budgets, health reports, themes, notification routes and restricted mobile SSH controls. See the [operations runbook](docs/operations.md) and [validation evidence](docs/validation.md). |
-| 6 · Extensions | Planned. No implementation started. |
+| 6 · Extensions | **Implemented on phase-6 for local validation.** Schema 6, [permissioned plugin protocol 1, local Ollama projects, Git recovery and isolated simulation](docs/extensions.md), [Python distributions, GitHub installer, Linux executable, diagnostics and signed updates with rollback](docs/distribution.md). See [validation and open release gates](docs/validation.md). |
+
+**Phase 6 boundaries.** Offline mode is selected at initialization. Git and test runners require the Linux network filter. The trusted Ollama daemon must run on loopback with cloud disabled. File proposals and integration are owner-operated. There is no automatic synchronization. Plugins use declarative metrics and notifications. Managed updates require an independently trusted public key and an approved digest. The only standalone target exercised is Linux x86_64. Physical Termux and other architectures remain unverified. No public release or official update channel has been issued.
 
 The hub tracks one project per state directory. Relay defaults to one active assignment. Parallel Mode starts at two slots and supports up to four. See the [runbook](docs/parallel.md). [Provider automation](docs/provider-automation.md) is opt-in. A worker confirms the isolated environment and publishes the assigned branch. When supported, Orvyn dispatches once and monitors by task ID. Cloud cancellation and publication require operator action. The dashboard keeps actual tmux content separate from provider observations.
 

@@ -13,16 +13,16 @@ For a new installation follow the [README](../README.md#install). From the targe
 ```sh
 umask 077
 state=${ORVYN_HOME:-"$HOME/.local/state/orvyn"}
-backup="$state.pre-phase5.$(date +%s)"
+backup="$state.pre-phase6.$(date +%s)"
 cp -a "$state" "$backup"
 python -m pip install --upgrade .
 python -I -m orvyn --version
 orvyn status --json
 ```
 
-Upgrade all clients together and keep the forced command's Python path stable. The first database connection upgrades schemas 0–4 to 5 in a transaction. Existing attempts receive Orvyn session records without inferring any provider launches or context readings. Each old `plans` row remains a task with the same numeric ID. A new revision points to the same approved work. Assignment events populate attempt history. Membership, offers, checkpoints, decisions, evidence and lease history stay in place. Check the report before restarting the hub. Reconcile any recovery hold before dispatch.
+Upgrade all clients together and keep the forced command's Python path stable. The first database connection upgrades schemas 0–5 to 6 in a transaction. Existing attempts receive Orvyn session records without inferring any provider launches or context readings. Each old `plans` row remains a task with the same numeric ID. A new revision points to the same approved work. Assignment events populate attempt history. Membership, offers, checkpoints, decisions, evidence and lease history stay in place. Check the report before restarting the hub. Reconcile any recovery hold before dispatch.
 
-**Rollback** requires stopping every writer again. Preserve the upgraded state, worker worktrees and any new remote commits separately. Finish or account for all runs and offers created since the backup. Restore the backup at the original state path with mode 700, reinstall the previous code on all hosts, and check forced commands, memberships, remote heads and provider state before resuming. Never run the previous client against schema 5. Restoring a backup loses subsequent hub decisions and can restore a revoked key or a consumed ticket. Remove invalid SSH entries and reconcile these differences before reconnecting devices.
+**Rollback** requires stopping every writer again. Preserve the upgraded state, worker worktrees and any new remote commits separately. Finish or account for all runs and offers created since the backup. Restore the backup at the original state path with mode 700, reinstall the previous code on all hosts, and check forced commands, memberships, remote heads and provider state before resuming. Never run the previous client against schema 6. Restoring a backup loses subsequent hub decisions and can restore a revoked key or a consumed ticket. Remove invalid SSH entries and reconcile these differences before reconnecting devices.
 
 ## Approve a batch
 

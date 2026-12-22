@@ -256,6 +256,7 @@ async function poll() {
     }
     get("#logo").textContent = theme.logo;
     get("#holds").textContent = [
+      task.offline && "OFFLINE PROJECT",
       ...operations.stops.map(scope => "Emergency stop · " + scope),
       ...operations.controls.map(c => "T" + c.task + " · " + c.worker + " · " + c.status),
       ...operations.limits,

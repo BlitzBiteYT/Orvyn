@@ -1,3 +1,38 @@
+# Phase 6 validation
+
+[Offline runbook](extensions.md) · [Install and update](distribution.md) · [Operations](operations.md)
+
+**76 tests passed without skips** across five unittest groups. The 11 Phase 6 tests passed on rerun after the changes described below. The test host was Linux x86_64 with glibc 2.41, Python 3.12.14, Git 2.56.1, tmux 3.5a, libseccomp and cryptography 50.0.0. The local inference service was Ollama 0.40.25 with cloud disabled. No production provider credentials or publisher signing keys were used.
+
+## Reproduction
+
+Use a clean source checkout with Git, tmux, OpenSSH tools, zone data, Linux libseccomp, Python with venv and pip, setuptools 68+, wheel and the backup extra. Preinstall the model and [start Ollama with cloud disabled](extensions.md#prepare-a-private-checkout) before the test. The real inference test skips unless the model variable is set.
+
+```sh
+export ORVYN_TEST_MODEL=smollm2:135m
+python -m unittest discover -v
+ruff check orvyn tests scripts
+ruff format --check orvyn tests scripts
+node --check orvyn/web/view.js
+sh -n install.sh
+sh -n scripts/build-linux.sh
+```
+
+## Local evidence
+
+- **Real model.** In a new repository without an origin, Orvyn loaded the installed tag `smollm2:135m` with manifest digest `9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907`. An approved file-based plan requested a script printing 42. Ollama generated the single statement `print(42)`. The operator fixture inspected the code, saved a private checkpoint, checked the source and output, imported a passing review, approved the exact SHA, fast-forwarded the disposable target and verified DONE. A traced source run used checkpoint `495b9e882f651fbf2680595a9ec84435f731a21c` in that temporary repository. Its traced IPv4/IPv6 connect and sendto calls only targeted 127.0.0.1 port 11434. This exercises a constrained inference task. Planning and review were supplied by the fixture.
+- **Failure handling.** Under build load a 30-second test harness deadline expired. The harness now accommodates the connector timeout. A separate open-ended small-model prompt hit the generation limit and the incomplete output was rejected. The reproducible test specifies the expected JSON and checks the exact single statement before execution. Model compliance is not guaranteed.
+- **Isolation and recovery.** A test command received a kernel permission error opening a socket. The offline CLI rejected remote providers, SSH, network plugins, external alerts, remote storage, PR retrieval and updates. A killed hub retained its checkpoint and emergency hold. Approved recovery produced a separate branch. The offline snapshot retained its offline policy and recovery hold and omitted plugin grants. A Parallel Mode run checked the source and candidate locally and reached completion with an unreachable configured origin.
+- **Extensions and simulation.** Wrong hashes, unsupported APIs, unsafe paths and invalid permissions were refused. A missing file disabled both manually invoked and completion-triggered extensions in separate cases. The hub dispatched subsequent work. Simulated rate limits, failed outcomes, a disconnected worker and a 90% team barrier used virtual time. Live refs and the hub report stayed unchanged.
+- **Phase 5 migration.** A separate run started the audited [Phase 5 code](https://github.com/BlitzBiteYT/Orvyn/commit/eeb370c53b3a48d8762cad1063a5c2d979e553d2), wrote an encrypted snapshot and killed that hub. The new code migrated the original database and independently restored the legacy snapshot into a fresh directory. Both opened on recovery hold with the draft intact.
+- **Regression coverage.** The previous 65 tests passed across automation (13), Parallel (9), Operations and Relay (28), and Shared Relay and terminal tests (15). These cover scheduling conflicts, emergency stops, authorization, the team refresh barrier, account controls, crash recovery and real tmux panes. A separate Chromium check at widths of 390 and 1366 pixels showed actual tmux output, the selected theme, stop status and inbox without horizontal overflow.
+- **Installation and updates.** A wrong bootstrap digest failed before installation. The valid local wheel installed in a new managed prefix. Temporary Ed25519 keys authenticated two fixture releases. Checking alone left the active version unchanged. Tampered metadata, wrong approval, altered wheels and mismatched migrations all failed. The same-schema update retained state through rollback. The forward-only fixture added a marker table and advanced the schema. Its first rollback exposed an older verifier opening newer state. Verification now runs in an empty home. The regression confirmed that rollback restores a new directory on hold and leaves the upgraded database intact.
+- **Standalone build.** PyInstaller 6.22.3 produced the Linux x86_64 executable. Its diagnostics detected Git, cryptography and the runner filter. The scripted Relay demo and the four-worker example scenario passed. The demo uses external python3 for its project script.
+
+## Open checks
+
+Physical Android/Termux, other CPU architectures, macOS, native Windows, WSL and older Linux runtimes have no Phase 6 validation here. The Python minimum is a packaging target. Live Business and Cloud jobs, remote backup transports, external plugin deliveries, a production signed feed, public package ownership and release distribution remain unverified. No model is shipped. No release was published. Tracing on the test host is scoped to the observed processes and window. It is not a whole-device air-gap certification. Use trusted local storage, source, tools and a dedicated cloud-disabled Ollama instance.
+
 # Phase 5 validation
 
 See the [operations runbook](operations.md) for the supported policies, controls and restore procedure. Reproduce the Linux checks from the project root with Git 2.38+, OpenSSH tools, tmux, Python 3.10+, IANA zone data and the backup extra.

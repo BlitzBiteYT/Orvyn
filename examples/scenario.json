@@ -1,0 +1,9 @@
+{
+  "start": 100,
+  "workers": [
+    {"seconds": 2, "context": 90, "outcomes": ["pass", "pass"]},
+    {"seconds": 7, "context": 45, "outcomes": ["pass"]},
+    {"seconds": 1, "limited_until": 109, "outcomes": ["fail", "pass"]},
+    {"seconds": 4, "context": 91, "outcomes": ["pass"]}
+  ]
+}

@@ -1,4 +1,4 @@
-"""Schemas 3–5. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–6. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -118,6 +118,13 @@ def migrate(db, shared):
             for stmt in SCHEMA5.split(";"):
                 db.execute(stmt)
             db.execute("PRAGMA user_version=5")
+        if version < 6:
+            db.execute("""CREATE TABLE IF NOT EXISTS plugins(
+                name TEXT PRIMARY KEY, digest TEXT NOT NULL, manifest TEXT NOT NULL,
+                enabled INTEGER NOT NULL, failure TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS local_models(
+                run TEXT PRIMARY KEY REFERENCES attempts(run), digest TEXT NOT NULL)""")
+            db.execute("PRAGMA user_version=6")
         db.commit()
     except BaseException:
         db.rollback()

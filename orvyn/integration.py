@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import git, github, scheduler
+from . import git, github, policy, scheduler
 from . import workflow as wf
 from .store import Problem, home, require, tasks
 
@@ -61,7 +61,7 @@ def test(db, cfg, t, args, sha, *, isolated=False):
     )
     workspace = (
         git.isolated(cfg, sha)
-        if isolated or wf.parallel(cfg)
+        if isolated or wf.parallel(cfg) or policy.local(cfg)
         else nullcontext(cfg["repo"])
     )
     with workspace as repo, tempfile.TemporaryFile(dir=home()) as log:
@@ -70,7 +70,9 @@ def test(db, cfg, t, args, sha, *, isolated=False):
         with wf.commit(db, cfg, t, guarded=True):
             pass
         result = subprocess.run(
-            argv,
+            policy.runner(argv) if policy.local(cfg) else argv,
+            env=policy.environment() if policy.local(cfg) else None,
+            stdin=subprocess.DEVNULL if policy.local(cfg) else None,
             check=False,
             cwd=repo,
             stdout=log,
@@ -222,11 +224,46 @@ def report(data, t):
     )
 
 
+def local_checks(db, cfg, t, path):
+    from types import SimpleNamespace
+
+    checks = json.loads(wf.text_file(path))
+    require(
+        isinstance(checks, dict)
+        and 1 <= len(checks) <= 32
+        and set(json.loads(t["required_checks"])) <= checks.keys()
+        and all(
+            name.strip()
+            and type(argv) == list
+            and argv
+            and all(isinstance(v, str) for v in argv)
+            for name, argv in checks.items()
+        ),
+        "Supply every required check and trusted argument list.",
+    )
+    results = []
+    for sha in dict.fromkeys([t["checkpoint"], t["candidate"]]):
+        for name, argv in checks.items():
+            args = SimpleNamespace(
+                argv=argv, file=None, outcome=None, sha=None, command="ci"
+            )
+            _, command, _, passed = test(db, cfg, t, args, sha, isolated=True)
+            results.append(
+                {"name": name, "sha": sha, "command": command, "passed": passed}
+            )
+    return {"checks": results}, all(r["passed"] for r in results)
+
+
 def record(db, args):
     cfg, t = wf.select(db, args, "submitted", "reviewed", "authorized")
     require(wf.parallel(cfg) and t["candidate"], "Prepare the candidate first.")
     git.verify(cfg, t)
     kind = args.command
+    if kind == "ci":
+        require(
+            bool(args.local) == policy.local(cfg),
+            "Use --local only in offline projects.",
+        )
     if kind == "build":
         require(args.sha == t["candidate"], "Specify the exact candidate SHA.")
     if t[kind]:
@@ -244,6 +281,10 @@ def record(db, args):
     if kind == "build":
         source, command, output, passed = test(db, cfg, t, args, args.sha)
         evidence = {"command": command, "output": output}
+    elif args.local:
+        evidence, passed = local_checks(db, cfg, t, args.local)
+        source = "local"
+        output = "Offline candidate checks"
     else:
         try:
             if args.simulated:

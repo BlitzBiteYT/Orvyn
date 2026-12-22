@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from contextlib import contextmanager, nullcontext
 
-from . import accounts, context, git, providers, scheduler, windows
+from . import accounts, context, git, policy, providers, scheduler, windows
 from . import operations as ops
 from .store import Problem, config, event, home, latest, online, require, tasks, write
 
@@ -145,13 +145,23 @@ def initialize(db, target):
         require(
             not db.execute("SELECT 1 FROM hub").fetchone(), "Hub already initialized."
         )
+        if policy.isolated:
+            sha = git.git(
+                repo, "rev-parse", "--verify", f"refs/heads/{target}^{{commit}}"
+            )
+            if not git.git(
+                repo, "for-each-ref", "--format=%(refname)", "refs/orvyn/project"
+            ):
+                git.git(repo, "update-ref", "refs/orvyn/project", sha, "")
+            git.git(repo, "update-ref", f"refs/orvyn/checkpoints/{sha}", sha)
         db.execute(
             "INSERT INTO hub(id,repo,target,remote) VALUES(1,?,?,?)",
             (str(repo), target, git.remote_id(repo)),
         )
         sha = git.head(config(db), target)
         event(db, "init", target=target, base=sha)
-    return f"Registered {repo} at origin/{target}. Start orvyn hub."
+    location = "local" if policy.isolated else "origin"
+    return f"Registered {repo} at {location}/{target}. Start orvyn hub."
 
 
 def text_file(path):
@@ -203,6 +213,20 @@ def new_plan(db, args):
     if args.file:
         draft = text_file(args.file)
         author = "operator"
+    elif policy.local(cfg):
+        from .local import manager
+
+        draft, author = manager(
+            db,
+            cfg,
+            args.model,
+            "Propose a short plan with tests. "
+            + args.goal
+            + " "
+            + feedback
+            + " "
+            + json.dumps(manifest),
+        )
     else:
         git.clean_at(cfg["repo"], base)
         accounts.verify_manager(db)
@@ -410,12 +434,25 @@ def start(db, args):
                 t["state"] == "paused" and t["checkpoint"],
                 "Transfer requires a verified pause.",
             )
+    ollama = getattr(args, "ollama", False)
+    require(not ollama or policy.local(cfg), "Register an offline project first.")
+    if policy.local(cfg):
+        require(
+            not args.codex and not args.managed and args.cloud is None,
+            "Offline project.",
+        )
+    if ollama:
+        from .local import model_digest
+
+        digest = model_digest(args.model)
     local = args.codex
     source = (
         "managed"
         if args.managed
         else ("tmux" if local else ("cloud" if args.cloud is not None else "manual"))
     )
+    if ollama:
+        source = "ollama"
     require(args.model.strip(), "A model is required.")
 
     require(
@@ -438,11 +475,13 @@ def start(db, args):
             )
     workspace = (
         str(home() / ("work-" + run))
-        if (parallel(cfg) and source != "cloud") or args.managed
+        if (parallel(cfg) and source != "cloud") or args.managed or policy.local(cfg)
         else None
     )
     branch = t["branch"]
-    if (parallel(cfg) or args.managed or args.cloud == "") and t["attempt"]:
+    if (parallel(cfg) or args.managed or args.cloud == "" or policy.local(cfg)) and t[
+        "attempt"
+    ]:
         branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{run[-6:]}"
     launch = bool(workspace or local)
     with launch_guard(run) if launch else nullcontext():
@@ -482,7 +521,9 @@ def start(db, args):
                     "cloud": args.cloud or None,
                 },
             )
-            prompt = brief(db, t)
+            if ollama:
+                db.execute("INSERT INTO local_models VALUES(?,?)", (run, digest))
+            prompt = brief(db, current(db, t["id"]))
             reserved = current(db, t["id"])
         if launch:
             try:
@@ -677,7 +718,8 @@ def recover(db, args):
             }[args.outcome]
             with (
                 launch_guard(t["run"])
-                if t["state"] == "launching" or (job and args.outcome == "stopped")
+                if t["state"] == "launching"
+                or ((job or policy.local(cfg)) and args.outcome == "stopped")
                 else nullcontext()
             ):
                 change(
@@ -781,6 +823,33 @@ def review(db, args):
         require(args.sha == sha, "Import a review for the exact checkpoint with --sha.")
         report = text_file(args.file)
         author = "operator"
+    elif policy.local(cfg):
+        from .local import manager
+
+        report, author = manager(
+            db,
+            cfg,
+            args.model,
+            "Review this change. First line PASS or CHANGES, then findings. "
+            + brief(db, t)
+            + "\n"
+            + git.delta(
+                cfg,
+                dict(t, base=t["target_sha"], checkpoint=t["candidate"])
+                if parallel(cfg) and t["candidate"]
+                else t,
+            )
+            + "\nTest evidence: "
+            + json.dumps(
+                dict(
+                    db.execute(
+                        "SELECT passed,source,sha,output FROM checks WHERE id=?",
+                        (t["result"],),
+                    ).fetchone()
+                )
+            ),
+            t,
+        )
     else:
         checks = dict(
             db.execute("SELECT * FROM checks WHERE id=?", (t["result"],)).fetchone()
@@ -863,6 +932,8 @@ def approve_merge(db, args):
                 "ci": t["ci"],
             },
         )
+    if policy.local(cfg):
+        return "Approval recorded. Integrate the approved commit locally, then run orvyn complete."
     return "Approval recorded. Merge this commit via your Git host, then run orvyn complete."
 
 
@@ -967,6 +1038,7 @@ def status(db, task_id=None):
     elif len(queue) == 1:
         t = queue[0]
     data = {
+        "offline": policy.local(cfg),
         "operations": ops.status(db),
         "online": running,
         "recovery": hold,
