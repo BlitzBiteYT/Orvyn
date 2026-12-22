@@ -1,8 +1,8 @@
 # Orvyn | Master plan
 
-**Product and engineering specification · MIT · Phase 3 pilot**
+**Product and engineering specification · MIT · Phase 4 provider automation**
 
-[Parallel Mode runbook](docs/parallel.md) · [Current CLI](README.md) · [Shared Relay setup](docs/shared-relay.md) · [Validation notes](docs/validation.md)
+[Provider runbook](docs/provider-automation.md) · [Parallel Mode runbook](docs/parallel.md) · [Current CLI](README.md) · [Shared Relay setup](docs/shared-relay.md) · [Validation notes](docs/validation.md)
 
 > This is the product specification. The roadmap describes intended behavior across six phases. Use the README and runbooks for commands supported by the current implementation.
 
@@ -54,9 +54,12 @@ Orvyn coordinates software projects from Termux or another terminal. You describ
 | 1 · Relay pilot | [Implemented](https://github.com/BlitzBiteYT/Orvyn/commit/2df29ca222c189814885a01e7c09694a0704f39c). A single-owner workflow supports plan approval, Codex CLI or manual work, Git verification, recovery, review and a read-only terminal monitor. |
 | 2 · Shared Relay | [Implemented in v0.2.0](https://github.com/BlitzBiteYT/Orvyn/commit/5d75f1bd5c8943eea2b204985c81145fb6117b99). Restricted SSH pairing, on-demand usage requests, role checks and handoffs are available. Local tests used simulated Codex profiles. Live Business account and Cloud validation remains open. |
 | 3 · Parallel pilot | **Implemented for local validation.** Opt-in priority queue, scope and dependency holds, isolated attempts, recovery, PR checks and combined candidate verification. [Local acceptance](docs/validation.md) uses simulated CI. Two live Cloud runs and a remote combined build still require pilot evidence. |
-| 4–6 | Planned provider automation, operations and extensions. See section 21. |
+| 4 · Provider automation | **Implemented for local validation.** Authorized Codex App Server turns, capability-checked experimental Cloud CLI dispatch, result retrieval, cancellation and recovery, on-demand limits, persistent handoffs, team Context Mode and dashboard status. [Validation](docs/validation.md) separates client inspection and simulated jobs from the outstanding live Business pilot. |
+| 5–6 | Planned operations and extensions. See section 21. |
 
-The hub tracks one project per state directory. Relay defaults to one active assignment. Parallel Mode starts at two slots and supports up to four. See the [runbook](docs/parallel.md). Cloud task launch and confirmation remain operator actions. A local CLI pane is only evidence of what that terminal displays.
+The hub tracks one project per state directory. Relay defaults to one active assignment. Parallel Mode starts at two slots and supports up to four. See the [runbook](docs/parallel.md). [Provider automation](docs/provider-automation.md) is opt-in. A worker confirms the isolated environment and publishes the assigned branch. When supported, Orvyn dispatches once and monitors by task ID. Cloud cancellation and publication require operator action. The dashboard keeps actual tmux content separate from provider observations.
+
+**Current Context Mode scope.** A hub default of 90% and worker overrides apply to the active project. Manual flags and validated managed-turn observations hold the entire running batch. Verified handoffs and owner recovery release the hold. Only flagged Orvyn session IDs rotate. The next approved provider launch creates a fresh conversation for a refreshed worker. Manager and external sessions support manual flags. Automatic Cloud occupancy, arbitrary TUI introspection, forecasts and cross-project scheduling remain unavailable.
 
 ## 02. First release acceptance test
 
@@ -297,7 +300,7 @@ Treat the six Business seats as individually authorized users. Keep one out of r
 
 **Example across projects.** M01 and W02 cross 90% while W01–W02 work on Project A and W03–W04 work on Project B. A priority task arrives for Project C. All four workers finish their current assignments. The manager finishes its active review. Only M01 and W02 receive fresh sessions. The hub then considers Project C for the next eligible slot.
 
-**Manual refresh.** The proposed command `orvyn context refresh W02` adds W02 to the same list even below 90%. When idle, refresh immediately after verifying the checkpoint. Repeated requests for the same old session are idempotent. After an unexpected restart reconcile old and new sessions and wait for recovery approval before launching anything.
+**Manual refresh.** The command `orvyn context refresh W02 --session "$SESSION"` adds W02 to the same list even below 90%. When idle, refresh immediately after verifying the checkpoint. Repeated flags while pending are idempotent. After replacement, the old ID is rejected. After an unexpected restart reconcile old and new sessions and wait for recovery approval before launching anything.
 
 **Fresh session.** Retain the same worker identity and approved assignment scope. Start with the verified commit, goals, decisions, tests, unresolved issues and next action. Do not replay the entire transcript. Keep old session metadata and handoff notes. Only store terminal frames for selected recordings. M01 follows the same automatic refresh rule as W01–W04.
 

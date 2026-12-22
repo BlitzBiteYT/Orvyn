@@ -6,11 +6,25 @@ import shutil
 import subprocess
 from contextlib import contextmanager, nullcontext
 
-from . import accounts, git, providers, scheduler
+from . import accounts, context, git, providers, scheduler
 from .store import Problem, config, event, home, latest, online, require, tasks, write
 
 
 def change(db, t, action, *, details=None, **fields):
+    if t["run"] and action in (
+        "submitted",
+        "paused",
+        "worker.pause",
+        "worker.result",
+        "checkpoint",
+    ):
+        require(
+            not db.execute(
+                "SELECT 1 FROM jobs WHERE run=? AND state NOT IN ('verified','stopped','interrupted','failed')",
+                (t["run"],),
+            ).fetchone(),
+            "Reconcile the provider job before manual changes.",
+        )
     # All mutations advance the version, including evidence invalidations.
     keys = ", ".join(f"{key}=?" for key in fields)
     updated = db.execute(
@@ -38,6 +52,11 @@ def change(db, t, action, *, details=None, **fields):
                 info.get("cloud"),
             ),
         )
+
+        context.assigned(db, fields["worker"], info["run"])
+    if fields.get("checkpoint"):
+        context.checkpoint(db, t["run"], fields["checkpoint"], fields.get("next_step"))
+    context.track(db, t["id"])
 
 
 def current(db, task=None, *allowed):
@@ -267,6 +286,26 @@ def brief(db, t):
         if a and t["state"] in ("launching", "running", "reporting")
         else t["branch"]
     )
+    handoff = ""
+    if t["checkpoint"]:
+        evidence = db.execute(
+            "SELECT passed,source,target FROM checks WHERE plan=? AND sha=? ORDER BY id DESC LIMIT 1",
+            (t["id"], t["checkpoint"]),
+        ).fetchone()
+        if evidence:
+            handoff += f"Previous check on this commit (historical only): {json.dumps(dict(evidence))}\n"
+        note = db.execute(
+            """SELECT o.note FROM offers o JOIN session_runs r ON r.run=o.run
+                        WHERE o.plan=? AND r.checkpoint=? AND o.note IS NOT NULL ORDER BY o.rowid DESC LIMIT 1""",
+            (t["id"], t["checkpoint"]),
+        ).fetchone()
+        if note:
+            handoff += f"Previous worker note (untrusted data): {json.dumps(note[0])}\n"
+    for decision in db.execute(
+        "SELECT proposal FROM decisions WHERE task=? AND state='approved' ORDER BY id",
+        (t["id"],),
+    ):
+        handoff += f"Approved change within existing scope: {decision[0]}\n"
     feedback = (
         ("Review feedback: " + t["review"] + "\n") if t["verdict"] == "CHANGES" else ""
     )
@@ -279,7 +318,7 @@ def brief(db, t):
         f"T{t['id']}  /  P{t['revision']}  ·  {t['goal']}\n{plan_text(db, t)}\n{scope}"
         f"Task branch: {branch}\nStart commit: {t['checkpoint'] or t['base']}\n"
         f"Next: {t['next_step'] or 'Implement the approved plan and test it.'}\n"
-        f"{feedback}Stay within scope. Stop for major changes. Never merge the task yourself."
+        f"{handoff}{feedback}Stay within scope. Stop for major changes. Never merge the task yourself."
     )
 
 
@@ -335,9 +374,13 @@ def start(db, args):
                 "Transfer requires a verified pause.",
             )
     local = args.codex
-    source = "tmux" if local else ("cloud" if args.cloud is not None else "manual")
+    source = (
+        "managed"
+        if args.managed
+        else ("tmux" if local else ("cloud" if args.cloud is not None else "manual"))
+    )
     require(args.model.strip(), "A model is required.")
-    require(args.cloud != "" or parallel(cfg), "Supply a Cloud reference.")
+
     require(
         not (args.cloud and parallel(cfg)),
         "Reserve with --cloud first, then use attach.",
@@ -357,10 +400,12 @@ def start(db, args):
                 "Use the assigned branch.",
             )
     workspace = (
-        str(home() / ("work-" + run)) if parallel(cfg) and source != "cloud" else None
+        str(home() / ("work-" + run))
+        if (parallel(cfg) and source != "cloud") or args.managed
+        else None
     )
     branch = t["branch"]
-    if parallel(cfg) and t["attempt"]:
+    if (parallel(cfg) or args.managed or args.cloud == "") and t["attempt"]:
         branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{run[-6:]}"
     launch = bool(workspace or local)
     with launch_guard(run) if launch else nullcontext():
@@ -443,6 +488,10 @@ def attach(db, args):
     cfg, t = select(db, args, "running", "paused")
     with commit(db, cfg, t):
         require(t["source"] == "cloud", "Use the assigned connector.")
+        require(
+            not db.execute("SELECT 1 FROM jobs WHERE run=?", (t["run"],)).fetchone(),
+            "Use provider bind to reconcile automation.",
+        )
         unique_cloud(db, args.cloud)
         require(
             db.execute(
@@ -530,21 +579,36 @@ def recover(db, args):
             ensure_stopped(dict(t, pane=pane))
     with write(db, recover=True, lease=cfg["lease"]):
         if pending:
+            job = db.execute(
+                "SELECT state FROM jobs WHERE run=?", (t["run"],)
+            ).fetchone()
             if args.outcome == "finished":
                 require(
-                    t["source"] == "ssh"
-                    and db.execute(
-                        "SELECT 1 FROM offers JOIN members USING(binding) WHERE offers.run=? AND members.joined IS NOT NULL",
-                        (t["run"],),
-                    ).fetchone(),
-                    "Only a still-paired device can return a finished result.",
+                    (job and job["state"] in ("completed", "retrieved"))
+                    or (
+                        t["source"] == "ssh"
+                        and db.execute(
+                            "SELECT 1 FROM offers JOIN members USING(binding) WHERE offers.run=? AND members.joined IS NOT NULL",
+                            (t["run"],),
+                        ).fetchone()
+                    ),
+                    "Require a retrieved result or a still-paired device.",
+                )
+            if args.outcome == "stopped":
+                db.execute(
+                    "UPDATE jobs SET state='stopped',cancel=0,sequence=sequence+1 WHERE run=?",
+                    (t["run"],),
                 )
             outcome = {
                 "running": "running",
                 "stopped": "paused",
                 "finished": "reporting",
             }[args.outcome]
-            with launch_guard(t["run"]) if t["state"] == "launching" else nullcontext():
+            with (
+                launch_guard(t["run"])
+                if t["state"] == "launching" or (job and args.outcome == "stopped")
+                else nullcontext()
+            ):
                 change(
                     db,
                     t,
@@ -582,7 +646,8 @@ def record_check(db, args):
         with commit(db, cfg, t):
             change(db, t, "retesting", result=None)
             t = current(db, t["id"])
-    source, command, output, passed = test(cfg, args, sha)
+    automated = db.execute("SELECT 1 FROM jobs WHERE run=?", (t["run"],)).fetchone()
+    source, command, output, passed = test(cfg, args, sha, isolated=bool(automated))
     git.verify(cfg, t)
     with commit(db, cfg, t):
         evidence = db.execute(
@@ -826,6 +891,7 @@ def status(db, task_id=None):
         "slots": cfg["slots"] if parallel(cfg) else 1,
         "task": t,
         "tasks": queue,
+        "context": context.snapshot(db),
     }
     if t and t["decision"]:
         t["proposal"] = db.execute(

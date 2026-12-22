@@ -249,7 +249,7 @@ class Shared(unittest.TestCase):
         )
         p.boot()
         self.assertEqual(p.status()["task"]["state"], "draft")
-        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 4)
         self.pair("W01")
         p.cli("approve", "plan", "1")
 
@@ -437,3 +437,44 @@ class Shared(unittest.TestCase):
                 self.assertEqual(report["attempts"][0]["branch"], job["branch"])
                 self.assertEqual(report["revisions"][0]["id"], 1)
                 self.assertIn("plan.approved", [e["action"] for e in report["events"]])
+
+    def test_cloud_automation_stays_on_assigned_device(self):
+        from tests.test_automation import CLI
+
+        p = self.p
+        stub(self.bin / "codex", CLI)
+        p.env.update(FIXTURE=str(p.root))
+        self.pair("W01")
+        self.pair("W02")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        p.cli("assign", "T1", "W01", "--model", "cloud-default")
+        one = self.claim("W01", self.remote("W01", "inbox")["ticket"])
+        p.git("push", "origin", one["start"] + ":refs/heads/" + one["branch"])
+        args = (
+            "cloud",
+            one["run"],
+            "--workspace",
+            "Studio",
+            "--confirm-environment",
+            "--env",
+            "env_fixture",
+        )
+        p.cli("remote", "W02", *args, fail=True)
+        self.assertFalse((p.root / "launches").exists())
+        p.cli("remote", "W01", *args)
+        p.cli("remote", "W01", *args, fail=True)
+        self.assertEqual(self.remote("W01", "inbox")["cloud"], "task_fixture")
+        p.cli("provider", "sync", one["run"], "--workspace", "Studio", fail=True)
+        p.cli("remote", "W02", "sync", one["run"], "--workspace", "Studio", fail=True)
+        (p.root / "state.txt").write_text("READY")
+        p.git("switch", "-qc", one["branch"])
+        (p.repo / "feature").write_text("new\n")
+        p.git("add", "feature")
+        (p.root / "fixture.patch").write_text(p.git("diff", "--cached") + "\n")
+        p.git("commit", "-qm", "worker")
+        p.git("push", "origin", "HEAD")
+        p.cli("remote", "W01", "sync", one["run"], "--workspace", "Studio")
+        self.assertEqual(p.status()["task"]["checkpoint"], p.git("rev-parse", "HEAD"))
+        self.assertEqual(p.status()["task"]["state"], "paused")
+        self.assertEqual(len((p.root / "launches").read_text().splitlines()), 1)

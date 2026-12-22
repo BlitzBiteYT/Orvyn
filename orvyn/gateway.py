@@ -7,6 +7,7 @@ import subprocess
 import sys
 from contextlib import closing
 
+from .context import maybe_advance
 from .relay import dispatch
 from .store import Problem, connect
 
@@ -24,7 +25,10 @@ def main():
             if not line or len(line) > MAX_MESSAGE or not line.endswith(b"\n"):
                 return 0
             try:
-                reply = {"ok": dispatch(db, sys.argv[2], json.loads(line))}
+                message = json.loads(line)
+                reply = {"ok": dispatch(db, sys.argv[2], message)}
+                if message["action"] in ("pause", "result", "provider-update"):
+                    maybe_advance(db)
             except Problem as exc:
                 reply = {"error": str(exc)}
             except (

@@ -323,6 +323,10 @@ def worker_action(db, m, msg, action, t):
     run = field(msg, "run")
     row = shared_attempt(db, t, m, run)
     if action == "attach":
+        require(
+            not db.execute("SELECT 1 FROM jobs WHERE run=?", (run,)).fetchone(),
+            "Reconcile the automated launch first.",
+        )
         cloud = field(msg, "cloud")
         require(
             not row["cloud"]
@@ -398,6 +402,10 @@ def dispatch(db, binding, msg):
     """Never accept a slot, path, shell command or owner action from the wire."""
     require(isinstance(msg, dict), "Expected an object.")
     action = field(msg, "action")
+    if action.startswith("provider-"):
+        from .automation import request
+
+        return request(db, binding, msg)
     with write(db):
         m = db.execute("SELECT * FROM members WHERE binding=?", (binding,)).fetchone()
         require(m and m["role"] in ("worker", "reserve"), "Unknown or revoked device.")

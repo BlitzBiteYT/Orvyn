@@ -9,7 +9,7 @@ Phase 2 lets an owner offer one approved task to a registered worker, verify a p
 - Use one trusted hub OS account per project. Hub shell access is owner access. Do not grant a worker an unrestricted login to that account. On a shared machine, use separate OS accounts with separate home directories and Codex profiles. A second device can use the same protocol.
 - Use a private network, a supported OpenSSH server, Git and Python 3.10+. Give the hub read access to origin, and give each worker separate permission to push its own task branch. Protect the target branch on the Git host. Orvyn cannot enforce Git host permissions.
 - The hub authenticates a dedicated SSH key. The stock worker client checks its own selected Business workspace through the Codex App Server. Workspace names are display labels. This check cannot independently attest to an OpenAI identity on a modified client. Pair only trusted people whose access you have verified separately.
-- No automatic account rotation. Each person uses official Codex sign-in on their own profile. A workspace-wide limit requires waiting or approved additional capacity. Cloud task launch, cancellation, stop confirmation and export are operator actions. The hub records references supplied by workers.
+- No automatic account rotation. Each person uses official Codex sign-in on their own profile. A workspace-wide limit requires waiting or approved additional capacity. The manual workflow below uses operator launch, cancellation, stop confirmation and export. [Provider automation](provider-automation.md) can dispatch and retrieve supported Cloud tasks on the assigned device. Cloud cancellation remains manual.
 - Use private storage. Plans, summaries, reports, test output and account window readings are stored locally without encryption. Do not paste secrets, sign-in codes or URLs containing access tokens into these fields.
 
 ## 1. Install and initialize
@@ -23,7 +23,7 @@ python -m pip install .
 python -I -m orvyn --version
 ```
 
-On Termux, install Python, pip, Git and OpenSSH through its package manager. Use a supported computer or VPS for the hub if your device cannot run the Codex CLI or a compatible SSH server. On a new hub, run `orvyn init --target main` **inside the target checkout**. For an existing Phase 1 installation, stop the hub, back up the private state directory, upgrade all clients and restart. The first connection migrates state to schema 3 and preserves task IDs. Older clients must stay stopped.
+On Termux, install Python, pip, Git and OpenSSH through its package manager. Use a supported computer or VPS for the hub if your device cannot run the Codex CLI or a compatible SSH server. On a new hub, run `orvyn init --target main` **inside the target checkout**. For an existing installation, stop the hub, back up the private state directory, upgrade all clients and restart. The first connection migrates state to schema 4 and preserves task IDs. Older clients must stay stopped.
 
 Run `orvyn hub` in terminal A. Use another terminal under the same OS account and state directory for owner commands. The dashboard is read-only. For remote work use `orvyn watch --status-only` to see task metadata and cached account readings without granting shell access.
 
@@ -110,7 +110,7 @@ orvyn remote orvyn-hub claim "$TICKET" --workspace Studio
 
 Save the returned `run`, `branch` and `start` as RUN, BRANCH and START for that attempt. If the response is lost, inspect the inbox before retrying. The owner can withdraw an unclaimed offer with `orvyn cancel T1`. Once a worker claims, no other worker can claim or start that task until the run stops.
 
-W01 opens an authorized Cloud task from the specified start commit. If the provider cannot select that commit directly, prepare the task branch at that commit first. Record the non-secret Cloud task ID after launch.
+For automation, assign the model label `cloud-default` and follow the [paired device procedure](provider-automation.md#paired-device) after claiming. For manual execution, W01 opens an authorized Cloud task from the specified start commit. If the provider cannot select that commit directly, prepare the task branch at that commit first. Record the non-secret Cloud task ID after launch.
 
 ```sh
 orvyn remote orvyn-hub attach "$RUN" --cloud "$CLOUD_TASK_ID"

@@ -93,8 +93,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 3, "This database requires a newer Orvyn.")
-    if version < 3:
+    require(version <= 4, "This database requires a newer Orvyn.")
+    if version < 4:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -234,6 +234,9 @@ def monitor(db):
                     + ("RECOVERY HOLD" if cfg["recovery"] else "ONLINE"),
                     "─" * width,
                 ]
+                from . import context
+
+                rows.extend(context.lines(context.snapshot(db)))
                 for task in queue:
                     rows.append(line(task))
                     if task["checkpoint"] and cfg["mode"] == "relay":

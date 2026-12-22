@@ -1,4 +1,4 @@
-"""Schema 3. Keep v1/v2 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3 and 4. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -103,7 +103,46 @@ def migrate(db, shared):
             db.execute("""UPDATE attempts SET cloud=(SELECT cloud FROM offers WHERE offers.run=attempts.run)
                           WHERE source='ssh'""")
             db.execute("PRAGMA user_version=3")
+        if version < 4:
+            for stmt in SCHEMA4.split(";"):
+                db.execute(stmt)
+            db.execute("""INSERT OR IGNORE INTO sessions(id,worker)
+                SELECT lower(hex(randomblob(16))),worker FROM attempts
+                WHERE worker IS NOT NULL GROUP BY worker""")
+            db.execute("""INSERT OR IGNORE INTO session_runs(run,session,checkpoint,next_step,state)
+                SELECT a.run,s.id,p.checkpoint,p.next_step,coalesce(p.state,'historical')
+                FROM attempts a JOIN sessions s ON s.worker=a.worker AND s.archived IS NULL
+                LEFT JOIN plans p ON p.run=a.run""")
+            db.execute("PRAGMA user_version=4")
         db.commit()
     except BaseException:
         db.rollback()
         raise
+
+
+SCHEMA4 = """
+CREATE TABLE IF NOT EXISTS context_policy (
+    worker TEXT PRIMARY KEY, threshold INTEGER NOT NULL CHECK(threshold BETWEEN 1 AND 100)
+);
+INSERT OR IGNORE INTO context_policy VALUES('*',90);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, worker TEXT NOT NULL, parent TEXT UNIQUE REFERENCES sessions(id),
+    created TEXT DEFAULT CURRENT_TIMESTAMP, archived TEXT, flagged INTEGER DEFAULT 0,
+    used INTEGER, window INTEGER, observed INTEGER, signal TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS current_session ON sessions(worker) WHERE archived IS NULL;
+CREATE TABLE IF NOT EXISTS session_runs (
+    run TEXT PRIMARY KEY REFERENCES attempts(run), session TEXT NOT NULL REFERENCES sessions(id),
+    checkpoint TEXT, next_step TEXT, state TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS batch (
+    run TEXT PRIMARY KEY REFERENCES session_runs(run)
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    run TEXT PRIMARY KEY REFERENCES attempts(run), provider TEXT NOT NULL,
+    workspace TEXT NOT NULL, environment TEXT, version TEXT NOT NULL,
+    state TEXT NOT NULL, observed INTEGER, sequence INTEGER DEFAULT 0,
+    thread TEXT, turn TEXT, actual_model TEXT, cancel INTEGER DEFAULT 0,
+    tree TEXT, compact TEXT, UNIQUE(thread,turn)
+);
+"""

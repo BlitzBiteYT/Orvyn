@@ -4,7 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
-from . import accounts, relay, remote
+from . import accounts, automation, relay, remote
 from .store import config, online, require
 
 
@@ -14,7 +14,7 @@ def task_number(value):
 
 def options(add):
     p = add("account", "Local Codex sign-in on this device, outside the viewer")
-    p.add_argument("action", choices=["login", "device", "whoami", "logout"])
+    p.add_argument("action", choices=["login", "device", "whoami", "logout", "usage"])
     p = add("accounts", "List members, enroll devices or manage reserve access")
     sub = p.add_subparsers(dest="action")
     sub.add_parser("list")
@@ -51,6 +51,7 @@ def options(add):
     p = add("remote", "Worker operations through a dedicated SSH key")
     p.add_argument("host", help="Trusted SSH alias in ~/.ssh/config")
     sub = p.add_subparsers(dest="action", required=True)
+    automation.worker_options(sub)
     for name in ("pair", "listen", "claim"):
         q = sub.add_parser(name)
         q.add_argument("--workspace", required=True)
@@ -80,8 +81,8 @@ def options(add):
 def local(args):
     if args.command == "remote":
         return remote.work(args)
-    if args.action == "whoami":
-        return json.dumps(accounts.inspect(), indent=2)
+    if args.action in ("whoami", "usage"):
+        return json.dumps(accounts.inspect(usage=args.action == "usage"), indent=2)
     return accounts.login(args.action)
 
 
@@ -106,7 +107,7 @@ def owner(db, args):
             "online": online(db),
             "recovery": bool(config(db)["recovery"]),
             "accounts": accounts.roster(db),
-            "cloud": "operator managed, untested",
+            "cloud": "Use provider probe for explicit capability checks. No automatic sign-in or usage lookup.",
         }
         return json.dumps(info, indent=2)
     return relay.offer(db, args)

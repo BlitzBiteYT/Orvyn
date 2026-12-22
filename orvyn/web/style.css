@@ -255,3 +255,25 @@ footer {
   grid-column: 1 / -1;
   font-size: 13px;
 }
+
+#context:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+#context div {
+  background: #131821;
+  border-radius: 7px;
+  padding: 10px 12px;
+}
+#context strong {
+  grid-column: 1 / -1;
+  font: 13px monospace;
+  letter-spacing: 0;
+}
+#context span {
+  display: block;
+  font-size: 12px;
+  margin-top: 5px;
+}

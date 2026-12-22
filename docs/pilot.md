@@ -49,6 +49,8 @@ Orvyn starts a dedicated tmux session with Codex in workspace-write mode. Attach
 
 **C. Manual.** Use `orvyn start --manual --worker W01 --model operator` and follow the brief in a separate terminal. Use the same task branch and evidence flow.
 
+**D. Provider automation.** Follow the [Phase 4 runbook](provider-automation.md) for a managed local turn or an automated Cloud task. A verified result already has a checkpoint. Continue with the test and owner review steps.
+
 ## 4. Open the private monitor
 
 In another terminal, run `orvyn watch` for the current local worker, or `orvyn watch --status-only` without tmux. To select panes explicitly, check their IDs first.

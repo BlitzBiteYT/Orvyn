@@ -10,7 +10,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from . import __version__, integration, scheduler, shared_cli
+from . import __version__, automation, context, integration, scheduler, shared_cli
 from . import workflow as wf
 from .store import Problem, connect, require, serve, write
 
@@ -33,6 +33,7 @@ def parser():
             p.add_argument("--run", help="Exact attempt ID from status or inbox")
         return p
 
+    automation.options(add)
     p = add("mode", "Choose execution mode after draining the queue")
     p.add_argument("mode", choices=["relay", "parallel"])
     p.add_argument("--slots", type=int, choices=[2, 3, 4])
@@ -109,6 +110,9 @@ def parser():
     p.add_argument("--model", required=True)
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument(
+        "--managed", action="store_true", help="Reserve an isolated App Server worktree"
+    )
+    group.add_argument(
         "--codex",
         action="store_true",
         help="Launch an authenticated local Codex TUI in tmux",
@@ -176,6 +180,7 @@ def describe(data):
         lines.append(
             "RECOVERY HOLD  ·  Verify remote activity before orvyn recover --approve"
         )
+    lines.extend(context.lines(data["context"]))
     t = data["task"]
     if data["mode"] == "parallel":
         lines.append(
@@ -197,6 +202,7 @@ def describe(data):
     for key in (
         "author",
         "base",
+        "start",
         "branch",
         "worker",
         "model",
@@ -217,6 +223,7 @@ def describe(data):
         "ci_status",
         "decision",
         "proposal",
+        "provider_job",
     ):
         if t.get(key):
             lines.append(f"{key:>12}  {t[key]}")
@@ -224,7 +231,7 @@ def describe(data):
         lines.append("Shared relay  " + json.dumps(data["relay"]))
     if t["state"] == "draft":
         lines.append(t["draft"])
-    if t["source"] == "cloud" and t.get("cloud"):
+    if t["source"] == "cloud" and t.get("cloud") and not t.get("provider_job"):
         lines.append(
             "Operator-reported Cloud reference. Check the provider for live status."
         )
@@ -242,6 +249,9 @@ def report(db):
     try:
         data = wf.status(db)
         for key, order in (
+            ("sessions", "rowid"),
+            ("session_runs", "rowid"),
+            ("jobs", "rowid"),
             ("plans", "id"),
             ("revisions", "id"),
             ("attempts", "created"),
@@ -263,11 +273,17 @@ def execute(a):
     name = a.command
     if name in ("account", "remote"):
         return shared_cli.local(a)
+    if name == "provider" and a.action == "probe":
+        return automation.probe(a)
     if name == "demo":
         from .demo import run
 
         return run()
     with closing(connect(create=name == "init")) as db:
+        if name == "provider":
+            return automation.owner(db, a)
+        if name == "context":
+            return context.command(db, a)
         if name in ("accounts", "usage", "doctor", "assign", "handoff", "cancel"):
             return shared_cli.owner(db, a)
         if name == "mode":
@@ -305,6 +321,9 @@ def execute(a):
         if name == "report":
             return report(db)
         if name == "plan":
+            if not a.file:
+                with context.manager(db):
+                    return wf.new_plan(db, a)
             return wf.new_plan(db, a)
         if name == "approve" and a.kind == "merge":
             return wf.approve_merge(db, a)
@@ -329,6 +348,9 @@ def execute(a):
         if name == "submit":
             return wf.submit(db, a)
         if name == "review":
+            if not a.file:
+                with context.manager(db):
+                    return wf.review(db, a)
             return wf.review(db, a)
         if name == "complete":
             return wf.complete(db, a)
@@ -343,7 +365,22 @@ def display(value):
 
 def command(argv):
     try:
-        result = execute(parser().parse_args(argv))
+        args = parser().parse_args(argv)
+        result = execute(args)
+        if args.command in (
+            "checkpoint",
+            "pause",
+            "submit",
+            "recover",
+            "close",
+            "plan",
+            "review",
+            "complete",
+        ) or (args.command == "provider" and args.action != "probe"):
+            with closing(connect()) as db:
+                warning = context.maybe_advance(db)
+                if warning:
+                    print("Context hold · " + display(warning), file=sys.stderr)
         if result is not None:
             print(display(result))
         return 0

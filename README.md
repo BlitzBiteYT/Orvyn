@@ -2,9 +2,9 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 3 · Parallel pilot · Python 3.10+ · MIT**
+**Phase 4 · Provider Automation · Python 3.10+ · MIT**
 
-[Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
+[Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
 
 ## Choose a mode
 
@@ -24,7 +24,7 @@ After initialization, with the hub online, run `orvyn mode parallel` and follow 
 | `orvyn handoff T1 W02 --model "$MODEL"` | Transfer a stopped task after a verified checkpoint |
 | `orvyn watch --status-only` | Monitor task status and account windows privately |
 
-Before upgrading Phase 1 or 2, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
+Before upgrading Phases 1–3, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
 
 ## Try it without an account
 
@@ -50,13 +50,27 @@ orvyn demo
 
 Activate that environment in each terminal. Parallel Mode needs Git 2.38+ for merge candidates. Install the optional GitHub CLI for direct PR checks or import trusted evidence. The hub has no third-party Python runtime dependencies. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
 
+## Provider Automation and Context Mode
+
+[Follow the Phase 4 runbook](docs/provider-automation.md) for account setup, a Cloud task, a managed local turn, verification and recovery. The official Codex CLI is optional. Each worker runs it in an authorized profile. Cloud automation requires a supported experimental CLI, a successful workspace and environment check, and an explicitly confirmed project environment. Keep the [manual workflow](docs/pilot.md) available.
+
+| Command | Behavior |
+|---|---|
+| `orvyn provider probe --workspace "$WORKSPACE" --env "$ENV_ID"` | Check local account and Cloud discovery without launching |
+| `orvyn provider sync "$RUN" --workspace "$WORKSPACE" --watch` | Monitor an owner-controlled Cloud assignment and retrieve its diff |
+| `orvyn account usage` | Request limit windows on this device once |
+| `orvyn context status` | Inspect session IDs, thresholds, readings and the active batch |
+| `orvyn context history --worker W01` | See private handoffs, previous attempts and check references |
+
+The first validated reading at **90%** holds new assignments while the whole team finishes. Only flagged sessions rotate after checkpoint verification and any required recovery approval. Use `orvyn context set --threshold 85` to change the default, or add `--worker W03` for a worker override. Without reliable telemetry, context stays unknown and you can request a refresh manually.
+
 ## Use a real project in Relay Mode
 
 Choose a **trusted**, clean, disposable Git checkout with an existing origin and target branch for the first run. The hub never pushes code or merges your project. The demo pushes only to its temporary local origin. Keep credentials, plans, evidence and the viewer link private.
 
 1. Enter your **target checkout** and run `orvyn init --target main`. Leave `orvyn hub` running in this terminal.
 2. In another terminal run `orvyn plan "Add a --version switch and test it"`. Read the proposed plan. Use `orvyn approve plan 1` for revision 1 or `orvyn reject 1 --reason "Keep the existing greeting"` and request a new draft.
-3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, register an operator-managed Cloud run or use manual execution. Run `orvyn watch` for a launched local pane or `orvyn watch --status-only` for task state alone.
+3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, [provider automation](docs/provider-automation.md), an operator-managed Cloud run or manual execution. Run `orvyn watch` for a launched local pane or `orvyn watch --status-only` for task state alone.
 4. Push your task commit to the assigned branch. Use `orvyn checkpoint`, `orvyn check`, `orvyn submit` and `orvyn review`. Approval requires the exact reviewed commit and target. Verify completion after an external merge.
 
 **[Complete pilot runbook](docs/pilot.md)** covers branch commands, recovery after a crash, a second terminal, phone access and operating without Codex. Run `orvyn` for the interactive menu or `orvyn --help` for all subcommands.
@@ -64,8 +78,8 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 ## Boundaries
 
 - One trusted OS owner, one registered project per state directory and a single active hub. Paired workers authenticate through restricted SSH keys. Unpaired local starts still use role labels. Orvyn does not automatically switch accounts.
-- A real local Codex worker runs under tmux. Cloud launch, progress confirmation, pushes and merges remain operator actions. A registered Cloud ID is a reference supplied by the owner. A local pane shows exactly what that terminal displays.
-- Scheduling runs on owner request. No automatic account polling, context rollover or remote cancellation. This pilot does not enforce provider-side permissions or repository protection rules.
+- Only real local tmux panes appear as terminals. Managed App Server turns and Cloud jobs show observations separately. A manually attached Cloud ID carries no live status. Operators still control publication, Cloud cancellation and merges.
+- Scheduling runs on owner request. Context refresh restores eligibility. It never starts a billable turn. Account limits are read on demand. This pilot does not enforce provider-side permissions or repository protection rules.
 - Local checks run as your OS user. Treat source, test commands and the configured Codex environment as trusted. Use isolated runners or import evidence for untrusted code. Never mirror sign-in screens. The viewer does not redact visible text.
 - The [validation notes](docs/validation.md) distinguish the local checks from a signed-in Cloud pilot.
 
@@ -75,4 +89,4 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 python3 -m unittest discover -v
 ```
 
-The [Phase 3 acceptance tests](docs/validation.md) exercise concurrent processes against a local bare Git origin and simulated CI. Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).
+The [Phase 4 provider tests](docs/validation.md) use a deterministic Codex stand-in and exercise failure and recovery without a live account. The [Phase 3 acceptance tests](docs/validation.md) exercise concurrent processes against a local bare Git origin and simulated CI. Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).

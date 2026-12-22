@@ -8,6 +8,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from . import __version__
 from .store import Problem, event, require, write
 
 SLOTS = ("W01", "W02", "W03", "W04", "R01")
@@ -34,7 +35,7 @@ def login(action):
 class AppServer:
     """Short-lived stdio session. Only return selected fields to the caller."""
 
-    def __init__(self, timeout):
+    def __init__(self, timeout, cwd=None):
         self.deadline = time.monotonic() + timeout
         self.proc = subprocess.Popen(
             ["codex", "app-server"],
@@ -42,6 +43,7 @@ class AppServer:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             bufsize=0,
+            cwd=cwd,
         )
         self.buf = b""
 
@@ -51,28 +53,68 @@ class AppServer:
             msg["id"] = number
         self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
 
-    def rpc(self, number, method, params):
+    def receive(self, timeout):
+        if b"\n" not in self.buf:
+            if not select.select([self.proc.stdout], [], [], timeout)[0]:
+                return None
+            part = os.read(self.proc.stdout.fileno(), 65536)
+            require(part and len(self.buf) < 2_000_000, "Invalid Codex response.")
+            self.buf += part
+            if b"\n" not in self.buf:
+                return None
+        line, self.buf = self.buf.split(b"\n", 1)
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            raise Problem("Invalid Codex message.") from None
+        require(isinstance(msg, dict), "Invalid Codex message.")
+        if "method" in msg and "id" in msg:
+            # This client never authorizes provider-initiated requests (for
+            # example, a dynamic tool call or an interactive approval).
+            response = {
+                "id": msg["id"],
+                "error": {"code": -32601, "message": "Unsupported client request"},
+            }
+            self.proc.stdin.write(json.dumps(response).encode() + b"\n")
+            return None
+        return msg
+
+    def rpc(self, number, method, params, notify=None):
         self.send(method, params, number)
         while True:
             remaining = self.deadline - time.monotonic()
             require(remaining > 0, "Codex request timed out.")
-            if b"\n" not in self.buf:
-                require(
-                    select.select([self.proc.stdout], [], [], remaining)[0],
-                    "Codex request timed out.",
-                )
-                part = os.read(self.proc.stdout.fileno(), 65536)
-                require(part and len(self.buf) < 2_000_000, "Invalid Codex response.")
-                self.buf += part
+            msg = self.receive(remaining)
+            if msg is None:
                 continue
-            line, self.buf = self.buf.split(b"\n", 1)
-            msg = json.loads(line)
-            require(isinstance(msg, dict), "Invalid Codex message.")
             if msg.get("id") == number and "method" not in msg:
                 require(
                     isinstance(msg.get("result"), dict), f"Codex {method} unavailable."
                 )
                 return msg["result"]
+            if notify and "method" in msg:
+                notify(msg)
+
+    def identify(self, workspace):
+        self.rpc(
+            1, "initialize", {"clientInfo": {"name": "orvyn", "version": __version__}}
+        )
+        self.send("initialized", {})
+        acct = self.rpc(2, "account/read", {"refreshToken": False}).get("account")
+        require(
+            isinstance(acct, dict) and acct.get("type") == "chatgpt",
+            "Sign in with ChatGPT first.",
+        )
+        selected, plan = acct.get("workspaceName"), acct.get("planType")
+        if workspace is not None:
+            require(
+                workspace.strip()
+                and isinstance(plan, str)
+                and plan in BUSINESS
+                and selected == workspace,
+                "Business workspace mismatch or workspace name unavailable.",
+            )
+        return {"workspace": selected, "plan": plan}
 
     def close(self):
         self.proc.stdin.close()
@@ -143,23 +185,7 @@ def validate_windows(rows):
 def inspect(workspace=None, usage=False, timeout=8):
     server = AppServer(timeout)
     try:
-        server.rpc(
-            1, "initialize", {"clientInfo": {"name": "orvyn", "version": "0.2.0"}}
-        )
-        server.send("initialized", {})
-        acct = server.rpc(2, "account/read", {"refreshToken": False}).get("account")
-        require(
-            isinstance(acct, dict) and acct.get("type") == "chatgpt",
-            "Sign in with ChatGPT first.",
-        )
-        selected = acct.get("workspaceName")
-        plan = acct.get("planType")
-        if workspace is not None:
-            require(
-                isinstance(plan, str) and plan in BUSINESS and selected == workspace,
-                "Business workspace mismatch or workspace name unavailable.",
-            )
-        result = {"workspace": selected, "plan": plan}
+        result = server.identify(workspace)
         if usage:
             result["windows"] = windows(server.rpc(3, "account/rateLimits/read", {}))
         return result

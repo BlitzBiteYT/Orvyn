@@ -11,7 +11,7 @@ from . import workflow as wf
 from .store import Problem, home, require, tasks
 
 
-def test(cfg, args, sha):
+def test(cfg, args, sha, *, isolated=False):
     argv = args.argv
     if args.file:
         require(
@@ -30,7 +30,11 @@ def test(cfg, args, sha):
         argv and not args.outcome and (args.command == "build" or not args.sha),
         "Supply a trusted command after -- or import a report.",
     )
-    workspace = git.isolated(cfg, sha) if wf.parallel(cfg) else nullcontext(cfg["repo"])
+    workspace = (
+        git.isolated(cfg, sha)
+        if isolated or wf.parallel(cfg)
+        else nullcontext(cfg["repo"])
+    )
     with workspace as repo, tempfile.TemporaryFile(dir=home()) as log:
         git.clean_at(repo, sha)
         result = subprocess.run(

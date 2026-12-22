@@ -13,16 +13,16 @@ For a new installation follow the [README](../README.md#install). From the targe
 ```sh
 umask 077
 state=${ORVYN_HOME:-"$HOME/.local/state/orvyn"}
-backup="$state.pre-phase3.$(date +%s)"
+backup="$state.pre-phase4.$(date +%s)"
 cp -a "$state" "$backup"
 python -m pip install --upgrade .
 python -I -m orvyn --version
 orvyn status --json
 ```
 
-Upgrade all clients together and keep the forced command's Python path stable. The first database connection upgrades schema 0/2 to 3 in a transaction. Each old `plans` row remains a task with the same numeric ID. A new revision points to the same approved work. Assignment events populate attempt history. Membership, offers, checkpoints, decisions, evidence and lease history stay in place. Check the report before restarting the hub. Reconcile any recovery hold before dispatch.
+Upgrade all clients together and keep the forced command's Python path stable. The first database connection upgrades schema 0, 2 or 3 to 4 in a transaction. Existing attempts receive Orvyn session records without inferring any provider launches or context readings. Each old `plans` row remains a task with the same numeric ID. A new revision points to the same approved work. Assignment events populate attempt history. Membership, offers, checkpoints, decisions, evidence and lease history stay in place. Check the report before restarting the hub. Reconcile any recovery hold before dispatch.
 
-**Rollback** requires stopping every writer again. Preserve the upgraded state, worker worktrees and any new remote commits separately. Finish or account for all runs and offers created since the backup. Restore the backup at the original state path with mode 700, reinstall the previous code on all hosts, and check forced commands, memberships, remote heads and provider state before resuming. Never run the previous client against schema 3. Restoring a backup loses subsequent hub decisions and can restore a revoked key or a consumed ticket. Remove invalid SSH entries and reconcile these differences before reconnecting devices.
+**Rollback** requires stopping every writer again. Preserve the upgraded state, worker worktrees and any new remote commits separately. Finish or account for all runs and offers created since the backup. Restore the backup at the original state path with mode 700, reinstall the previous code on all hosts, and check forced commands, memberships, remote heads and provider state before resuming. Never run the previous client against schema 4. Restoring a backup loses subsequent hub decisions and can restore a revoked key or a consumed ticket. Remove invalid SSH entries and reconcile these differences before reconnecting devices.
 
 ## Approve a batch
 
@@ -66,6 +66,8 @@ orvyn watch --status-only
 ```
 
 Use each printed worktree and branch. Never switch branches under another process. Use `--codex --model "$MODEL"` in place of the manual flags to open local tmux sessions. `orvyn watch` selects the active local panes at startup. Explicit selection and SSH forwarding work as in the [pilot](pilot.md#4-open-the-private-monitor). The viewer is read-only and the visible screens are unredacted. These local labels use one trusted OS identity. A linked worktree isolates files and indexes, shares Git metadata and provides no security sandbox. Use separate authorized users for independent accounts.
+
+**Provider automation.** See the [Phase 4 runbook](provider-automation.md) for a managed App Server worktree or an independent Cloud launch by the assigned person. Context holds also block pending claims and new launches.
 
 **Owner-assisted Cloud.** For an unpaired role use `orvyn start --task T1 --worker W01 --cloud --model "$MODEL"` to reserve first. Inspect the brief and confirm provider access, capacity, repository and exact commit. Start a fresh isolated Cloud job manually and record it with `orvyn attach --task T1 --run "$RUN" --cloud "$CLOUD_ID"`. Never reuse an ID. Verify actual model, concurrency and stop state in the provider. An assignment is a hub record. It cannot establish Cloud activity. Relay's existing `start --cloud ID` remains available in Relay Mode. Prefer paired workers for the Business pilot.
 

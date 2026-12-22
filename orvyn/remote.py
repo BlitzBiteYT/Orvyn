@@ -73,6 +73,11 @@ def work(args):
     action = params.pop("action")
     host = params.pop("host")
     params.pop("command")
+    if action in ("cloud", "bind", "sync"):
+        from . import automation, git
+
+        with connection(host) as send:
+            return automation.connector(args, send, git.root())
     if action in ("pair", "claim", "listen"):
         accounts.inspect(args.workspace)
     if action == "result":

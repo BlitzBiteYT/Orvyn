@@ -187,6 +187,48 @@ function showMembers(members, tasks) {
   });
   get("#roster").replaceChildren(...cards);
 }
+function providerLabel(task) {
+  const job = task.provider_job;
+  if (!job) {
+    if (task.source === "cloud")
+      return task.group === "reserved" ? "Cloud reservation" : "Cloud · operator reported";
+    return task.source === "ssh" ? "SSH" : task.source;
+  }
+  const name = job.provider === "cloud" ? "Codex Cloud" : "Codex App Server";
+  const stale = Date.now() / 1000 - job.observed > 300;
+  return [
+    name, job.cancel ? "Cancellation pending" : job.state,
+    new Date(job.observed * 1000).toLocaleTimeString(),
+    stale && "Stale", job.compact && "Compaction " + job.compact,
+  ].filter(Boolean).join(" · ");
+}
+
+function showContext(context) {
+  const panel = get("#context");
+  const rows = context.sessions.map(s => {
+    const row = document.createElement("div");
+    const title = document.createElement("b");
+    title.textContent = s.worker + " · " + s.session.slice(0, 8);
+    const detail = document.createElement("span");
+    const percent = s.percent == null ? "unknown" : s.percent + "%";
+    detail.textContent = [
+      "Context " + percent, "threshold " + s.threshold + "%",
+      s.signal, s.stale && "stale",
+      s.flagged ? "refresh pending" : s.parent && "refreshed",
+    ].filter(Boolean).join(" · ");
+    if (s.flagged) detail.className = "offline";
+    row.append(title, detail);
+    return row;
+  });
+  if (context.hold) {
+    const hold = document.createElement("strong");
+    hold.className = "offline";
+    hold.textContent = "Context hold · " + context.batch.length + " in batch";
+    rows.unshift(hold);
+  }
+  panel.replaceChildren(...rows);
+}
+
 async function poll() {
   try {
     const response = await fetch("/frames", {
@@ -198,13 +240,15 @@ async function poll() {
       get("#summary").replaceChildren();
       get("#roster").replaceChildren();
       get("#queue").replaceChildren();
+      get("#context").replaceChildren();
       get("#health").textContent = "Access denied";
       get("#notice").textContent =
         "Open the private link printed by orvyn watch.";
       return;
     }
     if (!response.ok) throw Error();
-    const { task, tasks, mode, members, frames: data } = await response.json();
+    const { task, tasks, mode, context, members, frames: data } = await response.json();
+    showContext(context);
     const state = task.recovery
       ? "Recovery hold"
       : task.online
@@ -217,14 +261,7 @@ async function poll() {
         : "Relay · waiting for a plan",
     ];
     if (task.worker) info.push(task.worker + " · " + task.model);
-    if (task.source)
-      info.push(
-        task.source === "cloud"
-          ? task.group === "reserved" ? "Cloud reservation" : "Cloud · operator reported"
-          : task.source === "ssh"
-            ? "Shared Relay"
-            : task.source,
-      );
+    if (task.source) info.push(providerLabel(task));
     if (task.checkpoint) info.push("Commit " + task.checkpoint.slice(0, 9));
     get("#summary").replaceChildren(
       ...info.map((text) => {
@@ -244,7 +281,7 @@ async function poll() {
       const details = document.createElement("span");
       details.textContent = [
         t.worker, t.attempt ? "Attempt " + t.attempt : "", "Priority " + t.priority,
-        t.source === "cloud" ? (t.group === "reserved" ? "Cloud reservation" : "Cloud · operator reported") : t.source,
+        providerLabel(t),
         t.checkpoint?.slice(0, 9), t.reason
       ].filter(Boolean).join(" · ");
       row.append(title, group, details);
@@ -258,7 +295,7 @@ async function poll() {
       get("aside").hidden = true;
       get("main").style.display = "block";
       get("#notice").textContent =
-        "No terminal feed selected. Cloud progress must be confirmed with the provider.";
+        "Status only · Provider observations and terminal screens are separate.";
     } else {
       data.forEach(draw);
       arrange();

@@ -1,3 +1,33 @@
+# Phase 4 validation
+
+Run the following from the checkout with Python 3.10+, Git 2.38+, OpenSSH tools and tmux installed. No signed-in account is needed.
+
+```sh
+python3 -m unittest tests.test_automation tests.test_shared.Shared.test_cloud_automation_stays_on_assigned_device -v
+python3 -m unittest discover -v
+python3 -m orvyn demo
+```
+
+The Phase 4 Linux run passed **40 tests with no skips** and the offline demo. The Python tests use a local stand-in for Codex, disposable Git remotes and a simulated SSH transport. They make no billable calls.
+
+| Scenario | Evidence |
+|---|---|
+| Independent execution | Two local App Server stand-ins must both reach running in distinct worktrees before either can stop. Interrupting the first leaves the second active. |
+| Dispatch and identity | Concurrent Cloud requests produce one launch. Wrong workspace, another paired key, an owner acting as the paired user and duplicate dispatches are rejected. A lost receipt survives restart and binds once. |
+| Retrieval and cancellation | The fixture returns pending, ready and unknown responses, an out-of-scope patch, a changed provider diff and a mismatched published tree. Only the matching tree checkpoints. Cancellation holds the assignment until confirmation. Reconnect reads the original turn. |
+| Context | Four active workers, W01 at 90%, a lower reading and W03 over a worker override. Recovery holds the fifth task. Only W01 and W03 get new IDs, once. Separate tests exercise matched compaction, unrelated thread and turn events, a missing checkpoint, manual refresh and explicit closure. A turn that finishes while the hub is offline retains its threshold crossing and waits for recovery approval. |
+| Access and usage | The authenticated status-only response includes provider state without a fabricated pane, private references or task title. Only the explicit usage request invokes the limit method. Relay check evidence follows the verified commit. |
+
+A foreground watch against the Cloud fixture went from pending to verified across a 15-second polling interval, recorded the published SHA and paused without granting approval.
+
+A separate migration exercise used the Phase 3 source at [47f4510](https://github.com/BlitzBiteYT/Orvyn/commit/47f45105d22e3f630bee4749b0a8e61ada104d81), killed the hub with a verified checkpoint and passing check and installed the 0.4.0.dev0 wheel. The upgraded hub preserved task, revision, worker, attempt, SHA and check IDs. Owner recovery, review, approval and integration succeeded against a disposable local origin. Schema 4 passed SQLite integrity and foreign key checks, with no invented jobs. The installed offline demo also passed. A separate Chromium check exercised two real tmux panes, focus and the status-only layout at 390 and 1366 pixels.
+
+## Client capabilities and live pilot
+
+Local inspection used `codex-cli 0.172.0-alpha.2`. We checked the installed CLI help, the generated App Server v2 schema and an unauthenticated stdio initialization. The [official App Server reference](https://developers.openai.com/codex/app-server/), [CLI reference](https://developers.openai.com/codex/cli/reference/) and [matching Cloud CLI source](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/cloud-tasks/src/lib.rs) document the interfaces and output. The experimental Cloud commands inspected were `exec`, `list`, `status` and `diff`. This client exposed no Cloud cancel command or explicit Cloud model option. A signed-in environment probe is required on each deployment. Unknown response formats need manual inspection.
+
+**Still to verify live.** Follow the [provider runbook](provider-automation.md) in a disposable repository with authorized Business users. Record the actual client versions, workspaces, environment isolation and starting commits. Confirm two independent Cloud IDs and overlapping timestamps, lost-response reconciliation, UI cancellation, published tree equality, real checks on the combined candidate and one on-demand account reading. For managed turns verify sandbox settings, model, interrupt, thread read/resume and occupancy against the client before and after compaction. Repeat on the intended Termux device or SSH host. This exercise did not use real Business accounts, provider jobs, observed quotas, live context telemetry, hosted CI or physical Android hardware.
+
 # Phase 3 validation
 
 From the source checkout, with Python 3.10+, Git 2.38+, OpenSSH tools and tmux available, run

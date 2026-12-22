@@ -134,6 +134,7 @@ def serve_view(db, args):
                         "model",
                         "attempt",
                         "group",
+                        "provider_job",
                     )
                 }
                 # Never expose prompts, worktrees, evidence, tickets or provider references.
@@ -157,6 +158,7 @@ def serve_view(db, args):
                         "task": summary,
                         "tasks": queue,
                         "mode": data["mode"],
+                        "context": data["context"],
                         "members": members,
                         "frames": [snapshot(n, *v) for n, v in selected.items()],
                     }

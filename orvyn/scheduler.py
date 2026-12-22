@@ -90,6 +90,9 @@ def overlaps(a, b):
 
 
 def board(db):
+    from .context import held
+
+    hold = held(db)
     cfg = config(db)
     queue = [dict(t) for t in tasks(db)]
     offers = {
@@ -111,6 +114,12 @@ def board(db):
             )
         if t["run"]:
             a = db.execute("SELECT * FROM attempts WHERE run=?", (t["run"],)).fetchone()
+            job = db.execute(
+                "SELECT provider,state,observed,cancel,compact,actual_model FROM jobs WHERE run=?",
+                (t["run"],),
+            ).fetchone()
+            if job:
+                t["provider_job"] = dict(job)
             if a:
                 t.update(
                     workspace=a["workspace"],
@@ -147,7 +156,9 @@ def board(db):
                 reason = "Finished. Awaiting worker result"
             elif t["source"] == "cloud" and not t.get("cloud"):
                 group, reason = "reserved", "Awaiting Cloud reference"
-            if cfg["recovery"]:
+            if hold and s == "offered":
+                reason = "Context refresh pending"
+            elif cfg["recovery"]:
                 reason = "Recovery hold"
             elif t["stale"]:
                 reason = "Target moved. Refresh required"
@@ -168,6 +179,8 @@ def board(db):
         else:
             if cfg["recovery"]:
                 reason = "Recovery hold"
+            elif hold:
+                reason = "Context refresh pending"
             elif waiting:
                 reason = "Depends on " + ", ".join(waiting)
             else:
@@ -186,6 +199,15 @@ def board(db):
 
 def line(t):
     label = t["name"] or t["goal"]
+    if t.get("provider_job"):
+        job = t["provider_job"]
+        label = (
+            job["provider"]
+            + " "
+            + ("cancel pending" if job["cancel"] else job["state"])
+            + " "
+            + label
+        )
     return f"T{t['id']} {t['group']} {t['worker'] or '-'} a{t['attempt']} p{t['priority']} {label}"
 
 
