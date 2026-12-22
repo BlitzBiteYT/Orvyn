@@ -1,13 +1,17 @@
 """Remote Git evidence. Never checkout, reset, merge or push an owner's branch."""
 
+import json
 import os
 import subprocess
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
-from .store import Problem, require
+from .scheduler import contains
+from .store import Problem, home, require
 
 
-def git(repo, *args):
+def git(repo, *args, raw=False):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat")
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         env.pop(key, None)
@@ -22,6 +26,8 @@ def git(repo, *args):
         raise Problem(
             f"Git {args[0]} failed. Check the checkout, history, branch and origin access."
         )
+    if raw:
+        return p.stdout
     return p.stdout.decode(errors="replace").strip()
 
 
@@ -78,14 +84,15 @@ def ancestor(cfg, base, sha):
 
 
 def verify(cfg, task):
+    require(not task["stale"], "Target moved. Refresh the task.")
     sha = head(cfg, task["branch"])
     require(
         sha == task["checkpoint"],
         "Stale checkpoint. Record the new pushed head and repeat checks and review.",
     )
     require(
-        head(cfg, cfg["target"]) == task["base"],
-        "Target moved. Replan against the current base.",
+        head(cfg, cfg["target"]) == task["target_sha"],
+        "Target moved. Refresh or replan against the current base.",
     )
     return sha
 
@@ -108,3 +115,100 @@ def delta(cfg, task):
         task["checkpoint"],
         "--",
     )
+
+
+def scope(cfg, t, base, sha):
+    roots = json.loads(t["paths"])
+    if not roots:
+        return
+    # Include both sides of renames and preserve whitespace/newlines in names.
+    names = git(
+        cfg["repo"],
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--no-ext-diff",
+        base,
+        sha,
+        "--",
+        raw=True,
+    )
+    for name in names.split(b"\0"):
+        if name:
+            require(
+                any(contains(root, name.decode("utf8")) for root in roots),
+                "Changes outside the declared paths. Inspect the diff and revise or replan.",
+            )
+
+
+def checkpoint(cfg, t, branch, expected):
+    sha = head(cfg, branch)
+    require(sha == expected, "Checkpoint does not match assigned origin branch.")
+    ancestor(cfg, t["checkpoint"] or t["base"], sha)
+    require(
+        t["verdict"] != "CHANGES" or sha != t["checkpoint"], "Push a revised commit."
+    )
+    scope(cfg, t, t["base"], sha)
+    return sha
+
+
+@contextmanager
+def isolated(cfg, sha):
+    with tempfile.TemporaryDirectory(prefix="check-", dir=home()) as folder:
+        repo = str(Path(folder) / "checkout")
+        git(cfg["repo"], "worktree", "add", "--detach", repo, sha)
+        try:
+            clean_at(repo, sha)
+            yield repo
+            clean_at(repo, sha)
+        finally:
+            git(cfg["repo"], "worktree", "remove", "--force", repo)
+
+
+def candidate(cfg, t):
+    repo = cfg["repo"]
+    target, source = t["target_sha"], verify(cfg, t)
+    scope(cfg, t, t["base"], source)
+    common = git(repo, "merge-base", target, source)
+    require(common != source, "Source already in target.")
+    if common == target:
+        sha = source
+    else:
+        tree = git(repo, "merge-tree", "--write-tree", target, source)
+        sha = git(
+            repo,
+            "-c",
+            "user.name=Orvyn",
+            "-c",
+            "user.email=pilot@example.invalid",
+            "commit-tree",
+            tree,
+            "-p",
+            target,
+            "-p",
+            source,
+            "-m",
+            f"Orvyn T{t['id']} candidate",
+        )
+    scope(cfg, t, target, sha)
+    git(repo, "update-ref", f"refs/orvyn/candidates/{sha}", sha)
+    return sha
+
+
+def integrated(cfg, t):
+    target = head(cfg, cfg["target"])
+    ancestor(cfg, t["approval"], target)
+    if cfg["mode"] == "parallel":
+        require(head(cfg, t["branch"]) == t["approval"], "Source has moved.")
+        if target != t["candidate"]:
+            # GitHub's ordinary merge can differ in author, time and message.
+            parents = git(cfg["repo"], "show", "-s", "--format=%P", target).split()
+            require(
+                parents == [t["target_sha"], t["approval"]]
+                and git(cfg["repo"], "rev-parse", target + "^{tree}")
+                == git(cfg["repo"], "rev-parse", t["candidate"] + "^{tree}"),
+                "Merge does not match the tested tree and approved parents.",
+            )
+    return target

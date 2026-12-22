@@ -1,5 +1,7 @@
 # Relay pilot runbook
 
+Relay is the default. See [Parallel Mode](parallel.md) for concurrent tasks.
+
 Use a test project where you have permission to create a branch. Phase 1 uses one task per plan revision. Run all commands as one trusted OS user. The CLI and foreground hub share SQLite on local disk. The hub holds an exclusive process lock. CLI actions check that lock, the hub generation and the recovery flag inside a database transaction.
 
 ## 1. Start the hub

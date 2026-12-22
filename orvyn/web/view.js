@@ -122,7 +122,7 @@ function draw(data) {
 function usageLabel(w) {
   return w.bucket + " " + w.window + " · " + w.used + "% used";
 }
-function showMembers(members, task) {
+function showMembers(members, tasks) {
   get("#members").hidden = !members.length;
   const now = Math.floor(Date.now() / 1000);
   const cards = members.map((m) => {
@@ -132,7 +132,7 @@ function showMembers(members, task) {
     const slot = document.createElement("b");
     slot.textContent = m.slot;
     const role = document.createElement("span");
-    const active = task.worker === m.slot && task.state === "running";
+    const active = tasks.some(t => t.worker === m.slot && t.group === "active");
     role.textContent = !m.paired
       ? "Invitation"
       : active
@@ -197,13 +197,14 @@ async function poll() {
       get("#grid").replaceChildren();
       get("#summary").replaceChildren();
       get("#roster").replaceChildren();
+      get("#queue").replaceChildren();
       get("#health").textContent = "Access denied";
       get("#notice").textContent =
         "Open the private link printed by orvyn watch.";
       return;
     }
     if (!response.ok) throw Error();
-    const { task, members, frames: data } = await response.json();
+    const { task, tasks, mode, members, frames: data } = await response.json();
     const state = task.recovery
       ? "Recovery hold"
       : task.online
@@ -211,7 +212,7 @@ async function poll() {
         : "Hub offline";
     const info = [
       state,
-      task.id
+      mode === "parallel" ? "Parallel · " + tasks.length + " tasks" : task.id
         ? "T" + task.id + " · " + task.state
         : "Relay · waiting for a plan",
     ];
@@ -219,7 +220,7 @@ async function poll() {
     if (task.source)
       info.push(
         task.source === "cloud"
-          ? "Cloud · operator reported"
+          ? task.group === "reserved" ? "Cloud reservation" : "Cloud · operator reported"
           : task.source === "ssh"
             ? "Shared Relay"
             : task.source,
@@ -232,9 +233,27 @@ async function poll() {
         return item;
       }),
     );
+    const rows = mode === "parallel" ? tasks.map(t => {
+      const row = document.createElement("div");
+      row.className = "job";
+      const title = document.createElement("strong");
+      title.textContent = "T" + t.id + "  " + t.name;
+      const group = document.createElement("b");
+      group.textContent = t.group;
+      if (t.reason || t.uncertain) group.className = "offline";
+      const details = document.createElement("span");
+      details.textContent = [
+        t.worker, t.attempt ? "Attempt " + t.attempt : "", "Priority " + t.priority,
+        t.source === "cloud" ? (t.group === "reserved" ? "Cloud reservation" : "Cloud · operator reported") : t.source,
+        t.checkpoint?.slice(0, 9), t.reason
+      ].filter(Boolean).join(" · ");
+      row.append(title, group, details);
+      return row;
+    }) : [];
+    get("#queue").replaceChildren(...rows);
     if (!data.length) {
       get("#health").textContent = "Status only";
-      get("h1").textContent = "Relay task";
+      get("h1").textContent = mode === "parallel" ? "Task queue" : "Relay task";
       get("#zoom").hidden = true;
       get("aside").hidden = true;
       get("main").style.display = "block";
@@ -248,7 +267,7 @@ async function poll() {
       get("#notice").textContent =
         "Read-only terminal snapshots · Use the hub CLI for commands. Select Focus or Actual size to inspect a pane.";
     }
-    showMembers(members, task);
+    showMembers(members, tasks);
   } catch {
     get("#health").textContent = "Offline";
     get("#notice").textContent =

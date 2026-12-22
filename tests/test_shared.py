@@ -249,7 +249,7 @@ class Shared(unittest.TestCase):
         )
         p.boot()
         self.assertEqual(p.status()["task"]["state"], "draft")
-        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 3)
         self.pair("W01")
         p.cli("approve", "plan", "1")
 
@@ -285,3 +285,155 @@ class Shared(unittest.TestCase):
         )[0]
         self.assertEqual(row["window"], "secondary")
         self.assertEqual(row["used"], 0)
+
+    def test_parallel_claim_race_and_revocation(self):
+        from tests.test_parallel import MANIFEST
+
+        p = self.p
+        for slot in ("W01", "W02", "W03"):
+            self.pair(slot)
+        p.cli("mode", "parallel", "--slots", "3")
+        manifest = p.root / "tasks.json"
+        manifest.write_text(json.dumps(MANIFEST))
+        p.cli("plan", "Split work", "--file", p.plan, "--tasks", manifest)
+        p.cli("approve", "plan", "1")
+        ticket = self.assign("W01")
+        self.claim("W02", ticket, fail=True)
+        p.cli("assign", "T2", "W01", "--model", "demo", fail=True)
+        p.cli("assign", "T2", "W02", "--model", "demo")
+        self.assertIn(
+            "conflict", p.cli("assign", "T3", "W03", "--model", "demo", fail=True)
+        )
+        commands = [
+            [*p.app, "remote", "W01", "claim", ticket, "--workspace", "Studio"]
+            for _ in range(2)
+        ]
+        clients = [
+            subprocess.Popen(
+                cmd,
+                cwd=p.repo,
+                env=p.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for cmd in commands
+        ]
+        results = [proc.communicate(timeout=15) for proc in clients]
+        self.assertEqual(sorted(proc.returncode for proc in clients), [0, 1], results)
+        one = self.remote("W01", "inbox")
+        self.assertEqual(one["task"], 1)
+        self.assertEqual(one["handoff"]["paths"], ["src/api"])
+        two = self.claim("W02", self.remote("W02", "inbox")["ticket"])
+        self.assertEqual(two["task"], 2)
+        self.assertEqual(len(json.loads(p.cli("report"))["attempts"]), 2)
+        self.remote("W02", "attach", one["run"], "--cloud", "wrong", fail=True)
+        self.remote("W02", "attach", two["run"], "--cloud", "fixture-two")
+        self.remote("W01", "attach", one["run"], "--cloud", "fixture-one")
+        p.cli("accounts", "revoke", "W01")
+        self.assertTrue(p.status()["recovery"])
+        p.cli("recover", "--approve", "--run", one["run"], "--outcome", "stopped")
+        self.assertTrue(p.status()["recovery"])
+        p.cli("recover", "--approve", "--run", two["run"], "--outcome", "running")
+        self.assertEqual(self.remote("W02", "inbox")["cloud"], "fixture-two")
+        self.remote("W01", "inbox", fail=True)
+        p.git("switch", "-qc", two["branch"], two["start"])
+        folder = p.repo / "src/cli"
+        folder.mkdir(parents=True)
+        (folder / "mod").write_text("B")
+        p.git("add", ".")
+        p.git("commit", "-qm", "B")
+        p.git("push", "origin", "HEAD")
+        sha = p.git("rev-parse", "HEAD")
+        p.stop(crash=True)
+        p.boot()
+        p.cli("recover", "--approve", "--run", two["run"], "--outcome", "finished")
+        p.cli("assign", "T2", "W02", "--model", "demo", fail=True)
+        self.assertEqual(self.remote("W02", "inbox")["state"], "reporting")
+        self.checkpoint("W02", two, sha)
+        self.remote("W02", "result", two["run"], sha, "--stopped", "--evidence", p.plan)
+        p.cli("assign", "T2", "W02", "--model", "demo")
+        new = self.claim("W02", self.remote("W02", "inbox")["ticket"])
+        self.assertEqual(new["start"], sha)
+        self.assertNotEqual(new["branch"], two["branch"])
+        self.assertIn(
+            "quarantined",
+            self.remote(
+                "W02",
+                "result",
+                two["run"],
+                sha,
+                "--stopped",
+                "--evidence",
+                p.plan,
+                fail=True,
+            ),
+        )
+        self.assertEqual(self.remote("W02", "inbox")["run"], new["run"])
+
+    def test_schema_two_upgrade_with_pending_and_interrupted_work(self):
+        from orvyn.store import SCHEMA, SHARED_SCHEMA
+
+        p = self.p
+        self.pair("W01")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        ticket = self.assign("W01")
+        for phase in ("pending", "claimed"):
+            p.stop(crash=True)
+            # Copy only columns that existed in the shipped v2 schema, including
+            # actual key bindings, tickets, hub lease, history and run references.
+            old = p.root / phase
+            old.mkdir(mode=0o700)
+            legacy = sqlite3.connect(old / "state.sqlite3")
+            with legacy:
+                legacy.executescript(SCHEMA + SHARED_SCHEMA)
+                legacy.execute(
+                    "ATTACH DATABASE ? AS src",
+                    (p.env["ORVYN_HOME"] + "/state.sqlite3",),
+                )
+                for table in (
+                    "hub",
+                    "plans",
+                    "events",
+                    "members",
+                    "offers",
+                    "checks",
+                    "late_reports",
+                ):
+                    names = ",".join(
+                        r[1] for r in legacy.execute(f"PRAGMA main.table_info({table})")
+                    )
+                    legacy.execute(
+                        f"INSERT INTO main.{table} SELECT {names} FROM src.{table}"
+                    )
+            legacy.close()
+            p.env["ORVYN_HOME"] = str(old)
+            # Use this fixture's upgraded state in the simulated forced command.
+            entry = p.root / "W01"
+            import shlex
+
+            fields = entry.read_text().split('"')
+            cmd = shlex.split(fields[1])
+            cmd[-2] = str(old)
+            fields[1] = shlex.join(cmd)
+            entry.write_text('"'.join(fields))
+            p.boot()
+            self.assertTrue(p.status()["recovery"])
+            self.assertEqual(p.status()["mode"], "relay")
+            if phase == "pending":
+                self.claim("W01", ticket, fail=True)
+                p.cli("recover", "--approve")
+                self.assertEqual(self.remote("W01", "inbox")["ticket"], ticket)
+                job = self.claim("W01", ticket)
+                self.remote("W01", "attach", job["run"], "--cloud", "fixture")
+            else:
+                self.assertEqual(p.status()["task"]["run"], job["run"])
+                p.cli(
+                    "recover", "--approve", "--run", job["run"], "--outcome", "running"
+                )
+                self.assertEqual(self.remote("W01", "inbox")["cloud"], "fixture")
+                report = json.loads(p.cli("report"))
+                self.assertEqual(report["attempts"][0]["branch"], job["branch"])
+                self.assertEqual(report["revisions"][0]["id"], 1)
+                self.assertIn("plan.approved", [e["action"] for e in report["events"]])

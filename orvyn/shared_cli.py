@@ -43,7 +43,7 @@ def options(add):
                 "cancel": "Withdraw a pending offer",
             }[name],
         )
-        p.add_argument("task", type=task_number)
+        p.add_argument("task", type=lambda x: "next" if x == "next" else task_number(x))
         if name != "cancel":
             p.add_argument("slot", choices=accounts.SLOTS)
             p.add_argument("--model", required=True)

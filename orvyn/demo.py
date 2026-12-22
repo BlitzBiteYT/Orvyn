@@ -90,7 +90,7 @@ class Pilot:
             stdout=subprocess.PIPE,
             text=True,
         )
-        require("Relay" in self.hub.stdout.readline(), "Could not start the demo hub.")
+        require("Orvyn" in self.hub.stdout.readline(), "Could not start the demo hub.")
 
     def stop(self, crash=False):
         if self.hub and self.hub.poll() is None:

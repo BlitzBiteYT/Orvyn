@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 
 from . import accounts, git, workflow
-from .store import Problem, config, event, home, latest, require, write
+from .store import Problem, config, event, hold_recovery, home, require, tasks, write
 
 
 def field(msg, name, limit=256):
@@ -73,8 +73,8 @@ def member(db, slot):
     return row
 
 
-def cancel(db):
-    t = workflow.current(db, "offered")
+def cancel(db, task):
+    t = workflow.current(db, task, "offered")
     offer = db.execute(
         "SELECT * FROM offers WHERE plan=? AND state='pending'", (t["id"],)
     ).fetchone()
@@ -82,6 +82,7 @@ def cancel(db):
     db.execute("UPDATE offers SET state='cancelled' WHERE ticket=?", (offer["ticket"],))
     workflow.change(
         db,
+        t,
         "offer.cancelled",
         state=offer["previous"],
         details={"ticket": offer["ticket"]},
@@ -98,52 +99,46 @@ def manage(db, args):
         return invite(db, args.slot, args.key, args.workspace)
     with write(db, recover=action == "revoke"):
         m = member(db, args.slot)
-        t = latest(db)
+        pending = db.execute(
+            "SELECT plan FROM offers WHERE binding=? AND state='pending'",
+            (m["binding"],),
+        ).fetchone()
+        active = any(
+            t["worker"] == args.slot
+            and t["state"] in ("running", "launching", "reporting")
+            for t in tasks(db)
+        )
         if action == "revoke":
-            if db.execute(
-                "SELECT 1 FROM offers WHERE binding=? AND state='pending'",
-                (m["binding"],),
-            ).fetchone():
-                cancel(db)
-            if t and t["worker"] == args.slot and t["state"] == "running":
-                db.execute("UPDATE hub SET recovery=1")
+            if pending:
+                cancel(db, pending["plan"])
+            if active:
+                hold_recovery(db)
             db.execute("DELETE FROM members WHERE slot=?", (args.slot,))
             event(db, "revoked", worker=args.slot)
             return "Hub access revoked. Remove the old authorized_keys entry. Confirm any active task stopped before recovery."
         require(m["role"] == "reserve" and m["joined"], "Pair the reserve first.")
         enabled = action == "activate"
-        if not enabled:
-            require(
-                not (t and t["worker"] == "R01" and t["state"] == "running"),
-                "Stop and pause R01 first.",
-            )
-            if db.execute(
-                "SELECT 1 FROM offers WHERE binding=? AND state='pending'",
-                (m["binding"],),
-            ).fetchone():
-                cancel(db)
+        require(not active, "Stop and pause R01 first.")
+        if not enabled and pending:
+            cancel(db, pending["plan"])
         db.execute("UPDATE members SET enabled=? WHERE slot='R01'", (enabled,))
         event(db, "reserve." + action, reason=args.reason)
         return "Reserve activated for one claim." if enabled else "Reserve on standby."
 
 
-def verify_start(db, t):
-    cfg = config(db)
-    if t["checkpoint"]:
-        return git.verify(cfg, t)
-    require(git.head(cfg, cfg["target"]) == t["base"], "Target moved. Replan.")
-    return t["base"]
-
-
 def offer(db, args):
     with write(db):
         if args.command == "cancel":
-            require(workflow.current(db, "offered")["id"] == args.task, "Wrong task.")
-            cancel(db)
+            cancel(db, args.task)
             return "Offer cancelled."
-        t = workflow.current(db, "approved", "paused", "changes")
-        require(t["id"] == args.task, "Wrong task.")
+        cfg = config(db)
+        t = workflow.choose(db, args, args.slot)
+        recipient = member(db, args.slot)
+    start = workflow.verify_start(cfg, t)
+    with workflow.commit(db, cfg, t):
+        require(workflow.choose(db, args, args.slot)["id"] == t["id"], "Queue changed.")
         m = member(db, args.slot)
+        require(m["binding"] == recipient["binding"], "Recipient changed.")
         require(
             m["joined"] and m["enabled"] and m["role"] in ("worker", "reserve"),
             "Recipient unavailable or not authorized.",
@@ -158,7 +153,6 @@ def offer(db, args):
                 not t["worker"] or t["worker"] == args.slot,
                 "Use handoff to change workers after a verified pause.",
             )
-        start = verify_start(db, t)
         ticket = uuid.uuid4().hex
         branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{ticket[:8]}"
         model = field(vars(args), "model")
@@ -178,6 +172,7 @@ def offer(db, args):
         )
         workflow.change(
             db,
+            t,
             args.command + ".approved",
             state="offered",
             details={
@@ -189,7 +184,9 @@ def offer(db, args):
                 "model": model,
             },
         )
-    return f"Offered T{args.task} to {args.slot} at {start}. Recipient must claim {ticket}."
+    return (
+        f"Offered T{t['id']} to {args.slot} at {start}. Recipient must claim {ticket}."
+    )
 
 
 def handoff_context(db, t):
@@ -200,7 +197,12 @@ def handoff_context(db, t):
     note = db.execute("SELECT note FROM offers WHERE run=?", (t["run"],)).fetchone()
     return {
         "goal": t["goal"],
-        "plan": t["draft"],
+        "name": t["name"],
+        "paths": json.loads(t["paths"]),
+        "acceptance": t["acceptance"],
+        "revision": t["revision"],
+        "target_sha": t["target_sha"],
+        "plan": workflow.plan_text(db, t),
         "base": t["base"],
         "checkpoint": t["checkpoint"],
         "previous_branch": t["branch"],
@@ -221,7 +223,7 @@ def shared_attempt(db, t, m, run):
         offer
         and t
         and t["run"] == run
-        and t["state"] == "running"
+        and t["state"] in ("running", "reporting")
         and t["worker"] == m["slot"],
         "Stale or unauthorized attempt.",
     )
@@ -239,7 +241,7 @@ def claim(db, t, m, msg):
         row and t and row["plan"] == t["id"] and t["state"] == "offered",
         "Stale or unauthorized claim.",
     )
-    require(verify_start(db, t) == row["start_sha"], "Checkpoint changed.")
+    require(not t["stale"] and not t["decision"], "Task blocked.")
     context = handoff_context(db, t)
     run = "relay-" + uuid.uuid4().hex
     db.execute(
@@ -252,6 +254,7 @@ def claim(db, t, m, msg):
     # checkpoint on the new attempt branch. This allows a no-progress pause.
     workflow.change(
         db,
+        t,
         "assigned",
         state="running",
         worker=slot,
@@ -259,6 +262,9 @@ def claim(db, t, m, msg):
         run=run,
         attempt=t["attempt"] + 1,
         source="ssh",
+        candidate=None,
+        ci=None,
+        build=None,
         pane=None,
         result=None,
         approval=None,
@@ -272,13 +278,14 @@ def claim(db, t, m, msg):
             "model": row["model"],
         },
     )
-    return active_brief(db, latest(db), m)
+    return active_brief(db, workflow.current(db, t["id"]), m)
 
 
 def active_brief(db, t, m):
     row = shared_attempt(db, t, m, t["run"])
     return {
         "task": t["id"],
+        "state": t["state"],
         "worker": m["slot"],
         "attempt": t["attempt"],
         "run": row["run"],
@@ -292,10 +299,19 @@ def active_brief(db, t, m):
     }
 
 
-def worker_action(db, m, msg, action):
-    t = latest(db)
+def worker_action(db, m, msg, action, t):
     if action == "inbox":
-        if t and t["state"] == "running" and t["worker"] == m["slot"]:
+        t = next(
+            (
+                x
+                for x in tasks(db)
+                if x["state"] in ("running", "reporting")
+                and x["worker"] == m["slot"]
+                and x["source"] == "ssh"
+            ),
+            None,
+        )
+        if t:
             return active_brief(db, t, m)
         row = db.execute(
             "SELECT plan,ticket,start_sha,model FROM offers WHERE binding=? AND state='pending'",
@@ -315,28 +331,31 @@ def worker_action(db, m, msg, action):
             ).fetchone(),
             "Cloud reference already recorded.",
         )
+        workflow.unique_cloud(db, cloud)
+        db.execute("UPDATE attempts SET cloud=? WHERE run=?", (cloud, run))
         db.execute("UPDATE offers SET cloud=? WHERE run=?", (cloud, run))
-        event(db, "cloud.reported", worker=m["slot"], run=run, cloud=cloud)
+        event(
+            db,
+            "cloud.reported",
+            task_id=t["id"],
+            worker=m["slot"],
+            run=run,
+            cloud=cloud,
+        )
         return {"cloud": cloud}
     if action == "checkpoint":
         sha = field(msg, "sha")
         next_step = field(msg, "next_step", 4096)
         note = field(msg, "summary", 8192)
-        cfg = config(db)
-        require(
-            git.head(cfg, row["branch"]) == sha,
-            "Checkpoint does not match assigned origin branch.",
-        )
-        git.ancestor(cfg, t["checkpoint"] or t["base"], sha)
-        require(
-            t["verdict"] != "CHANGES" or sha != t["checkpoint"],
-            "A revised commit is required.",
-        )
         db.execute("UPDATE offers SET note=? WHERE run=?", (note, run))
         workflow.change(
             db,
+            t,
             "checkpoint",
             checkpoint=sha,
+            candidate=None,
+            ci=None,
+            build=None,
             branch=row["branch"],
             next_step=next_step,
             result=None,
@@ -361,13 +380,13 @@ def worker_action(db, m, msg, action):
         require(
             t["checkpoint"]
             and t["branch"] == row["branch"]
-            and git.verify(config(db), t) == field(msg, "sha"),
+            and t["checkpoint"] == field(msg, "sha"),
             "Result must match this attempt's verified checkpoint.",
         )
         details["evidence"] = field(msg, "evidence", 65536)
     else:
         details["reason"] = field(msg, "reason")
-    workflow.change(db, "worker." + action, state="paused", details=details)
+    workflow.change(db, t, "worker." + action, state="paused", details=details)
     return {
         "state": "paused",
         "checkpoint": t["checkpoint"],
@@ -421,31 +440,61 @@ def dispatch(db, binding, msg):
             action in ("inbox", "claim", "checkpoint", "attach", "pause", "result"),
             "Unsupported worker action.",
         )
-        if action == "result":
-            # Preserve at most one late report per original, authenticated run.
-            # It must never become evidence for the current attempt.
+        if action == "inbox":
+            return worker_action(db, m, msg, action, None)
+        cfg = config(db)
+        if action == "claim":
+            offer = db.execute(
+                "SELECT * FROM offers WHERE ticket=? AND binding=? AND state='pending'",
+                (field(msg, "ticket"), binding),
+            ).fetchone()
+            require(offer and m["enabled"], "Stale or unauthorized claim.")
+            t = workflow.current(db, offer["plan"], "offered")
+        else:
             run = field(msg, "run")
-            t = latest(db)
-            if not t or t["run"] != run or t["state"] != "running":
+            t = next(
+                (
+                    r
+                    for r in tasks(db)
+                    if r["run"] == run and r["state"] in ("running", "reporting")
+                ),
+                None,
+            )
+            if not t and action == "result":
                 prior = db.execute(
                     "SELECT plan FROM offers WHERE binding=? AND run=?", (binding, run)
                 ).fetchone()
-                if prior:
-                    db.execute(
-                        """INSERT OR IGNORE INTO late_reports(run,plan,slot,sha,evidence)
+                require(prior, "Stale or unauthorized attempt.")
+                db.execute(
+                    """INSERT OR IGNORE INTO late_reports(run,plan,slot,sha,evidence)
                            VALUES(?,?,?,?,?)""",
-                        (
-                            run,
-                            prior["plan"],
-                            m["slot"],
-                            field(msg, "sha"),
-                            field(msg, "evidence", 65536),
-                        ),
-                    )
-                else:
-                    raise Problem("Stale or unauthorized attempt.")
+                    (
+                        run,
+                        prior["plan"],
+                        m["slot"],
+                        field(msg, "sha"),
+                        field(msg, "evidence", 65536),
+                    ),
+                )
             else:
-                return worker_action(db, m, msg, action)
-        else:
-            return worker_action(db, m, msg, action)
-    raise Problem("Stale result quarantined. No active work changed.")
+                offer = shared_attempt(db, t, m, run)
+                if action in ("pause", "attach"):
+                    return worker_action(db, m, msg, action, t)
+    if not t:
+        raise Problem("Stale result quarantined. No active work changed.")
+    # Verify Git without holding SQLite's writer. A ticket, binding or attempt
+    # may have been superseded, so authorize again before recording the result.
+    if action == "claim":
+        require(
+            workflow.verify_start(cfg, t) == offer["start_sha"], "Checkpoint changed."
+        )
+    elif action == "checkpoint":
+        git.checkpoint(cfg, t, offer["branch"], field(msg, "sha"))
+    else:
+        require(
+            t["checkpoint"] and git.verify(cfg, t) == field(msg, "sha"), "Stale result."
+        )
+    with workflow.commit(db, cfg, t):
+        active = member(db, m["slot"])
+        require(active["binding"] == binding and active["joined"], "Revoked device.")
+        return worker_action(db, active, msg, action, t)

@@ -1,8 +1,8 @@
 # Orvyn | Master plan
 
-**Product and engineering specification · MIT · Phase 2 baseline**
+**Product and engineering specification · MIT · Phase 3 pilot**
 
-[Phase 3 handoff and AI prompt](docs/phase-3.md) · [Current CLI](README.md) · [Shared Relay setup](docs/shared-relay.md) · [Validation notes](docs/validation.md)
+[Parallel Mode runbook](docs/parallel.md) · [Current CLI](README.md) · [Shared Relay setup](docs/shared-relay.md) · [Validation notes](docs/validation.md)
 
 > This is the product specification. The roadmap describes intended behavior across six phases. Use the README and runbooks for commands supported by the current implementation.
 
@@ -47,16 +47,16 @@ Orvyn coordinates software projects from Termux or another terminal. You describ
 - M01 chooses models, assigns workers and decides when to request peer review. The owner can override model and assignment choices.
 - One-time and recurring schedules run approved work. After an unexpected shutdown the hub restores its records and waits for owner approval before resuming.
 
-### Implementation status at handoff
+### Implementation status
 
 | Phase | Status |
 |---|---|
 | 1 · Relay pilot | [Implemented](https://github.com/BlitzBiteYT/Orvyn/commit/2df29ca222c189814885a01e7c09694a0704f39c). A single-owner workflow supports plan approval, Codex CLI or manual work, Git verification, recovery, review and a read-only terminal monitor. |
 | 2 · Shared Relay | [Implemented in v0.2.0](https://github.com/BlitzBiteYT/Orvyn/commit/5d75f1bd5c8943eea2b204985c81145fb6117b99). Restricted SSH pairing, on-demand usage requests, role checks and handoffs are available. Local tests used simulated Codex profiles. Live Business account and Cloud validation remains open. |
-| 3 · Parallel pilot | **Next.** Two independent tasks run concurrently, conflicting work waits, and the combined candidate passes remote CI. See the [implementation brief](docs/phase-3.md). |
+| 3 · Parallel pilot | **Implemented for local validation.** Opt-in priority queue, scope and dependency holds, isolated attempts, recovery, PR checks and combined candidate verification. [Local acceptance](docs/validation.md) uses simulated CI. Two live Cloud runs and a remote combined build still require pilot evidence. |
 | 4–6 | Planned provider automation, operations and extensions. See section 21. |
 
-The hub currently tracks one registered checkout and one active task per state directory. Cloud task launch and confirmation remain operator actions. A local CLI pane is only evidence of what that terminal displays.
+The hub tracks one project per state directory. Relay defaults to one active assignment. Parallel Mode starts at two slots and supports up to four. See the [runbook](docs/parallel.md). Cloud task launch and confirmation remain operator actions. A local CLI pane is only evidence of what that terminal displays.
 
 ## 02. First release acceptance test
 

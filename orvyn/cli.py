@@ -10,14 +10,14 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from . import __version__, shared_cli
+from . import __version__, integration, scheduler, shared_cli
 from . import workflow as wf
-from .store import Problem, connect, serve
+from .store import Problem, connect, require, serve, write
 
 
 def parser():
     root = argparse.ArgumentParser(
-        prog="orvyn", description="Shared Relay • one project, one active worker"
+        prog="orvyn", description="Owner-approved Relay and Parallel tasks"
     )
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True)
@@ -25,6 +25,34 @@ def parser():
     def add(name, summary):
         return commands.add_parser(name, help=summary, description=summary)
 
+    def target(p, attempt=True):
+        p.add_argument(
+            "--task", type=shared_cli.task_number, metavar="T1", help="Select a task"
+        )
+        if attempt:
+            p.add_argument("--run", help="Exact attempt ID from status or inbox")
+        return p
+
+    p = add("mode", "Choose execution mode after draining the queue")
+    p.add_argument("mode", choices=["relay", "parallel"])
+    p.add_argument("--slots", type=int, choices=[2, 3, 4])
+    p = add("priority", "Change a queued task's priority")
+    p.add_argument("task", type=shared_cli.task_number)
+    p.add_argument("value", type=int)
+    p = target(add("major", "Hold inactive work for an owner decision"), False)
+    p.add_argument("--reason", required=True)
+    p = target(add("refresh", "Invalidate old evidence and adopt a new target"), False)
+    p.add_argument("--target-sha", required=True)
+    target(add("candidate", "Prepare the combined candidate without publishing"))
+    p = target(add("ci", "Import a complete PR check snapshot"))
+    ci = p.add_mutually_exclusive_group(required=True)
+    ci.add_argument("--file", type=Path)
+    ci.add_argument("--pr", type=int, help="Read this PR and its checks with gh")
+    p.add_argument(
+        "--simulated", action="store_true", help="Only for a disposable local origin"
+    )
+    p = target(add("attach", "Record an operator-launched Cloud task"))
+    p.add_argument("--cloud", required=True)
     add("init", "Register this checkout").add_argument("--target", default="main")
     add("hub", "Run the foreground hub until Ctrl+C")
     for name, summary in [
@@ -33,6 +61,7 @@ def parser():
     ]:
         p = add(name, summary)
         if name == "status":
+            target(p, False)
             p.add_argument("--json", action="store_true")
     p = add("plan", "Draft with Codex M01 or import a plan")
     p.add_argument("goal")
@@ -47,6 +76,7 @@ def parser():
         source.add_argument("--model", help="Override Codex model")
 
     author(p)
+    p.add_argument("--tasks", type=Path, help="Parallel task manifest")
     for name, summary in [
         ("reject", "Reject the current draft"),
         ("close", "Close an inactive task without a merge"),
@@ -58,11 +88,23 @@ def parser():
         dest="kind", required=True
     )
     ap.add_parser("plan").add_argument("revision", type=int)
-    p = ap.add_parser("merge")
+    ap.add_parser("change").add_argument("decision", type=int)
+    p = target(ap.add_parser("merge"))
+    p.add_argument("--target-sha")
+    p.add_argument("--candidate")
     p.add_argument("sha")
     p.add_argument("--target", required=True)
-    add("brief", "Show the approved worker brief")
+    target(add("brief", "Show the approved worker brief"), False)
     p = add("start", "Assign an approved task or resume a stopped attempt")
+    pick = p.add_mutually_exclusive_group()
+    pick.add_argument("--task", type=shared_cli.task_number)
+    pick.add_argument(
+        "--next",
+        dest="task",
+        action="store_const",
+        const="next",
+        help="Select highest priority ready task",
+    )
     p.add_argument("--worker", choices=["W01", "W02", "W03", "W04"], default="W01")
     p.add_argument("--model", required=True)
     group = p.add_mutually_exclusive_group(required=True)
@@ -74,7 +116,9 @@ def parser():
     group.add_argument(
         "--cloud",
         metavar="RUN_ID",
-        help="Register an existing operator-launched Cloud run",
+        nargs="?",
+        const="",
+        help="Reserve a Cloud run in Parallel Mode or register an existing Relay run ID",
     )
     group.add_argument(
         "--manual", action="store_true", help="Register an operator-managed local run"
@@ -90,30 +134,33 @@ def parser():
     )
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--socket", default="orvyn")
-    p = add("checkpoint", "Verify an already-pushed task commit")
+    p = target(add("checkpoint", "Verify an already-pushed task commit"))
     p.add_argument("sha")
     p.add_argument("--next", dest="next_step", required=True)
-    p = add(
-        "check", "Run trusted tests locally after -- or import evidence for a commit"
-    )
-    p.add_argument("--file", type=Path)
-    p.add_argument("--sha")
-    p.add_argument("--outcome", choices=["pass", "fail"])
-    p.add_argument("argv", nargs=argparse.REMAINDER)
-    p = add("pause", "Confirm the attempt has stopped")
+    for name, description in [
+        ("check", "Test the source checkpoint"),
+        ("build", "Test the combined candidate"),
+    ]:
+        p = target(add(name, description))
+        p.add_argument("--file", type=Path)
+        p.add_argument("--sha", required=name == "build")
+        p.add_argument("--outcome", choices=["pass", "fail"])
+        p.add_argument("argv", nargs=argparse.REMAINDER)
+    p = target(add("pause", "Confirm the attempt has stopped"))
     p.add_argument("--reason", required=True)
     p.add_argument("--stopped", action="store_true", required=True)
     p = add("recover", "Approve recovery after checking the provider")
     p.add_argument("--approve", action="store_true", required=True)
     p.add_argument("--run")
-    p.add_argument("--outcome", choices=["running", "stopped"])
-    add("submit", "End the run and request review").add_argument(
+    p.add_argument("--outcome", choices=["running", "stopped", "finished"])
+    target(add("submit", "End the run and request review")).add_argument(
         "--stopped", action="store_true", required=True
     )
     p = add("review", "Review the checkpoint with M01 or import a review")
+    target(p)
     author(p)
     p.add_argument("--sha")
-    add("complete", "Verify the approved commit was merged on origin")
+    target(add("complete", "Verify the approved commit was merged on origin"))
     add("demo", "Exercise the pilot with a temporary Git origin and scripted operator")
     shared_cli.options(add)
     return root
@@ -122,7 +169,7 @@ def parser():
 def describe(data):
     state = "ONLINE" if data["online"] else "OFFLINE"
     lines = [
-        f"ORVYN  ·  RELAY  /  {state}",
+        f"ORVYN  ·  {data['mode'].upper()}  /  {state}",
         f"{data['repo']}  →  origin/{data['target']}",
     ]
     if data["recovery"]:
@@ -130,9 +177,23 @@ def describe(data):
             "RECOVERY HOLD  ·  Verify remote activity before orvyn recover --approve"
         )
     t = data["task"]
+    if data["mode"] == "parallel":
+        lines.append(
+            f"{data['slots']} slots · {sum(x['state'] == 'done' for x in data['tasks'])}/{len(data['tasks'])} done"
+        )
+        for row in data["tasks"]:
+            lines.append(scheduler.line(row))
+            if row["reason"]:
+                lines.append("  " + row["reason"])
+            if row["run"] and row["state"] not in scheduler.FINISHED:
+                lines.append("  " + row["run"])
+        if data["tasks"] and not t:
+            return "\n".join(lines)
     if not t:
         return "\n".join(lines + ["No tasks yet. Try orvyn plan."])
-    lines.append(f"P{t['id']} · T{t['id']}  /  {t['state'].upper()}  /  {t['goal']}")
+    lines.append(
+        f"P{t['revision']} · T{t['id']}  /  {t['state'].upper()}  /  {t['goal']}"
+    )
     for key in (
         "author",
         "base",
@@ -148,14 +209,22 @@ def describe(data):
         "result",
         "review",
         "approval",
+        "workspace",
+        "cloud",
+        "target_sha",
+        "candidate",
+        "build_status",
+        "ci_status",
+        "decision",
+        "proposal",
     ):
-        if t[key]:
+        if t.get(key):
             lines.append(f"{key:>12}  {t[key]}")
     if data.get("relay"):
         lines.append("Shared relay  " + json.dumps(data["relay"]))
     if t["state"] == "draft":
         lines.append(t["draft"])
-    if t["source"] == "cloud":
+    if t["source"] == "cloud" and t.get("cloud"):
         lines.append(
             "Operator-reported Cloud reference. Check the provider for live status."
         )
@@ -174,6 +243,10 @@ def report(db):
         data = wf.status(db)
         for key, order in (
             ("plans", "id"),
+            ("revisions", "id"),
+            ("attempts", "created"),
+            ("integrations", "id"),
+            ("decisions", "id"),
             ("events", "seq"),
             ("checks", "id"),
             ("late_reports", "created"),
@@ -197,12 +270,37 @@ def execute(a):
     with closing(connect(create=name == "init")) as db:
         if name in ("accounts", "usage", "doctor", "assign", "handoff", "cancel"):
             return shared_cli.owner(db, a)
+        if name == "mode":
+            return scheduler.configure(db, a)
+        if name == "priority":
+            with write(db):
+                t = wf.current(db, a.task, "approved")
+                require(abs(a.value) <= 1000000, "Priority out of range.")
+                wf.change(
+                    db,
+                    t,
+                    "priority.changed",
+                    priority=a.value,
+                    details={"priority": a.value},
+                )
+            return "Priority updated."
+        if name == "major" or (name == "approve" and a.kind == "change"):
+            return wf.major(db, a)
+        if name == "refresh":
+            return integration.refresh(db, a)
+        if name == "candidate":
+            return integration.prepare(db, a)
+        if name in ("ci", "build"):
+            return integration.record(db, a)
+        if name == "attach":
+            return wf.attach(db, a)
         if name == "init":
             return wf.initialize(db, a.target)
         if name == "hub":
             return serve(db)
         if name == "status":
-            data = wf.status(db)
+            db.execute("BEGIN")
+            data = wf.status(db, a.task)
             return json.dumps(data, indent=2) if a.json else describe(data)
         if name == "report":
             return report(db)
@@ -213,7 +311,7 @@ def execute(a):
         if name in ("reject", "approve"):
             return wf.decide(db, a)
         if name == "brief":
-            return wf.brief(db)
+            return wf.brief(db, wf.current(db, a.task))
         if name == "start":
             return wf.start(db, a)
         if name == "watch":
@@ -229,11 +327,11 @@ def execute(a):
         if name == "recover":
             return wf.recover(db, a)
         if name == "submit":
-            return wf.submit(db)
+            return wf.submit(db, a)
         if name == "review":
             return wf.review(db, a)
         if name == "complete":
-            return wf.complete(db)
+            return wf.complete(db, a)
         if name == "close":
             return wf.close_task(db, a)
 
@@ -282,7 +380,7 @@ def main():
         }
         while True:
             print(
-                "\n◈ ORVYN   /   Shared Relay\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      6 Accounts\n7 Sign in    8 Usage     9 Doctor\n? Commands\nType a subcommand or q to exit."
+                "\n◈ ORVYN   /   Relay + Parallel\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      6 Accounts\n7 Sign in    8 Usage     9 Doctor\n? Commands\nType a subcommand or q to exit."
             )
             choice = input("orvyn › ").strip()
             if choice in ("q", "quit", "exit"):

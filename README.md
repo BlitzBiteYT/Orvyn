@@ -1,10 +1,16 @@
 # Orvyn
 
-A terminal hub for an owner-approved coding task. Start with a draft, assign one worker, inspect a live terminal, verify a pushed checkpoint, and recover after a crash. The owner decides whether the reviewed commit can merge.
+A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 2 · Shared Relay · Python 3.10+ · MIT**
+**Phase 3 · Parallel pilot · Python 3.10+ · MIT**
 
-[Full master plan](MASTER_PLAN.md) · [Phase 3 handoff and AI prompt](docs/phase-3.md)
+[Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
+
+## Choose a mode
+
+**Relay is the default.** Existing single-task commands still work. [Parallel Mode](docs/parallel.md) adds an approved task manifest, priority order, dependencies, file reservations, isolated Git worktrees and a combined build before each merge. Start with two worker slots. The owner can configure up to four. M01 manages and paired R01 stays on standby.
+
+After initialization, with the hub online, run `orvyn mode parallel` and follow the [batch example](docs/parallel.md#approve-a-batch). Inspect the queue with `orvyn status` and the current attempt with `orvyn status --task T1`. Use `orvyn mode relay` after draining the revision.
 
 ## Shared Relay
 
@@ -18,7 +24,7 @@ A terminal hub for an owner-approved coding task. Start with a draft, assign one
 | `orvyn handoff T1 W02 --model "$MODEL"` | Transfer a stopped task after a verified checkpoint |
 | `orvyn watch --status-only` | Monitor task status and account windows privately |
 
-Existing Phase 1 users should back up hub state and upgrade all clients together. The original single-owner workflow and offline demo are still available.
+Before upgrading Phase 1 or 2, [back up state and upgrade all clients together](docs/parallel.md#install-or-upgrade). The original single-owner workflow and offline demo are still available.
 
 ## Try it without an account
 
@@ -32,7 +38,7 @@ The demo creates a temporary checkout and local bare Git origin. It rejects a dr
 
 ## Install
 
-On Termux, use its private home directory and install prerequisites with `pkg install python python-pip git tmux`. On a desktop use a POSIX terminal. On Windows use WSL. Install from the checked-out source in a virtual environment.
+On Termux, use its private home directory and install prerequisites with `pkg install python python-pip git openssh tmux`. On a desktop use a POSIX terminal. On Windows use WSL. Install from the checked-out source in a virtual environment.
 
 ```sh
 python3 -m venv "$HOME/.venvs/orvyn"
@@ -42,9 +48,9 @@ orvyn --version
 orvyn demo
 ```
 
-Activate that environment in each terminal. You can also install the wheel with `python -m pip install ./orvyn-0.2.0-py3-none-any.whl`. The hub has no third-party Python runtime dependencies. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
+Activate that environment in each terminal. Parallel Mode needs Git 2.38+ for merge candidates. Install the optional GitHub CLI for direct PR checks or import trusted evidence. The hub has no third-party Python runtime dependencies. Install tmux for terminal mirroring. For model-assisted planning and review, install the official [Codex CLI](https://developers.openai.com/codex/cli/) on a supported host and sign in outside any mirrored pane. When native CLI support is unavailable, use SSH from Termux to that host or use the file-based workflow.
 
-## Use a real project
+## Use a real project in Relay Mode
 
 Choose a **trusted**, clean, disposable Git checkout with an existing origin and target branch for the first run. The hub never pushes code or merges your project. The demo pushes only to its temporary local origin. Keep credentials, plans, evidence and the viewer link private.
 
@@ -57,9 +63,9 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 
 ## Boundaries
 
-- One trusted OS owner, one registered checkout and one active task per state directory. Paired workers authenticate through restricted SSH keys. Unpaired local starts still use role labels. Orvyn does not automatically switch accounts.
+- One trusted OS owner, one registered project per state directory and a single active hub. Paired workers authenticate through restricted SSH keys. Unpaired local starts still use role labels. Orvyn does not automatically switch accounts.
 - A real local Codex worker runs under tmux. Cloud launch, progress confirmation, pushes and merges remain operator actions. A registered Cloud ID is a reference supplied by the owner. A local pane shows exactly what that terminal displays.
-- No parallel scheduling, account usage polling, context-based rollover or automatic remote cancellation yet. This pilot does not enforce provider-side permissions or repository protection rules.
+- Scheduling runs on owner request. No automatic account polling, context rollover or remote cancellation. This pilot does not enforce provider-side permissions or repository protection rules.
 - Local checks run as your OS user. Treat source, test commands and the configured Codex environment as trusted. Use isolated runners or import evidence for untrusted code. Never mirror sign-in screens. The viewer does not redact visible text.
 - The [validation notes](docs/validation.md) distinguish the local checks from a signed-in Cloud pilot.
 
@@ -69,4 +75,4 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 python3 -m unittest discover -v
 ```
 
-Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).
+The [Phase 3 acceptance tests](docs/validation.md) exercise concurrent processes against a local bare Git origin and simulated CI. Shared Relay tests use ssh-keygen and isolated transport and Codex fixtures. The terminal integration test requires tmux. It places a stand-in CLI on a private test PATH and uses a separate tmux socket directory. The dashboard includes [xterm.js](https://github.com/xtermjs/xterm.js) 5.5.0 under its [bundled license](orvyn/web/LICENSE). Orvyn itself is [MIT licensed](LICENSE).

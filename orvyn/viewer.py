@@ -22,15 +22,16 @@ def serve_view(db, args):
     require(0 <= args.port <= 65535, "Invalid port.")
     automatic = not args.panes and not args.status_only
     if automatic:
-        task = status(db)["task"]
+        local = [
+            t
+            for t in status(db)["tasks"]
+            if t["state"] == "running" and t["pane"] and t["source"] == "tmux"
+        ]
         require(
-            task
-            and task["pane"]
-            and task["state"] == "running"
-            and args.socket == "orvyn",
+            local and args.socket == "orvyn",
             "Supply W01=%0 or start a local Codex session.",
         )
-        args.panes = [task["worker"] + "=" + task["pane"]]
+        args.panes = [t["worker"] + "=" + t["pane"] for t in local]
 
     def invalid(reason):
         require(False, reason)
@@ -70,7 +71,10 @@ def serve_view(db, args):
     if automatic:
         from .providers import pane_alive
 
-        require(pane_alive(task["pane"], task["run"]), "Session no longer available.")
+        for task in local:
+            require(
+                pane_alive(task["pane"], task["run"]), "Session no longer available."
+            )
 
     def snapshot(name, pane, original):
         try:
@@ -129,18 +133,30 @@ def serve_view(db, args):
                         "checkpoint",
                         "model",
                         "attempt",
+                        "group",
                     )
                 }
-                if t.get("state") == "offered":
-                    summary.update(
-                        worker=data["relay"]["worker"],
-                        model=data["relay"]["model"],
-                        source="ssh",
-                    )
+                # Never expose prompts, worktrees, evidence, tickets or provider references.
+                queue = [
+                    {
+                        k: r.get(k)
+                        for k in (
+                            *summary,
+                            "name",
+                            "priority",
+                            "reason",
+                            "uncertain",
+                            "candidate",
+                        )
+                    }
+                    for r in data["tasks"]
+                ]
                 summary.update(online=data["online"], recovery=data["recovery"])
                 body = json.dumps(
                     {
                         "task": summary,
+                        "tasks": queue,
+                        "mode": data["mode"],
                         "members": members,
                         "frames": [snapshot(n, *v) for n, v in selected.items()],
                     }

@@ -233,3 +233,25 @@ footer {
 [hidden] {
   display: none !important;
 }
+
+#queue:not(:empty) {
+  margin: 0 0 18px;
+  max-height: 44vh;
+  overflow: auto;
+}
+.job {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 14px;
+  border-top: 1px solid #262b35;
+  padding: 10px 2px;
+  overflow-wrap: anywhere;
+}
+.job strong {
+  font-size: 14px;
+  letter-spacing: 0;
+}
+.job span {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}

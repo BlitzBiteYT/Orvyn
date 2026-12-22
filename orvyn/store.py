@@ -93,9 +93,11 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 2, "This database requires a newer Orvyn.")
-    if version < 2:
-        db.executescript("BEGIN IMMEDIATE;" + SHARED_SCHEMA + "COMMIT;")
+    require(version <= 3, "This database requires a newer Orvyn.")
+    if version < 3:
+        from .migrations import migrate
+
+        migrate(db, SHARED_SCHEMA)
     return db
 
 
@@ -109,12 +111,24 @@ def latest(db):
     return db.execute("SELECT * FROM plans ORDER BY id DESC LIMIT 1").fetchone()
 
 
-def event(db, action, **details):
-    current = latest(db)
+def tasks(db):
+    return db.execute(
+        "SELECT * FROM plans WHERE revision=(SELECT max(id) FROM revisions) ORDER BY priority DESC,id"
+    ).fetchall()
+
+
+def event(db, action, *, task_id=None, **details):
     db.execute(
-        "INSERT INTO events(plan,action,details) VALUES(?,?,?)",
-        (current["id"] if current else None, action, json.dumps(details)),
+        "INSERT INTO events(plan,action,details,run) VALUES(?,?,?,?)",
+        (task_id, action, json.dumps(details), details.get("run")),
     )
+
+
+def hold_recovery(db):
+    db.execute(
+        "UPDATE plans SET uncertain=1,version=version+1 WHERE state IN ('running','launching','reporting')"
+    )
+    db.execute("UPDATE hub SET recovery=1")
 
 
 def lease_lock():
@@ -172,16 +186,20 @@ def serve(db):
         lock.flush()
         with write(db, admin=True):
             cfg = config(db)
-            task = latest(db)
             hold = bool(
                 cfg["lease"]
                 or cfg["recovery"]
-                or (task and task["state"] in ("launching", "running"))
+                or db.execute(
+                    "SELECT 1 FROM plans WHERE state IN ('launching','running','reporting')"
+                ).fetchone()
             )
-            db.execute("UPDATE hub SET lease=?, recovery=?", (lease, hold))
+            if hold:
+                hold_recovery(db)
+            db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)
         print(
-            "Orvyn  /  Relay   ·   " + ("RECOVERY HOLD" if hold else "Ready"),
+            f"Orvyn  /  {cfg['mode'].title()}   ·   "
+            + ("RECOVERY HOLD" if hold else "Ready"),
             flush=True,
         )
         print("Use another terminal for commands. Ctrl+C to stop.", flush=True)
@@ -207,22 +225,22 @@ def monitor(db):
             version = (db.execute("PRAGMA data_version").fetchone()[0], width)
             if previous != version:
                 previous = version
-                t = latest(db)
-                hold = config(db)["recovery"] or (t and t["state"] == "launching")
+                from .scheduler import board, line
+
+                cfg = config(db)
+                queue = board(db)
                 rows = [
-                    "ORVYN   /   RELAY   /   "
-                    + ("RECOVERY HOLD" if hold else "ONLINE"),
+                    f"ORVYN   /   {cfg['mode'].upper()}   /   "
+                    + ("RECOVERY HOLD" if cfg["recovery"] else "ONLINE"),
                     "─" * width,
                 ]
-                if t:
-                    rows.extend(
-                        [
-                            f"T{t['id']}   {t['state'].upper()}   {t['goal']}",
-                            f"Worker     {t['worker'] or 'Unassigned'}    Attempt {t['attempt']}",
-                            f"Checkpoint {(t['checkpoint'] or 'Pending')[:12]}",
-                        ]
-                    )
-                else:
+                for task in queue:
+                    rows.append(line(task))
+                    if task["checkpoint"] and cfg["mode"] == "relay":
+                        rows.append("  Checkpoint " + task["checkpoint"][:12])
+                    if task["reason"]:
+                        rows.append("  " + task["reason"])
+                if not queue:
                     rows.append("Ready for your first plan.")
                 rows += ["", "ACTIVITY"]
                 for log in db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 6"):

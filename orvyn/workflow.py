@@ -1,30 +1,87 @@
-"""Phase 1. One active plan, one Relay worker and explicit owner decisions."""
+"""Owner decisions and attempt lifecycle shared by Relay and Parallel Mode."""
 
+import fcntl
 import json
 import shutil
 import subprocess
+from contextlib import contextmanager, nullcontext
 
-from . import accounts, git, providers
-from .store import Problem, config, event, home, latest, online, require, write
+from . import accounts, git, providers, scheduler
+from .store import Problem, config, event, home, latest, online, require, tasks, write
 
 
-def change(db, action, *, details=None, **fields):
-    # Column names come only from internal keyword arguments.
+def change(db, t, action, *, details=None, **fields):
+    # All mutations advance the version, including evidence invalidations.
     keys = ", ".join(f"{key}=?" for key in fields)
-    db.execute(
-        f"UPDATE plans SET {keys} WHERE id=?", (*fields.values(), latest(db)["id"])
+    updated = db.execute(
+        f"UPDATE plans SET {keys},version=version+1 WHERE id=? AND version=?",
+        (*fields.values(), t["id"], t["version"]),
     )
-    event(db, action, **(details or {}))
+    require(updated.rowcount == 1, "Task changed. Check status.")
+    info = dict(details or {})
+    info.setdefault("run", fields.get("run", t["run"]))
+    event(db, action, task_id=t["id"], **info)
+    if action == "assigned":
+        db.execute(
+            """INSERT INTO attempts(run,task,number,worker,model,branch,start_sha,source,workspace,cloud)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                info["run"],
+                t["id"],
+                fields["attempt"],
+                fields["worker"],
+                fields["model"],
+                info["branch"],
+                info["base"],
+                fields["source"],
+                info.get("workspace"),
+                info.get("cloud"),
+            ),
+        )
 
 
-def current(db, *allowed):
-    t = latest(db)
-    require(t, "Create a plan first.")
+def current(db, task=None, *allowed):
+    rows = tasks(db)
+    if task is None:
+        require(len(rows) <= 1, "Ambiguous task. Specify --task T<number>.")
+    t = next((r for r in rows if task is None or r["id"] == task), None)
+    require(t, "No such current task.")
     require(
         not allowed or t["state"] in allowed,
         f"Current state is {t['state']}. Expected {' or '.join(allowed)}.",
     )
     return t
+
+
+def select(db, args, *states, attempt=True):
+    with write(db):
+        cfg = config(db)
+        t = current(db, args.task, *states)
+        require(
+            not t["decision"] or args.command == "refresh",
+            "Resolve the major change first.",
+        )
+        if attempt and (args.run or (cfg["mode"] == "parallel" and len(tasks(db)) > 1)):
+            require(
+                args.run and args.run == t["run"],
+                "Specify the current attempt with --run.",
+            )
+        return cfg, t
+
+
+@contextmanager
+def commit(db, cfg, t):
+    """External work uses a snapshot. Reject changes to its lease or task."""
+    with write(db, lease=cfg["lease"]):
+        require(
+            current(db, t["id"])["version"] == t["version"],
+            "Stale operation. Inspect status.",
+        )
+        yield
+
+
+def parallel(cfg):
+    return cfg["mode"] == "parallel"
 
 
 def initialize(db, target):
@@ -60,195 +117,375 @@ def text_file(path):
 
 def new_plan(db, args):
     with write(db):
+        cfg = config(db)
         last = latest(db)
         require(
-            not last or last["state"] in ("rejected", "done", "closed"),
-            "Reject the draft or complete/close the previous task first.",
+            all(t["state"] in scheduler.FINISHED for t in tasks(db)),
+            "Reject the draft or complete/close the previous tasks first.",
         )
-        cfg = config(db)
-        base = git.head(cfg, cfg["target"])
+        require(
+            bool(args.tasks) == parallel(cfg),
+            "Supply --tasks FILE only in Parallel Mode (required there).",
+        )
         require(args.goal.strip(), "Describe the goal.")
-        if args.file:
-            draft = text_file(args.file)
-            author = "operator"
-        else:
-            git.clean_at(cfg["repo"], base)
-            feedback = ""
-            if last and last["state"] == "rejected":
-                feedback = db.execute(
-                    "SELECT details FROM events WHERE plan=? AND action='rejected'",
-                    (last["id"],),
-                ).fetchone()[0]
-            accounts.verify_manager(db)
-            draft = providers.plan(cfg["repo"], args.goal, base, feedback, args.model)
-            author = "M01 / " + (args.model or "Codex default")
-        require(draft, "No plan received.")
-        i = db.execute(
-            "INSERT INTO plans(goal,draft,author,base,state) VALUES(?,?,?,?,'draft')",
-            (args.goal, draft, author, base),
-        ).lastrowid
-        branch = f"orvyn/t{i}-" + providers.run_id()[-6:]
-        change(db, "draft", branch=branch, details={"author": author, "base": base})
-    return f"P{i}  ·  {author}\n{draft}\n\nApprove with orvyn approve plan {i} or reject with orvyn reject {i} --reason ..."
+        feedback = ""
+        if last and last["state"] == "rejected":
+            feedback = db.execute(
+                "SELECT details FROM events WHERE plan=? AND action='rejected'",
+                (last["id"],),
+            ).fetchone()[0]
+    if args.tasks:
+        try:
+            manifest = scheduler.parse(json.loads(text_file(args.tasks)))
+        except (ValueError, RecursionError) as exc:
+            raise Problem("Invalid task JSON.") from exc
+    else:
+        manifest = [
+            {
+                "name": None,
+                "goal": args.goal,
+                "priority": 0,
+                "paths": [],
+                "depends": [],
+                "acceptance": None,
+            }
+        ]
+    base = git.head(cfg, cfg["target"])
+    if args.file:
+        draft = text_file(args.file)
+        author = "operator"
+    else:
+        git.clean_at(cfg["repo"], base)
+        accounts.verify_manager(db)
+        draft = providers.plan(
+            cfg["repo"],
+            args.goal,
+            base,
+            feedback,
+            args.model,
+            manifest if args.tasks else None,
+        )
+        author = "M01 / " + (args.model or "Codex default")
+    require(draft, "No plan received.")
+    if args.tasks:
+        draft += "\nTask manifest\n" + json.dumps(
+            manifest, indent=2, ensure_ascii=False
+        )
+    with write(db, lease=cfg["lease"]):
+        require(
+            last == latest(db) and cfg["mode"] == config(db)["mode"],
+            "Plan or mode changed.",
+        )
+        # The first task ID also identifies the revision, preserving legacy Pn/Tn pairs.
+        revision = (last["id"] if last else 0) + 1
+        db.execute(
+            "INSERT INTO revisions VALUES(?,?,?,?,'draft',?)",
+            (revision, args.goal, base, cfg["mode"], draft if args.tasks else None),
+        )
+        ids = {t["name"]: revision + i for i, t in enumerate(manifest)}
+        for t in manifest:
+            i = ids[t["name"]]
+            db.execute(
+                """INSERT INTO plans
+                (id,revision,name,goal,draft,author,base,target_sha,state,priority,paths,deps,acceptance,branch,required_checks)
+                VALUES (?,?,?,?,?,?,?,? ,'draft',?,?,?,?,?,?)""",
+                (
+                    i,
+                    revision,
+                    t["name"],
+                    t["goal"],
+                    "" if args.tasks else draft,
+                    author,
+                    base,
+                    base,
+                    t["priority"],
+                    json.dumps(t["paths"]),
+                    json.dumps([ids[n] for n in t["depends"]]),
+                    t["acceptance"],
+                    f"orvyn/t{i}-" + providers.run_id()[-6:],
+                    json.dumps(t.get("checks", [])),
+                ),
+            )
+            event(db, "draft", task_id=i, author=author, base=base, revision=revision)
+    return f"P{revision}  ·  {author}\n{draft}\n\nApprove with orvyn approve plan {revision} or reject with orvyn reject {revision} --reason ..."
 
 
 def decide(db, args):
     with write(db):
-        t = current(db, "draft")
-        require(t["id"] == args.revision, "That revision is stale.")
-        if args.command == "reject":
-            change(db, "rejected", state="rejected", details={"reason": args.reason})
-            return "Rejected. Submit a revised plan."
         cfg = config(db)
+        row = latest(db)
         require(
-            git.head(cfg, cfg["target"]) == t["base"],
+            row and row["revision"] == args.revision and row["state"] == "draft",
+            "That revision is stale.",
+        )
+    reject = args.command == "reject"
+    if not reject:
+        require(
+            git.head(cfg, cfg["target"]) == row["base"],
             "Target moved. Reject and replan.",
         )
-        change(db, "plan.approved", state="approved", details={"revision": t["id"]})
-        return brief(db)
+    state = "rejected" if reject else "approved"
+    with commit(db, cfg, row):
+        db.execute("UPDATE revisions SET state=? WHERE id=?", (state, args.revision))
+        for t in tasks(db):
+            change(
+                db,
+                t,
+                "rejected" if reject else "plan.approved",
+                state=state,
+                details={"reason": args.reason}
+                if reject
+                else {"revision": args.revision},
+            )
+        if reject:
+            return "Rejected. Submit a revised plan."
+        return (
+            brief(db, row)
+            if not parallel(cfg)
+            else "\n".join(map(scheduler.line, scheduler.board(db)))
+        )
 
 
-def brief(db):
-    t = current(db)
+def plan_text(db, t):
+    if t["draft"]:
+        return t["draft"]
+    r = db.execute(
+        "SELECT goal,draft FROM revisions WHERE id=?", (t["revision"],)
+    ).fetchone()
+    return r["goal"] + "\n" + r["draft"]
+
+
+def brief(db, t):
+    t = current(db, t["id"])
     require(
-        t["state"] not in ("draft", "rejected", "closed", "done"),
+        t["state"] not in ("draft", "offered", *scheduler.FINISHED),
         "No approved task available.",
+    )
+    a = db.execute("SELECT * FROM attempts WHERE run=?", (t["run"],)).fetchone()
+    branch = (
+        a["branch"]
+        if a and t["state"] in ("launching", "running", "reporting")
+        else t["branch"]
     )
     feedback = (
         ("Review feedback: " + t["review"] + "\n") if t["verdict"] == "CHANGES" else ""
     )
-    require(t["state"] != "offered", "Wait for the recipient to claim the offer.")
-    if t["source"] == "ssh" and t["state"] == "running":
-        branch = db.execute(
-            "SELECT branch FROM offers WHERE run=?", (t["run"],)
-        ).fetchone()[0]
-    else:
-        branch = t["branch"]
+    scope = (
+        f"Only implement {t['name']}. Paths: {t['paths']}\nAcceptance: {t['acceptance']}\n"
+        if t["name"]
+        else ""
+    )
     return (
-        f"T{t['id']}  /  P{t['id']}  ·  {t['goal']}\n{t['draft']}\n"
+        f"T{t['id']}  /  P{t['revision']}  ·  {t['goal']}\n{plan_text(db, t)}\n{scope}"
         f"Task branch: {branch}\nStart commit: {t['checkpoint'] or t['base']}\n"
         f"Next: {t['next_step'] or 'Implement the approved plan and test it.'}\n"
         f"{feedback}Stay within scope. Stop for major changes. Never merge the task yourself."
     )
 
 
-def start(db, args):
-    local = args.codex
-    source = "tmux" if local else ("cloud" if args.cloud else "manual")
-    run = args.cloud or providers.run_id()
+def choose(db, args, worker):
+    requested = args.task
+    if requested != "next":
+        requested = current(db, requested)["id"]
+    else:
+        requested = None
+    return current(db, scheduler.eligible(db, requested, worker))
+
+
+def verify_start(cfg, t):
+    require(not t["stale"], "Refresh the target first.")
+    if t["checkpoint"]:
+        return git.verify(cfg, t)
     require(
-        run.strip() and args.model.strip(), "A run reference and model are required."
+        git.head(cfg, cfg["target"]) == t["base"], "Target moved. Refresh or replan."
     )
+    return t["base"]
+
+
+def unique_cloud(db, ref):
+    require(
+        ref.strip()
+        and ref.isprintable()
+        and len(ref) <= 256
+        and not db.execute(
+            "SELECT 1 FROM attempts WHERE cloud=? OR run=?", (ref, ref)
+        ).fetchone(),
+        "Cloud reference already recorded or invalid.",
+    )
+
+
+@contextmanager
+def launch_guard(run):
+    with (home() / (run + ".lock")).open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem("Launch in progress. Wait before reconciliation.") from None
+        yield
+
+
+def start(db, args):
     with write(db):
         cfg = config(db)
-        t = current(db, "approved", "paused", "changes")
-        require(
-            not db.execute(
-                "SELECT 1 FROM members WHERE slot=?", (args.worker,)
-            ).fetchone(),
-            "Use assign or handoff for a registered worker.",
-        )
+        t = choose(db, args, args.worker)
         require(t["source"] != "ssh", "Use assign or handoff to resume shared work.")
-        if t["checkpoint"]:
-            git.verify(cfg, t)
-        else:
+        if parallel(cfg) and t["worker"] and t["worker"] != args.worker:
             require(
-                git.head(cfg, cfg["target"]) == t["base"],
-                "Target moved. Close and replan.",
+                t["state"] == "paused" and t["checkpoint"],
+                "Transfer requires a verified pause.",
             )
-        if local:
-            providers.validate_model(args.model)
-            require(
-                shutil.which("tmux") and shutil.which("codex"),
-                "Install tmux and Codex CLI, then sign in outside mirrored panes.",
-            )
-            git.clean_at(cfg["repo"], t["checkpoint"] or t["base"])
+    local = args.codex
+    source = "tmux" if local else ("cloud" if args.cloud is not None else "manual")
+    require(args.model.strip(), "A model is required.")
+    require(args.cloud != "" or parallel(cfg), "Supply a Cloud reference.")
+    require(
+        not (args.cloud and parallel(cfg)),
+        "Reserve with --cloud first, then use attach.",
+    )
+    run = args.cloud or providers.run_id()
+    start_sha = verify_start(cfg, t)
+    if local:
+        providers.validate_model(args.model)
+        require(
+            shutil.which("tmux") and shutil.which("codex"),
+            "Install tmux and Codex CLI.",
+        )
+        if not parallel(cfg):
+            git.clean_at(cfg["repo"], start_sha)
             require(
                 git.git(cfg["repo"], "branch", "--show-current") == t["branch"],
-                f"Use the registered checkout on {t['branch']}. See orvyn brief.",
+                "Use the assigned branch.",
             )
+    workspace = (
+        str(home() / ("work-" + run)) if parallel(cfg) and source != "cloud" else None
+    )
+    branch = t["branch"]
+    if parallel(cfg) and t["attempt"]:
+        branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{run[-6:]}"
+    launch = bool(workspace or local)
+    with launch_guard(run) if launch else nullcontext():
+        with commit(db, cfg, t):
+            require(choose(db, args, args.worker)["id"] == t["id"], "Queue changed.")
+            require(
+                not db.execute(
+                    "SELECT 1 FROM members WHERE slot=?", (args.worker,)
+                ).fetchone(),
+                "Use assign or handoff for a registered worker.",
+            )
+            unique_cloud(db, run)
+            change(
+                db,
+                t,
+                "assigned",
+                state="launching" if launch else "running",
+                worker=args.worker,
+                model=args.model,
+                source=source,
+                run=run,
+                attempt=t["attempt"] + 1,
+                pane=None,
+                result=None,
+                approval=None,
+                candidate=None,
+                ci=None,
+                build=None,
+                details={
+                    "worker": args.worker,
+                    "model": args.model,
+                    "branch": branch,
+                    "source": source,
+                    "attempt": t["attempt"] + 1,
+                    "base": start_sha,
+                    "workspace": workspace,
+                    "cloud": args.cloud or None,
+                },
+            )
+            prompt = brief(db, t)
+            reserved = current(db, t["id"])
+        if launch:
+            try:
+                if workspace:
+                    git.git(
+                        cfg["repo"],
+                        "worktree",
+                        "add",
+                        "-b",
+                        branch,
+                        workspace,
+                        start_sha,
+                    )
+                with commit(db, cfg, reserved):
+                    require(reserved["state"] == "launching", "Launch cancelled.")
+                pane = (
+                    providers.launch(workspace or cfg["repo"], run, args.model, prompt)
+                    if local
+                    else None
+                )
+                with commit(db, cfg, reserved):
+                    change(
+                        db,
+                        reserved,
+                        "launched",
+                        state="running",
+                        pane=pane,
+                        details={"pane": pane},
+                    )
+            except (Problem, OSError, subprocess.SubprocessError) as exc:
+                raise Problem(
+                    f"Launch uncertain. Inspect {run} and worktree, then orvyn recover. {exc}"
+                ) from exc
+    if local:
+        return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch {args.worker}={pane}"
+    return f"Registered {source} attempt {run}. Operator manages execution.\nWorkspace: {workspace or 'operator'}\n{prompt}"
+
+
+def attach(db, args):
+    cfg, t = select(db, args, "running", "paused")
+    with commit(db, cfg, t):
+        require(t["source"] == "cloud", "Use the assigned connector.")
+        unique_cloud(db, args.cloud)
         require(
-            not db.execute(
-                "SELECT 1 FROM events WHERE action='assigned' AND json_extract(details,'$.run')=?",
-                (run,),
-            ).fetchone(),
-            "Run already recorded. Inspect status before resuming.",
+            db.execute(
+                "UPDATE attempts SET cloud=? WHERE run=? AND cloud IS NULL",
+                (args.cloud, t["run"]),
+            ).rowcount,
+            "Already attached.",
         )
-        change(
-            db,
-            "assigned",
-            state="launching" if local else "running",
-            worker=args.worker,
-            model=args.model,
-            source=source,
-            run=run,
-            attempt=t["attempt"] + 1,
-            pane=None,
-            result=None,
-            approval=None,
-            details={
-                "worker": args.worker,
-                "model": args.model,
-                "branch": t["branch"],
-                "source": source,
-                "run": run,
-                "attempt": t["attempt"] + 1,
-                "base": t["checkpoint"] or t["base"],
-            },
-        )
-        prompt = brief(db)
-    if not local:
-        return (
-            f"Registered {source} attempt {run}. Operator manages execution.\n{prompt}"
-        )
-    # Persist intent before invoking an external process. An uncertain outcome
-    # blocks another assignment until the owner reconciles it.
-    try:
-        with write(db, lease=cfg["lease"]):
-            current(db, "launching")
-            pane = providers.launch(cfg["repo"], run, args.model, prompt)
-            change(db, "launched", state="running", pane=pane, details={"pane": pane})
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise Problem(
-            f"Launch uncertain. Inspect tmux -L orvyn ls for {run}, then orvyn recover."
-        ) from exc
-    return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch {args.worker}={pane}"
+        event(db, "cloud.reported", task_id=t["id"], run=t["run"], cloud=args.cloud)
+    return "Operator-reported Cloud reference saved."
 
 
 def checkpoint(db, args):
-    with write(db):
-        t = current(
-            db, "running", "paused", "submitted", "reviewed", "authorized", "changes"
-        )
-        cfg = config(db)
-        require(
-            t["source"] != "ssh", "The assigned device must report its own checkpoint."
-        )
-        require(args.next_step.strip(), "Provide the next action.")
-        sha = git.head(cfg, t["branch"])
-        git.ancestor(cfg, t["checkpoint"] or t["base"], sha)
-        require(sha == args.sha, "Expected SHA does not match origin's task branch.")
-        require(
-            t["verdict"] != "CHANGES" or sha != t["checkpoint"],
-            "Push a revised commit addressing review feedback.",
-        )
-        state = "running" if t["state"] == "running" else "paused"
+    cfg, t = select(
+        db, args, "running", "paused", "submitted", "reviewed", "authorized", "changes"
+    )
+    require(t["source"] != "ssh", "The assigned device must report its own checkpoint.")
+    require(args.next_step.strip(), "Provide the next action.")
+    attempt = db.execute(
+        "SELECT branch,cloud FROM attempts WHERE run=?", (t["run"],)
+    ).fetchone()
+    require(
+        t["source"] != "cloud" or attempt["cloud"], "Attach the Cloud reference first."
+    )
+    branch = attempt["branch"]
+    sha = git.checkpoint(cfg, t, branch, args.sha)
+    with commit(db, cfg, t):
         change(
             db,
+            t,
             "checkpoint",
-            state=state,
+            state="running" if t["state"] == "running" else "paused",
             checkpoint=sha,
+            branch=branch,
             next_step=args.next_step,
             approval=None,
             result=None,
             review=None,
             verdict=None,
-            details={
-                "sha": sha,
-                "next_step": args.next_step,
-                "attempt": t["attempt"],
-                "run": t["run"],
-            },
+            build=None,
+            ci=None,
+            candidate=None,
+            details={"sha": sha, "next_step": args.next_step, "attempt": t["attempt"]},
         )
     return f"Verified {sha}\nNext: {args.next_step}"
 
@@ -261,93 +498,100 @@ def ensure_stopped(t):
 
 
 def pause(db, args):
-    with write(db):
-        t = current(db, "running")
-        ensure_stopped(t)
-        change(db, "paused", state="paused", details={"reason": args.reason})
-    return "Paused. Resume from the last verified checkpoint or the approved base. Later edits are unverified."
+    cfg, t = select(db, args, "running")
+    require(t["source"] != "ssh", "The assigned device must confirm stop.")
+    ensure_stopped(t)
+    with commit(db, cfg, t):
+        change(db, t, "paused", state="paused", details={"reason": args.reason})
+    return "Paused. Later edits are unverified."
 
 
 def recover(db, args):
     with write(db, recover=True):
         cfg = config(db)
-        t = latest(db)
-        active = t and t["state"] in ("launching", "running")
-        require(
-            cfg["recovery"] or (active and t["state"] == "launching"),
-            "No recovery pending.",
-        )
-        if active:
-            require(
-                args.run == t["run"] and args.outcome in ("running", "stopped"),
-                "Confirm the exact run ID and whether it is running or stopped.",
-            )
-            if args.outcome == "stopped":
-                ensure_stopped(t)
-                change(
-                    db,
-                    "reconciled",
-                    state="paused",
-                    details={"run": args.run, "outcome": args.outcome},
-                )
-            else:
-                change(
-                    db,
-                    "reconciled",
-                    state="running",
-                    details={"run": args.run, "outcome": args.outcome},
-                )
-        else:
+        pending = [r for r in tasks(db) if r["uncertain"] or r["state"] == "launching"]
+        require(cfg["recovery"] or pending, "No recovery pending.")
+        if not pending:
             require(not args.run and not args.outcome, "No active run to reconcile.")
+        else:
+            t = next((r for r in pending if r["run"] == args.run), None)
+            require(
+                t and args.outcome,
+                "Confirm an uncertain run ID and its outcome.",
+            )
+    pane = None
+    if pending:
+        pane = t["pane"]
+        if t["state"] == "launching" and t["source"] == "tmux":
+            pane = providers.find_pane(t["run"])
+            if args.outcome == "running":
+                require(pane, "Confirm the tmux session is running before recovery.")
+        if args.outcome == "stopped":
+            ensure_stopped(dict(t, pane=pane))
+    with write(db, recover=True, lease=cfg["lease"]):
+        if pending:
+            if args.outcome == "finished":
+                require(
+                    t["source"] == "ssh"
+                    and db.execute(
+                        "SELECT 1 FROM offers JOIN members USING(binding) WHERE offers.run=? AND members.joined IS NOT NULL",
+                        (t["run"],),
+                    ).fetchone(),
+                    "Only a still-paired device can return a finished result.",
+                )
+            outcome = {
+                "running": "running",
+                "stopped": "paused",
+                "finished": "reporting",
+            }[args.outcome]
+            with launch_guard(t["run"]) if t["state"] == "launching" else nullcontext():
+                change(
+                    db,
+                    t,
+                    "reconciled",
+                    state=outcome,
+                    uncertain=0,
+                    pane=pane,
+                    details={"outcome": args.outcome},
+                )
+            if any(r["uncertain"] or r["state"] == "launching" for r in tasks(db)):
+                return "Recovery hold. Reconcile remaining runs."
+        else:
+            require(not any(r["uncertain"] for r in tasks(db)), "New recovery pending.")
         db.execute("UPDATE hub SET recovery=0")
         event(db, "recovery.approved")
     return "Recovery approved. No new task launched."
 
 
 def record_check(db, args):
-    with write(db):
-        t = current(db, "running", "paused")
-        cfg = config(db)
-        require(t["checkpoint"], "Record a verified checkpoint first.")
-        require(t["verdict"] != "CHANGES", "Checkpoint your revised commit first.")
-        sha = git.verify(cfg, t)
-        if args.file:
-            require(
-                not args.argv and args.sha == sha and args.outcome,
-                "Imported evidence requires --sha and --outcome pass|fail with no command.",
-            )
-            output = text_file(args.file)
-            passed = args.outcome == "pass"
-            source = "operator"
-            command = "Imported test report"
-        else:
-            argv = args.argv
-            if argv[:1] == ["--"]:
-                argv = argv[1:]
-            require(
-                argv and not args.outcome and not args.sha,
-                "Supply a test command after -- or import a file.",
-            )
-            git.clean_at(cfg["repo"], sha)
-            result = subprocess.run(
-                argv,
-                check=False,
-                cwd=cfg["repo"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=900,
-            )
-            git.clean_at(cfg["repo"], sha)
-            output = result.stdout[-24000:].decode(errors="replace")
-            passed = result.returncode == 0
-            command = json.dumps(argv)
-            source = "local"
+    from .integration import test
+
+    cfg, t = select(db, args, "running", "paused")
+    require(
+        t["checkpoint"] and t["verdict"] != "CHANGES",
+        "Record a verified checkpoint first.",
+    )
+    require(
+        db.execute(
+            "SELECT 1 FROM attempts WHERE run=? AND branch=?", (t["run"], t["branch"])
+        ).fetchone(),
+        "Checkpoint the current attempt branch first.",
+    )
+    sha = git.verify(cfg, t)
+    if t["result"]:
+        with commit(db, cfg, t):
+            change(db, t, "retesting", result=None)
+            t = current(db, t["id"])
+    source, command, output, passed = test(cfg, args, sha)
+    git.verify(cfg, t)
+    with commit(db, cfg, t):
         evidence = db.execute(
-            "INSERT INTO checks(plan,sha,command,output,passed,source) VALUES(?,?,?,?,?,?)",
-            (t["id"], sha, command, output, passed, source),
+            "INSERT INTO checks(plan,sha,command,output,passed,source,run,target) VALUES(?,?,?,?,?,?,?,?)",
+            (t["id"], sha, command, output, passed, source, t["run"], t["target_sha"]),
         ).lastrowid
         change(
             db,
+            t,
             "tested",
             result=evidence,
             details={
@@ -362,136 +606,233 @@ def record_check(db, args):
     return f"{output}\nPASS · Evidence #{evidence} at {sha}"
 
 
-def submit(db):
-    with write(db):
-        t = current(db, "running", "paused")
-        ensure_stopped(t)
-        require(
-            t["source"] != "ssh" or t["state"] == "paused",
-            "Confirm remote stop before submission.",
-        )
-        require(
-            t["checkpoint"] and t["checkpoint"] != t["base"],
-            "Push and checkpoint a change first.",
-        )
-        require(
-            db.execute(
-                "SELECT 1 FROM checks WHERE id=? AND plan=? AND passed=1 AND sha=?",
-                (t["result"], t["id"], t["checkpoint"]),
-            ).fetchone(),
-            "Passing checks required on the current checkpoint.",
-        )
-        sha = git.verify(config(db), t)
-        change(
-            db, "submitted", state="submitted", details={"sha": sha, "run": t["run"]}
-        )
+def submit(db, args):
+    cfg, t = select(db, args, "running", "paused")
+    ensure_stopped(t)
+    require(
+        t["source"] != "ssh" or t["state"] == "paused",
+        "Confirm remote stop before submission.",
+    )
+    require(
+        t["checkpoint"] and t["checkpoint"] != t["base"],
+        "Push and checkpoint a change first.",
+    )
+    require(
+        db.execute(
+            "SELECT 1 FROM checks WHERE id=? AND plan=? AND passed=1 AND sha=?",
+            (t["result"], t["id"], t["checkpoint"]),
+        ).fetchone(),
+        "Passing checks required on the current checkpoint.",
+    )
+    sha = git.verify(cfg, t)
+    with commit(db, cfg, t):
+        change(db, t, "submitted", state="submitted", details={"sha": sha})
     return f"Submitted {sha} for review."
 
 
 def review(db, args):
-    with write(db):
-        t = current(db, "submitted")
-        cfg = config(db)
-        sha = git.verify(cfg, t)
-        if args.file:
-            require(
-                args.sha == sha, "Import a review for the exact checkpoint with --sha."
-            )
-            report = text_file(args.file)
-            author = "operator"
-        else:
-            checks = dict(
-                db.execute("SELECT * FROM checks WHERE id=?", (t["result"],)).fetchone()
-            )
-            accounts.verify_manager(db)
-            report = providers.review(
-                cfg["repo"], brief(db), git.delta(cfg, t), checks, args.model
-            )
-            author = "M01 / " + (args.model or "Codex default")
-        verdict = report.partition("\n")[0].strip()
-        require(
-            verdict in ("PASS", "CHANGES") and report.partition("\n")[2].strip(),
-            "Review must begin with PASS or CHANGES on its own line, then findings.",
+    cfg, t = select(db, args, "submitted")
+    sha = git.verify(cfg, t)
+    if args.file:
+        require(args.sha == sha, "Import a review for the exact checkpoint with --sha.")
+        report = text_file(args.file)
+        author = "operator"
+    else:
+        checks = dict(
+            db.execute("SELECT * FROM checks WHERE id=?", (t["result"],)).fetchone()
         )
-        git.verify(cfg, t)
+        accounts.verify_manager(db)
+        diff = git.delta(cfg, t)
+        if parallel(cfg) and t["candidate"]:
+            checks["integration"] = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT kind,source,passed,head,target,candidate,created FROM integrations WHERE id IN (?,?)",
+                    (t["build"], t["ci"]),
+                )
+            ]
+            diff = git.delta(
+                cfg, dict(t, base=t["target_sha"], checkpoint=t["candidate"])
+            )
+        report = providers.review(cfg["repo"], brief(db, t), diff, checks, args.model)
+        author = "M01 / " + (args.model or "Codex default")
+    verdict = report.partition("\n")[0].strip()
+    require(
+        verdict in ("PASS", "CHANGES") and report.partition("\n")[2].strip(),
+        "Review must begin with PASS or CHANGES on its own line, then findings.",
+    )
+    git.verify(cfg, t)
+    with commit(db, cfg, t):
         change(
             db,
+            t,
             "reviewed",
             review=report,
             verdict=verdict,
             state="reviewed" if verdict == "PASS" else "changes",
-            details={"sha": sha, "author": author, "report": report},
+            details={
+                "sha": sha,
+                "author": author,
+                "report": report,
+                "target": t["target_sha"],
+            },
         )
     return f"{author} · {sha}\n{report}"
 
 
 def approve_merge(db, args):
-    with write(db):
-        t = current(db, "reviewed")
-        cfg = config(db)
-        sha = git.verify(cfg, t)
-        require(
-            sha == args.sha and args.target == cfg["target"],
-            "Approval must match the reviewed SHA and target.",
-        )
+    from .integration import require_evidence
+
+    cfg, t = select(db, args, "reviewed")
+    if parallel(cfg):
+        require_evidence(db, t, refresh=cfg)
+    sha = git.verify(cfg, t)
+    require(
+        sha == args.sha and args.target == cfg["target"],
+        "Approval must match the reviewed SHA and target.",
+    )
+    with commit(db, cfg, t):
+        if parallel(cfg):
+            require(
+                args.candidate
+                and args.candidate == t["candidate"]
+                and args.target_sha == t["target_sha"],
+                "Specify the exact --candidate and --target-sha.",
+            )
         change(
             db,
+            t,
             "merge.approved",
             state="authorized",
             approval=sha,
-            details={"sha": sha, "target": args.target},
+            details={
+                "sha": sha,
+                "target": args.target,
+                "base": t["target_sha"],
+                "candidate": t["candidate"],
+                "build": t["build"],
+                "ci": t["ci"],
+            },
         )
     return "Approval recorded. Merge this commit via your Git host, then run orvyn complete."
 
 
-def complete(db):
-    with write(db):
-        t = current(db, "authorized")
-        cfg = config(db)
-        target = git.head(cfg, cfg["target"])
-        git.ancestor(cfg, t["approval"], target)
+def complete(db, args):
+    from .integration import invalidate, require_evidence
+
+    cfg, t = select(db, args, "authorized")
+    if parallel(cfg):
+        require_evidence(db, t)
+    target = git.integrated(cfg, t)
+    with commit(db, cfg, t):
         change(
             db,
+            t,
             "completed",
             state="done",
             details={"target": target, "approved": t["approval"]},
         )
+        for sibling in tasks(db):
+            if (
+                sibling["state"] not in scheduler.FINISHED
+                and sibling["target_sha"] != target
+            ):
+                invalidate(db, sibling, target)
     return "Verified approved commit in the target branch."
 
 
 def close_task(db, args):
     with write(db):
         t = current(
-            db, "approved", "paused", "submitted", "reviewed", "authorized", "changes"
+            db, args.revision, *scheduler.READY, "submitted", "reviewed", "authorized"
         )
-        require(args.revision == t["id"], "Wrong task ID.")
+        if t["decision"]:
+            db.execute(
+                "UPDATE decisions SET state='rejected' WHERE id=?", (t["decision"],)
+            )
         change(
             db,
+            t,
             "closed",
             state="closed",
             approval=None,
+            decision=None,
             details={"reason": args.reason},
         )
     return "Closed without marking the task complete."
 
 
-def status(db):
+def major(db, args):
+    with write(db):
+        if args.command == "major":
+            t = current(db, args.task, *scheduler.READY)
+            require(
+                not t["decision"] and args.reason.strip(), "Supply one new proposal."
+            )
+            i = db.execute(
+                "INSERT INTO decisions(task,run,proposal) VALUES(?,?,?)",
+                (t["id"], t["run"], args.reason),
+            ).lastrowid
+            change(
+                db,
+                t,
+                "change.requested",
+                decision=i,
+                details={"proposal": args.reason, "decision": i},
+            )
+            return f"Task held for owner decision #{i}."
+        d = db.execute(
+            "SELECT * FROM decisions WHERE id=? AND state='pending'", (args.decision,)
+        ).fetchone()
+        require(d, "Stale decision.")
+        t = current(db, d["task"], *scheduler.READY)
+        require(
+            t["decision"] == args.decision and t["run"] == d["run"] and not t["stale"],
+            "Stale decision.",
+        )
+        db.execute("UPDATE decisions SET state='approved' WHERE id=?", (args.decision,))
+        change(
+            db,
+            t,
+            "change.approved",
+            decision=None,
+            details={"decision": args.decision},
+            next_step="Owner approved: " + d["proposal"],
+        )
+    return "Decision approved. Existing path and review requirements still apply."
+
+
+def status(db, task_id=None):
     cfg = config(db)
-    t = latest(db)
+    queue = scheduler.board(db)
     running = online(db)
     hold = bool(
         cfg["recovery"]
         or (cfg["lease"] and not running)
-        or (t and t["state"] == "launching")
+        or any(t["state"] == "launching" for t in queue)
     )
+    t = None
+    if task_id is not None:
+        t = next((x for x in queue if x["id"] == task_id), None)
+        require(t, "Unknown task.")
+    elif len(queue) == 1:
+        t = queue[0]
     data = {
         "online": running,
         "recovery": hold,
         "repo": cfg["repo"],
         "target": cfg["target"],
-        "mode": "relay",
-        "task": dict(t) if t else None,
+        "mode": cfg["mode"],
+        "slots": cfg["slots"] if parallel(cfg) else 1,
+        "task": t,
+        "tasks": queue,
     }
+    if t and t["decision"]:
+        t["proposal"] = db.execute(
+            "SELECT proposal FROM decisions WHERE id=?", (t["decision"],)
+        ).fetchone()[0]
+    if t and not t["draft"]:
+        t["draft"] = plan_text(db, t)
     if t and t["state"] == "offered":
         pending = db.execute(
             "SELECT worker,branch,model,start_sha FROM offers WHERE state='pending' AND plan=?",
