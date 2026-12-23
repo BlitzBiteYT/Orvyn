@@ -91,7 +91,12 @@ class Distribution(unittest.TestCase):
             install = ["sh", ROOT / "install.sh", "--wheel", wheel, "--sha256"]
             self.call([*install, "0" * 64], fail=True)
             self.assertFalse(app.exists())
-            self.call([*install, hashlib.sha256(wheel.read_bytes()).hexdigest()])
+            digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+            prefix.mkdir()
+            (prefix / "bin").symlink_to(p.root)
+            self.call([*install, digest], fail=True)
+            (prefix / "bin").unlink()
+            self.call([*install, digest])
             self.assertEqual(self.call([app, "--version"]), __version__)
             self.call([app, "backup", "keygen"])
             signing = Ed25519PrivateKey.generate()
@@ -121,6 +126,9 @@ class Distribution(unittest.TestCase):
             apply = [app, "update", "apply", manifest, "--key", key, "--approve"]
             original = (prefix / "current").resolve()
             self.assertEqual(json.loads(self.call(check))["approval"], digest)
+            manifest.write_text('{"signature":"hidden",' + manifest.read_text()[1:])
+            self.call(check, fail=True)
+            sign()
             self.assertEqual((prefix / "current").resolve(), original)
             manifest.write_text(
                 manifest.read_text().replace("Local test fixture", "tampered")
@@ -139,10 +147,25 @@ class Distribution(unittest.TestCase):
             spec["to_schema"] = 6
             self.call([*apply, sign()])
             self.assertEqual(self.call([app, "--version"]), target)
-            journal = json.loads((prefix / "rollback.json").read_text())
+            journal = json.loads((prefix / "current/rollback.json").read_text())
             self.call(
                 [app, "verify-backup", p.root / "state/updates" / journal["snapshot"]]
             )
+            # Another authentic backup under the same key is still the wrong snapshot.
+            snapshot = p.root / "state/updates" / journal["snapshot"]
+            backup = snapshot.read_bytes()
+            alternate = next(
+                path for path in snapshot.parent.glob("*.ovb") if path != snapshot
+            )
+            snapshot.write_bytes(alternate.read_bytes())
+            self.call([app, "update", "rollback", "--approve"], fail=True)
+            snapshot.write_bytes(backup)
+            (old_code,) = original.glob("lib/python*/site-packages/orvyn/cli.py")
+            source = old_code.read_bytes()
+            old_code.write_bytes(source + b"# changed")
+            self.call([app, "update", "rollback", "--approve"], fail=True)
+            self.assertEqual(self.call([app, "--version"]), target)
+            old_code.write_bytes(source)
             self.call([app, "update", "rollback", "--approve"])
             self.assertEqual(self.call([app, "--version"]), __version__)
             self.assertEqual((prefix / "current").resolve(), original)

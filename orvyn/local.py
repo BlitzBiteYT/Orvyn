@@ -17,7 +17,9 @@ def options(add):
         dest="action", required=True
     )
     sub.add_parser("models")
-    sub.add_parser("history")
+    sub.add_parser("history").add_argument(
+        "--sha", help="Show one checkpoint diff and checks"
+    )
     p = sub.add_parser("restore")
     p.add_argument("sha")
     p.add_argument("--approve", action="store_true")
@@ -117,7 +119,9 @@ def generate(model, digest, prompt, *, file=False):
     require(
         result.get("model") == model
         and result.get("done") is True
-        and result.get("done_reason") != "length"
+        and result.get("done_reason") in (None, "stop")
+        and not result.get("remote_host")
+        and not result.get("remote_model")
         and model_digest(model) == digest,
         "Incomplete result or model changed. Inspect the assignment.",
     )
@@ -150,7 +154,7 @@ def manager(db, cfg, model, prompt, t=None):
     return generate(model, digest, prompt), "M01 / Ollama " + model + " " + digest
 
 
-def recover(db, cfg, a):
+def verify_pin(cfg, a):
     require(
         re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", a.sha), "Supply the full checkpoint."
     )
@@ -165,6 +169,53 @@ def recover(db, cfg, a):
         == a.sha,
         "Unverified checkpoint.",
     )
+
+
+def history(db, cfg, a):
+    repo = cfg["repo"]
+    if a.sha is not None:
+        verify_pin(cfg, a)
+        checks = [
+            dict(row)
+            for row in db.execute(
+                """SELECT id,plan,run,target,source,passed FROM checks WHERE sha=? ORDER BY id""",
+                (a.sha,),
+            )
+        ]
+        diff = git.git(
+            repo, "show", "--no-ext-diff", "--no-textconv", "--stat", "--patch", a.sha
+        )
+        return json.dumps({"checks": checks}, indent=2) + "\n" + diff
+    refs = git.git(
+        repo,
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(objectname) %(committerdate:iso) %(authorname) %(subject)",
+        "refs/orvyn/checkpoints/",
+    )
+    results = {
+        row["sha"]: row
+        for row in db.execute(
+            "SELECT sha,passed,source FROM checks WHERE id IN (SELECT max(id) FROM checks GROUP BY sha)"
+        )
+    }
+    lines = []
+    for line in refs.splitlines():
+        test = results.get(line.partition(" ")[0])
+        label = (
+            "untested"
+            if not test
+            else ("PASS" if test["passed"] else "FAIL")
+            + " · "
+            + (test["source"] or "unknown")
+        )
+        lines.append(f"{line}  [{label}]")
+    return "\n".join(lines)
+
+
+def recover(db, cfg, a):
+    verify_pin(cfg, a)
+    repo = cfg["repo"]
     if not a.approve:
         return git.git(repo, "show", "--no-ext-diff", "--no-textconv", "--stat", a.sha)
     suffix = secrets.token_hex(6)
@@ -176,19 +227,37 @@ def recover(db, cfg, a):
     return f"Recovered into {path}. Original worktrees and holds preserved."
 
 
+def verify_workspace(cfg, t, attempt, work):
+    require(
+        work.resolve() == work
+        and git.git(work, "rev-parse", "--show-toplevel") == str(work)
+        and git.git(work, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        == git.git(
+            cfg["repo"], "rev-parse", "--path-format=absolute", "--git-common-dir"
+        ),
+        "Worktree does not belong to this project.",
+    )
+    require(
+        git.git(work, "branch", "--show-current") == attempt["branch"]
+        and git.git(work, "rev-parse", "HEAD")
+        == (t["checkpoint"] or attempt["start_sha"]),
+        "Branch changed. Verify the worktree and checkpoint any manual commits first.",
+    )
+    require(
+        git.head(cfg, cfg["target"]) == t["target_sha"],
+        "Target moved. Review the new base.",
+    )
+
+
 def command(db, a):
     cfg = config(db)
     require(policy.local(cfg), "Use init --offline for local execution.")
     if a.action == "models":
         return json.dumps(models(), indent=2)
+    if a.action in ("history", "restore"):
+        require(git.remote_id(cfg["repo"]) == cfg["remote"], "Local project changed.")
     if a.action == "history":
-        return git.git(
-            cfg["repo"],
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(objectname) %(committerdate:iso) %(authorname) %(subject)",
-            "refs/orvyn/checkpoints/",
-        )
+        return history(db, cfg, a)
     if a.action == "restore":
         return recover(db, cfg, a)
     path = scheduler.path(a.file)
@@ -215,15 +284,14 @@ def command(db, a):
             dest.resolve() == dest and dest.parent.is_dir(),
             "Use a regular path within the worktree.",
         )
-        require(
-            git.git(work, "branch", "--show-current") == attempt["branch"],
-            "Wrong branch.",
-        )
+        verify_workspace(cfg, t, attempt, work)
         if a.action == "save":
             require(
                 a.next_step.strip() and dest.is_file(),
                 "Provide a file and next action.",
             )
+            with workflow.commit(db, cfg, t):
+                ops.development(db, t["worker"], t["id"])
             git.git(work, "add", "--", path)
             git.git(
                 work,
@@ -276,7 +344,9 @@ def command(db, a):
             + a.instruction
         )
         value = generate(model, binding[0], prompt, file=True)
+        verify_workspace(cfg, t, attempt, work)
         with workflow.commit(db, cfg, t, guarded=True):
+            ops.gate(db, t["worker"], t["id"], reserved=True, run=a.run)
             require(dest.resolve() == dest, "Worktree changed.")
             with dest.open("x", encoding="utf8") as stream:
                 stream.write(value)

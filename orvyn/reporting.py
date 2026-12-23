@@ -241,6 +241,9 @@ def log(db, seq, action, task, details):
                 ref += " · " + str(value)
     now = int(time.time())
     for channel in CHANNELS:
+        # Extension errors must not implicitly opt into an external route.
+        if action.startswith("plugin.") and channel not in ("terminal", "dashboard"):
+            continue
         if not enabled(db, channel, topic):
             continue
         if not db.execute(

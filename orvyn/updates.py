@@ -15,7 +15,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import __version__, backup, policy
-from .store import Problem, config, event, home, lease_lock, require, write
+from .store import (
+    Problem,
+    config,
+    event,
+    home,
+    lease_lock,
+    require,
+    unique_fields,
+    write,
+)
 
 
 def read(source, limit):
@@ -25,8 +34,10 @@ def read(source, limit):
         require(
             url.scheme == "https"
             and url.hostname
-            and not url.username
-            and not url.password
+            and url.username is None
+            and url.password is None
+            and url.path.startswith("/")
+            and not url.path.startswith("//")
             and not url.query
             and not url.fragment
             and url.port in (None, 443),
@@ -48,7 +59,8 @@ def read(source, limit):
             path.is_file() and path.stat().st_size <= limit,
             "Missing or oversized update file.",
         )
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
     require(len(data) <= limit, "Update file too large.")
     return data
 
@@ -71,7 +83,7 @@ def check(db, a):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     except ImportError as exc:
         raise Problem("Install cryptography for update verification.") from exc
-    document = json.loads(read(a.source, 65536))
+    document = json.loads(read(a.source, 65536), object_pairs_hook=unique_fields)
     require(
         isinstance(document, dict)
         and set(document) == {"signed", "signature"}
@@ -82,6 +94,10 @@ def check(db, a):
     raw = json.dumps(
         manifest, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode()
+    require(
+        a.key.is_file() and a.key.stat().st_size == 32,
+        "Supply the trusted 32-byte public key.",
+    )
     key = Ed25519PublicKey.from_public_bytes(a.key.read_bytes())
     try:
         key.verify(base64.b64decode(document["signature"], validate=True), raw)
@@ -130,6 +146,10 @@ def managed():
         "Use the managed installation for activation.",
     )
     root = Path(os.environ["ORVYN_INSTALL"]).resolve()
+    require(
+        root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o022,
+        "Use an owner-controlled installation directory.",
+    )
     active = (root / "current").resolve(strict=True)
     require(
         active.parent == root / "versions" and Path(sys.prefix).resolve() == active,
@@ -186,8 +206,9 @@ def stage(db, a, release, root):
                 str(package),
             ],
         )
+        package_digest(directory)
         require(
-            run(python, ["-m", "orvyn", "--version"]) == target,
+            run(python, ["-m", "orvyn", "--version"], ORVYN_HOME=tmp) == target,
             "Package version mismatch.",
         )
         # Migration rehearsal uses a disposable, credential-free copy.
@@ -204,6 +225,38 @@ print(db.execute("PRAGMA user_version").fetchone()[0])
             "Migration schema mismatch.",
         )
     return directory
+
+
+def file_digest(path):
+    require(
+        path.is_file() and not path.is_symlink(), "Missing or linked rollback file."
+    )
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def package_digest(directory):
+    # Check the retained application before running its interpreter on rollback.
+    packages = list(directory.glob("lib/python*/site-packages/orvyn"))
+    require(
+        len(packages) == 1 and not packages[0].is_symlink(), "Missing managed package."
+    )
+    require(
+        (packages[0] / "__main__.py").is_file()
+        and (packages[0] / "__init__.py").is_file(),
+        "Incomplete managed application.",
+    )
+    files = [directory / "pyvenv.cfg"]
+    for path in packages[0].rglob("*"):
+        require(not path.is_symlink(), "Linked application files are unsupported.")
+        if path.is_file() and "__pycache__" not in path.parts:
+            files.append(path)
+    inventory = [(str(p.relative_to(directory)), file_digest(p)) for p in sorted(files)]
+    inventory.append(("bin/python", file_digest((directory / "bin/python").resolve())))
+    return hashlib.sha256(json.dumps(inventory).encode()).hexdigest()
 
 
 def activate(root, directory):
@@ -238,9 +291,32 @@ def command(db, a):
             ).fetchone(),
             "Drain work, reconcile recovery and stop the current hub first.",
         )
-        journal = root / "rollback.json"
         if a.action == "rollback":
-            old = json.loads(journal.read_text())
+            journal = current / "rollback.json"
+            require(
+                journal.is_file(),
+                "No verified rollback record for this version. Use the manual recovery procedure.",
+            )
+            old = json.loads(journal.read_text(), object_pairs_hook=unique_fields)
+            require(
+                isinstance(old, dict)
+                and all(
+                    isinstance(old.get(k), str)
+                    for k in (
+                        "active",
+                        "home",
+                        "previous",
+                        "version",
+                        "snapshot",
+                        "package_hash",
+                        "snapshot_hash",
+                    )
+                )
+                and type(old.get("schema")) == int
+                and Path(old["snapshot"]).name == old["snapshot"]
+                and Path(old["previous"]).name == old["previous"],
+                "Invalid rollback record.",
+            )
             require(
                 old["active"] == current.name and old["home"] == str(home()),
                 "Rollback belongs to a different version or hub.",
@@ -248,6 +324,14 @@ def command(db, a):
             previous = (root / "versions" / old["previous"]).resolve()
             require(previous.parent == root / "versions", "Invalid rollback directory.")
             source = home() / "updates" / old["snapshot"]
+            require(
+                file_digest(source) == old["snapshot_hash"],
+                "Pre-update snapshot changed.",
+            )
+            require(
+                package_digest(previous) == old["package_hash"],
+                "Previous package changed.",
+            )
             python = previous / "bin/python"
             require(
                 run(python, ["-m", "orvyn", "--version"]) == old["version"],
@@ -278,8 +362,15 @@ def command(db, a):
             return message
         snap = json.loads(backup.snapshot(db, reason="pre-update", private=True))
         source = home() / "updates" / snap["snapshot"]
+        snapshot_hash = file_digest(source)
+        package_hash = package_digest(current)
         run(sys.executable, ["-m", "orvyn", "verify-backup", str(source)])
         candidate = stage(db, a, release, root)
+        require(
+            file_digest(source) == snapshot_hash
+            and package_digest(current) == package_hash,
+            "Rollback material changed while staging.",
+        )
         record = {
             "home": str(home()),
             "previous": current.name,
@@ -287,10 +378,15 @@ def command(db, a):
             "schema": release["from_schema"],
             "active": candidate.name,
             "snapshot": snap["snapshot"],
+            "snapshot_hash": snapshot_hash,
+            "package_hash": package_hash,
         }
-        tmp = root / (".undo-" + secrets.token_hex(6))
-        tmp.write_text(json.dumps(record))
-        os.replace(tmp, journal)
+        # Switching current publishes the rollback record and its exact release
+        # together. A failed activation cannot overwrite the active undo record.
+        with (candidate / "rollback.json").open("x") as journal:
+            json.dump(record, journal)
+            journal.flush()
+            os.fsync(journal.fileno())
         with write(db, admin=True):
             event(
                 db, "update.approved", sha=release["approval"], state=release["version"]

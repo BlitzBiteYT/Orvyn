@@ -2,13 +2,16 @@
 
 import hashlib
 import http.client
+import ipaddress
 import json
 import re
+import socket
+import ssl
 import time
 from urllib.parse import urlsplit
 
 from . import git, operations, policy, scheduler
-from .store import Problem, config, event, require, write
+from .store import Problem, config, event, require, unique_fields, write
 
 PERMISSIONS = {"repository", "files", "network", "notifications"}
 FIELDS = {"api", "name", "version", "permissions", "on", "metric", "minimum"}
@@ -39,6 +42,7 @@ def validate(spec):
             type(p[k]) == list
             and len(p[k]) <= 8
             and all(isinstance(x, str) for x in p[k])
+            and len(set(p[k])) == len(p[k])
             for k in ("files", "network", "notifications")
         ),
         "Declare exact permissions.",
@@ -91,28 +95,82 @@ def measure(db, spec):
         )
     cfg = config(db)
     repo = cfg["repo"]
+    require(git.remote_id(repo) == cfg["remote"], "Plugin project changed.")
     sha = git.git(
-        repo, "rev-parse", "--verify", "refs/heads/" + cfg["target"] + "^{commit}"
+        repo,
+        "rev-parse",
+        "--verify",
+        "refs/heads/" + cfg["target"] + "^{commit}",
+        local_only=True,
     )
     total = 0
     for path in spec["permissions"]["files"]:
-        entry = git.git(repo, "ls-tree", "-l", sha, "--", path).split()
+        raw = git.git(
+            repo,
+            "ls-tree",
+            "-lz",
+            "--full-tree",
+            sha,
+            "--",
+            path,
+            raw=True,
+            local_only=True,
+        )
+        header, _, filename = raw.partition(b"\t")
+        entry = header.split()
         require(
-            len(entry) >= 5
-            and entry[0] in ("100644", "100755")
+            filename == path.encode() + b"\0"
+            and len(entry) == 4
+            and entry[0] in (b"100644", b"100755")
+            and entry[1] == b"blob"
             and int(entry[3]) <= 65536,
             "Missing or unsupported file.",
         )
         total += len(
-            git.git(repo, "cat-file", "blob", entry[2], raw=True).decode().splitlines()
+            git.git(
+                repo,
+                "cat-file",
+                "blob",
+                entry[2].decode("ascii"),
+                raw=True,
+                local_only=True,
+            )
+            .decode()
+            .splitlines()
         )
     return total
+
+
+class PluginConnection(http.client.HTTPSConnection):
+    """Resolve once and connect to the inspected address with hostname verification."""
+
+    def connect(self):
+        require(not policy.isolated, "Network plugin denied.")
+        addresses = socket.getaddrinfo(self.host, 443, type=socket.SOCK_STREAM)
+        require(addresses, "Plugin destination unavailable.")
+        for _, _, _, _, addr in addresses:
+            ip = ipaddress.ip_address(addr[0])
+            require(
+                ip.is_global and not ip.is_multicast and not ip.is_reserved,
+                "Plugin destinations must use public addresses.",
+            )
+        context = ssl.create_default_context()
+        for family, kind, protocol, _, addr in addresses:
+            with socket.socket(family, kind, protocol) as sock:
+                sock.settimeout(self.timeout)
+                try:
+                    sock.connect(addr)
+                except OSError:
+                    continue
+                self.sock = context.wrap_socket(sock, server_hostname=self.host)
+                return
+        raise Problem("Plugin destination unreachable.")
 
 
 def post(url, payload):
     require(not policy.isolated, "Network plugin denied.")
     dest = urlsplit(url)
-    conn = http.client.HTTPSConnection(dest.hostname, timeout=5)
+    conn = PluginConnection(dest.hostname, timeout=5)
     try:
         conn.request(
             "POST", dest.path, json.dumps(payload), {"Content-Type": "application/json"}
@@ -125,7 +183,7 @@ def post(url, payload):
 def run(db, row, *, automatic=False):
     name, digest = row["name"], row["digest"]
     try:
-        spec = json.loads(row["manifest"])
+        spec = json.loads(row["manifest"], object_pairs_hook=unique_fields)
         validate(spec)
         require(
             hashlib.sha256(row["manifest"].encode()).hexdigest() == digest
@@ -185,7 +243,7 @@ def command(db, a):
             "Expected a small JSON manifest.",
         )
         raw = a.manifest.read_bytes()
-        spec = json.loads(raw.decode())
+        spec = json.loads(raw.decode(), object_pairs_hook=unique_fields)
         validate(spec)
         digest = hashlib.sha256(raw).hexdigest()
         if a.action == "inspect":

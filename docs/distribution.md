@@ -25,7 +25,7 @@ orvyn --version
 orvyn doctor
 ```
 
-For local installation without a fetch, substitute `sh install.sh --wheel "$WHEEL" --sha256 "$DIGEST"` using a reviewed wheel and its trusted lowercase SHA-256. The script uses pip without an index or dependency downloads. Each version has a separate venv inheriting trusted system packages. The launcher resolves the current version on each invocation. Retain old version directories. Use one managed prefix per project. Bootstrap refuses to replace an existing installation. Use a fresh prefix after a failed bootstrap.
+For local installation without a fetch, substitute `sh install.sh --wheel "$WHEEL" --sha256 "$DIGEST"` using a reviewed wheel and its trusted lowercase SHA-256. The script uses pip without an index or dependency downloads. Each version has a separate venv inheriting trusted system packages. The launcher resolves the current version on each invocation. Retain old version directories. Use one managed prefix per project. Bootstrap refuses to replace an existing installation or launcher. The prefix, bin and versions directories must be owner-controlled directories without group or public write access. Use the standard `orvyn-VERSION-py3-none-any.whl` filename. The installer verifies that Orvyn resolves inside the new environment. Use a fresh prefix after a failed bootstrap.
 
 Diagnostics report OS, machine, Python, SQLite, Git version, discovered executables, cryptography and a real network-filter probe. Discovery establishes tool presence only. It never signs in or queries provider usage. Use explicit provider or local inventory commands to check service availability.
 
@@ -51,7 +51,7 @@ Apply verifies the signature again, requires a newer compatible version, obtains
 
 ### Publisher format
 
-The JSON envelope has exactly `signed` and `signature`. Sign the bytes produced by Python `json.dumps(signed, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()` using Ed25519. Encode the signature with standard Base64. The approval hash is SHA-256 of those same bytes. Example fields below are illustrative and do not identify a release.
+Duplicate JSON keys are rejected. The JSON envelope has exactly `signed` and `signature`. Sign the bytes produced by Python `json.dumps(signed, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()` using Ed25519. Encode the signature with standard Base64. The approval hash is SHA-256 of those same bytes. Example fields below are illustrative and do not identify a release.
 
 ```json
 {
@@ -78,7 +78,7 @@ Stop writers, account for new decisions and external jobs, and back up current w
 orvyn update rollback --approve
 ```
 
-The previous installation verifies its version and the encrypted snapshot. A matching schema retains current state. A different schema restores the snapshot into a new sibling directory and prints the new `ORVYN_HOME`. Set that path before starting the older client. The newer database remains untouched. Reconcile work and holds since the snapshot, re-pair devices and reapprove grants omitted from portable backups. Follow [recovery instructions](operations.md) before allowing dispatch. Rollback cannot undo external commits, consumed credentials or remote actions. If the launcher or migrated database cannot open, use the saved full copy with the previous installation as described in the [manual rollback procedure](parallel.md#install-or-upgrade).
+The activation record lives in the staged version at `current/rollback.json`. Activation switches the record and executable together. Rollback checks the exact ciphertext digest, retained application files, Python executable and environment configuration before running the older verifier. Another authentic snapshot cannot substitute for the pre-update snapshot. The previous installation then verifies its version and authenticates the snapshot. Keep the entire tools directory and its system dependencies under trusted owner control. The record detects changes to retained files and does not protect against an attacker who controls the owner account. If an older development build created only the former unbound rollback record, use manual recovery. A matching schema retains current state. A different schema restores the snapshot into a new sibling directory and prints the new `ORVYN_HOME`. Set that path before starting the older client. The newer database remains untouched. Reconcile work and holds since the snapshot, re-pair devices and reapprove grants omitted from portable backups. Follow [recovery instructions](operations.md) before allowing dispatch. Rollback cannot undo external commits, consumed credentials or remote actions. If the launcher or migrated database cannot open, use the saved full copy with the previous installation as described in the [manual rollback procedure](parallel.md#install-or-upgrade).
 
 ## Build locally
 

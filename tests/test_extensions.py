@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from orvyn import local, policy, store
+from orvyn import local, plugins, policy, store
 from orvyn.demo import Pilot
 
 
@@ -73,6 +74,18 @@ class Project(unittest.TestCase):
         p.draft()
         p.assign()
         self.assertEqual(p.status()["task"]["state"], "running")
+
+    def test_plugin_grant_is_limited_to_reviewed_repository(self):
+        p = self.p
+        p.boot()
+        path = p.root / "malformed.json"
+        path.write_text('{"api": 2,' + json.dumps(manifest())[1:])
+        self.assertIn("Duplicate", p.cli("plugin", "inspect", path, fail=True))
+        self.install(manifest())
+        p.git("remote", "set-url", "origin", str(p.root / "another"))
+        p.cli("plugin", "run", "size", fail=True)
+        self.assertFalse(json.loads(p.cli("plugin", "list"))[0]["enabled"])
+        self.assertTrue(p.status()["online"])
 
     def test_background_extension_failure_cannot_stop_queue(self):
         p = self.p
@@ -178,6 +191,101 @@ class Project(unittest.TestCase):
         self.assertIn("Offline", p.cli("plugin", "inspect", path, fail=True))
         self.assertEqual(p.status()["task"]["attempt"], 0)
 
+    def test_offline_schedule_obeys_stops_and_recovery(self):
+        from tests.test_operations import iso
+
+        p = self.offline()
+        now = time.time()
+        args = (
+            "schedule",
+            "add",
+            "work",
+            "--task",
+            "T1",
+            "--worker",
+            "W01",
+            "--model",
+            "local",
+            "--zone",
+            "UTC",
+            "--start",
+            iso(now - 5),
+            "--end",
+            iso(now + 300),
+            "--via",
+        )
+        p.cli("stop", "all")
+        self.assertIn("offline", p.cli(*args, "codex", fail=True))
+        p.cli(*args, "manual")
+        db = sqlite3.connect(p.root / "private/state.sqlite3")
+        self.addCleanup(db.close)
+
+        def wait_for(sql):
+            for _ in range(100):
+                if db.execute(sql).fetchone():
+                    return
+                time.sleep(0.1)
+            self.fail(sql)
+
+        wait_for("SELECT 1 FROM occurrences WHERE status LIKE '%stop%'")
+        p.stop(crash=True)
+        p.boot()
+        p.cli("clear-stop", "all", "--approve")
+        wait_for("SELECT 1 FROM occurrences WHERE status LIKE '%Recovery%'")
+        self.assertEqual(p.status()["task"]["attempt"], 0)
+        p.cli("recover", "--approve")
+        wait_for("SELECT 1 FROM plans WHERE state='running'")
+        t = p.status()["task"]
+        self.assertEqual(t["source"], "manual")
+        self.assertTrue(Path(t["workspace"]).is_dir())
+        self.assertEqual(t["attempt"], 1)
+
+    def test_local_evidence_history_and_exact_target(self):
+        p = self.offline()
+        p.cli("start", "--manual", "--model", "operator")
+        t = p.status()["task"]
+        (Path(t["workspace"]) / "app.py").write_text("print(42)")
+        p.cli("local", "save", t["run"], "--file", "app.py", "--next", "verify")
+        sha = p.status()["task"]["checkpoint"]
+        self.assertIn("untested", p.cli("local", "history"))
+        self.assertIn(
+            "offline",
+            p.cli(
+                "check", "--file", p.plan, "--sha", sha, "--outcome", "pass", fail=True
+            ),
+        )
+        p.cli("submit", "--stopped", fail=True)
+        p.cli("check", "--", sys.executable, "app.py")
+        self.assertIn("PASS", p.cli("local", "history"))
+        detail = p.cli("local", "history", "--sha", sha)
+        self.assertIn('"passed": 1', detail)
+        self.assertIn("+print(42)", detail)
+        p.cli("local", "history", "--sha", "HEAD", fail=True)
+        p.cli("submit", "--stopped")
+        review = p.root / "review"
+        review.write_text("PASS\nChecked locally.")
+        p.cli("review", "--file", review, "--sha", sha)
+        p.cli("approve", "merge", sha, "--target", "main")
+        p.git("merge", "--ff-only", sha)
+        p.git("commit", "--allow-empty", "-m", "Extra unapproved change")
+        self.assertIn("exact approved commit", p.cli("complete", fail=True))
+        self.assertEqual(p.status()["task"]["state"], "authorized")
+
+    def test_local_save_rejects_an_unverified_parent(self):
+        p = self.offline()
+        p.cli("start", "--manual", "--model", "operator")
+        t = p.status()["task"]
+        work = Path(t["workspace"])
+        p.git("-C", work, "commit", "--allow-empty", "-m", "Manual change")
+        parent = p.git("-C", work, "rev-parse", "HEAD")
+        (work / "answer.py").write_text("print(42)")
+        save = ("local", "save", t["run"], "--file", "answer.py", "--next", "check")
+        self.assertIn("Branch changed", p.cli(*save, fail=True))
+        self.assertEqual(p.git("-C", work, "rev-parse", "HEAD"), parent)
+        p.cli("checkpoint", parent, "--next", "continue")
+        p.cli(*save)
+        self.assertNotEqual(p.status()["task"]["checkpoint"], parent)
+
     @unittest.skipUnless(policy.supported(), "requires Linux libseccomp")
     def test_parallel_local_checks_cover_exact_candidate(self):
         p = self.p
@@ -216,6 +324,19 @@ class Project(unittest.TestCase):
         p.cli("ci", "--local", checks, fail=True)
         checks.write_text(json.dumps({"unit": [sys.executable, "app.py"]}))
         p.cli("ci", "--local", checks)
+        self.assertIn(
+            "offline",
+            p.cli(
+                "build",
+                "--sha",
+                t["candidate"],
+                "--file",
+                checks,
+                "--outcome",
+                "pass",
+                fail=True,
+            ),
+        )
         p.cli("build", "--sha", t["candidate"], "--", sys.executable, "app.py")
         review = p.root / "review"
         review.write_text("PASS\nVerified.")
@@ -327,6 +448,33 @@ class Project(unittest.TestCase):
 
 
 class LocalPolicy(unittest.TestCase):
+    def test_plugin_refuses_private_or_mixed_dns_answers(self):
+        answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))
+            for ip in ("1.1.1.1", "127.0.0.1")
+        ]
+        with (
+            patch("orvyn.plugins.socket.getaddrinfo", return_value=answers),
+            patch("orvyn.plugins.socket.socket") as connect,
+        ):
+            with self.assertRaisesRegex(store.Problem, "public addresses"):
+                plugins.post("https://example.org/events", {})
+            connect.assert_not_called()
+
+    def test_model_rejects_interrupted_and_remote_responses(self):
+        for extra in (
+            {"done_reason": "cancelled"},
+            {"remote_model": "other"},
+            {"done_reason": "length"},
+        ):
+            reply = dict(model="sample:v1", done=True, response="unexpected", **extra)
+            with (
+                patch("orvyn.local.api", return_value=reply),
+                patch("orvyn.local.model_digest", return_value="same"),
+                self.assertRaises(store.Problem),
+            ):
+                local.generate("sample:v1", "same", "test")
+
     def test_reject_cloud_capable_ollama(self):
         with patch(
             "orvyn.local.api", return_value={"cloud": {"disabled": False}}

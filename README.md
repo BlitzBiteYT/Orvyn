@@ -6,7 +6,7 @@ A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or 
 
 [Offline projects, plugins and simulation](docs/extensions.md) · [Installation and signed updates](docs/distribution.md)
 
-For a local project, provision Git and your tools first. Run `orvyn doctor` to check the Linux network filter. In a separate checkout with a private, unused `ORVYN_HOME`, choose `orvyn init --offline`. Orvyn keeps checkpoints in local Git and blocks remote services. Use manual assignments or an installed local Ollama model with cloud disabled. [Follow the workflow](docs/extensions.md#complete-a-local-assignment) through owner review and recovery.
+For a local project, provision Git and your tools first. Run `orvyn doctor` to check the Linux network filter. In a separate checkout with a private, unused `ORVYN_HOME`, choose `orvyn init --offline`. Orvyn keeps checkpoints in local Git, requires local test commands and blocks remote services. Inspect a saved patch and its checks with `orvyn local history --sha "$SHA"`. Use manual assignments or an installed local Ollama model with cloud disabled. [Follow the workflow](docs/extensions.md#complete-a-local-assignment) through owner review and recovery.
 
 Use `orvyn simulate --config examples/scenario.json` from this checkout to try failure, virtual time and Context Mode in a temporary project. Protocol 1 plugins require explicit approval of each manifest. No plugins are enabled by default.
 

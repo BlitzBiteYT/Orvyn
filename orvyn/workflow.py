@@ -153,7 +153,7 @@ def initialize(db, target):
                 repo, "for-each-ref", "--format=%(refname)", "refs/orvyn/project"
             ):
                 git.git(repo, "update-ref", "refs/orvyn/project", sha, "")
-            git.git(repo, "update-ref", f"refs/orvyn/checkpoints/{sha}", sha)
+            git.pin(repo, sha)
         db.execute(
             "INSERT INTO hub(id,repo,target,remote) VALUES(1,?,?,?)",
             (str(repo), target, git.remote_id(repo)),
@@ -247,6 +247,8 @@ def new_plan(db, args):
             manifest, indent=2, ensure_ascii=False
         )
     with write(db, lease=cfg["lease"]):
+        if not args.file:
+            ops.check_stop(db, "M01")
         require(
             last == latest(db) and cfg["mode"] == config(db)["mode"],
             "Plan or mode changed.",
@@ -461,6 +463,8 @@ def start(db, args):
     )
     run = args.cloud or providers.run_id()
     start_sha = verify_start(cfg, t)
+    if policy.local(cfg):
+        git.pin(cfg["repo"], start_sha)
     if local:
         providers.validate_model(args.model)
         require(
@@ -638,7 +642,10 @@ def pause(db, args):
     cfg, t = select(db, args, "running")
     require(t["source"] != "ssh", "The assigned device must confirm stop.")
     ensure_stopped(t)
-    with commit(db, cfg, t):
+    with (
+        launch_guard(t["run"]) if policy.local(cfg) else nullcontext(),
+        commit(db, cfg, t),
+    ):
         change(db, t, "paused", state="paused", details={"reason": args.reason})
     return "Paused. Later edits are unverified."
 
@@ -792,6 +799,18 @@ def record_check(db, args):
     return f"{output}\nPASS · Evidence #{evidence} at {sha}"
 
 
+def require_local_test(db, cfg, t):
+    if policy.local(cfg):
+        require(
+            db.execute(
+                """SELECT 1 FROM checks WHERE id=? AND plan=? AND run=? AND sha=?
+                   AND target=? AND source='local' AND passed=1""",
+                (t["result"], t["id"], t["run"], t["checkpoint"], t["target_sha"]),
+            ).fetchone(),
+            "Run a passing local check for this attempt, checkpoint and target.",
+        )
+
+
 def submit(db, args):
     cfg, t = select(db, args, "running", "paused")
     ensure_stopped(t)
@@ -810,8 +829,12 @@ def submit(db, args):
         ).fetchone(),
         "Passing checks required on the current checkpoint.",
     )
+    require_local_test(db, cfg, t)
     sha = git.verify(cfg, t)
-    with commit(db, cfg, t):
+    with (
+        launch_guard(t["run"]) if policy.local(cfg) else nullcontext(),
+        commit(db, cfg, t),
+    ):
         change(db, t, "submitted", state="submitted", details={"sha": sha})
     return f"Submitted {sha} for review."
 
@@ -881,6 +904,8 @@ def review(db, args):
     )
     git.verify(cfg, t)
     with commit(db, cfg, t, guarded=True):
+        if not args.file:
+            ops.check_stop(db, "M01")
         change(
             db,
             t,
@@ -902,6 +927,7 @@ def approve_merge(db, args):
     from .integration import require_evidence
 
     cfg, t = select(db, args, "reviewed")
+    require_local_test(db, cfg, t)
     if parallel(cfg):
         require_evidence(db, t, refresh=cfg)
     sha = git.verify(cfg, t)
@@ -941,6 +967,7 @@ def complete(db, args):
     from .integration import invalidate, require_evidence
 
     cfg, t = select(db, args, "authorized")
+    require_local_test(db, cfg, t)
     if parallel(cfg):
         require_evidence(db, t)
     target = git.integrated(cfg, t)

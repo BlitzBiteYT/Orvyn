@@ -112,7 +112,7 @@ def parser():
         if name == "status":
             target(p, False)
             p.add_argument("--json", action="store_true")
-    p = add("plan", "Draft with Codex M01 or import a plan")
+    p = add("plan", "Draft with M01 or import a plan")
     p.add_argument("goal")
 
     def author(p):
@@ -120,9 +120,11 @@ def parser():
         source.add_argument(
             "--file",
             type=Path,
-            help="Import operator-authored text instead of using Codex",
+            help="Import operator-authored text instead of using a model",
         )
-        source.add_argument("--model", help="Override Codex model")
+        source.add_argument(
+            "--model", help="Codex model or an installed Ollama name:tag offline"
+        )
 
     author(p)
     p.add_argument("--tasks", type=Path, help="Parallel task manifest")

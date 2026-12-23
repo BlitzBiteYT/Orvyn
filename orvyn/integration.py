@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import git, github, policy, scheduler
 from . import workflow as wf
-from .store import Problem, home, require, tasks
+from .store import Problem, config, home, require, tasks
 
 
 def redacted_command(argv):
@@ -43,6 +43,7 @@ def redacted_command(argv):
 def test(db, cfg, t, args, sha, *, isolated=False):
     argv = args.argv
     if args.file:
+        require(not policy.local(cfg), "Run the test locally in offline mode.")
         require(
             not argv and args.sha == sha and args.outcome,
             "Imported evidence requires --sha and --outcome pass|fail with no command.",
@@ -358,7 +359,9 @@ def require_evidence(db, t, refresh=None):
             ),
         ).fetchone()
         require(row, f"Missing passing {kind} at this exact candidate.")
-        if refresh and row["source"] == "github":
+        if policy.local(config(db)):
+            require(row["source"] == "local", f"Repeat {kind} locally in offline mode.")
+        elif refresh and row["source"] == "github":
             saved = json.loads(row["evidence"])
             require(
                 github.snapshot(refresh, t, saved["pr"]) == saved,

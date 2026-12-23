@@ -3,6 +3,7 @@
 import ctypes
 import errno
 import os
+import socket
 import sys
 
 
@@ -44,6 +45,15 @@ def isolate():
             raise OSError("Kernel denied network isolation")
     finally:
         lib.seccomp_release(ctx)
+    # Prove the filter actually took effect before accepting any runner work.
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    except OSError as exc:
+        if exc.errno != errno.EPERM:
+            raise
+    else:
+        probe.close()
+        raise OSError("Runner network isolation failed")
 
 
 def main(argv):

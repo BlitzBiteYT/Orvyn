@@ -13,6 +13,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+def unique_fields(items):
+    """Reject ambiguous JSON in permission and release manifests."""
+    fields = dict(items)
+    if len(fields) != len(items):
+        raise ValueError("Duplicate JSON field.")
+    return fields
+
+
 class Problem(Exception):
     """Actionable failures for the operator."""
 

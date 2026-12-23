@@ -4,11 +4,12 @@ import json
 import re
 import subprocess
 
-from . import git
+from . import git, policy
 from .store import Problem, require
 
 
 def read(endpoint):
+    require(not policy.isolated, "GitHub is disabled offline.")
     result = subprocess.run(
         ["gh", "api", "--hostname", "github.com", endpoint],
         check=False,

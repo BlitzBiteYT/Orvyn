@@ -12,12 +12,12 @@ from .scheduler import contains
 from .store import Problem, home, require
 
 
-def git(repo, *args, raw=False):
+def git(repo, *args, raw=False, local_only=False):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat")
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         env.pop(key, None)
     argv = ["git", "-C", str(repo), *args]
-    if policy.isolated:
+    if policy.isolated or local_only:
         env = policy.environment()
         argv = [
             "git",
@@ -35,7 +35,7 @@ def git(repo, *args, raw=False):
             str(repo),
             *args,
         ]
-        if not policy.filtered:
+        if policy.isolated and not policy.filtered:
             argv = policy.runner(argv)
     p = subprocess.run(
         argv,
@@ -180,8 +180,12 @@ def checkpoint(cfg, t, branch, expected):
     )
     scope(cfg, t, t["base"], sha)
     if policy.local(cfg):
-        git(cfg["repo"], "update-ref", f"refs/orvyn/checkpoints/{sha}", sha)
+        pin(cfg["repo"], sha)
     return sha
+
+
+def pin(repo, sha):
+    git(repo, "update-ref", f"refs/orvyn/checkpoints/{sha}", sha)
 
 
 @contextmanager
@@ -229,6 +233,12 @@ def candidate(cfg, t):
 
 def integrated(cfg, t):
     target = head(cfg, cfg["target"])
+    if policy.local(cfg):
+        expected = t["candidate"] if cfg["mode"] == "parallel" else t["approval"]
+        require(
+            target == expected and head(cfg, t["branch"]) == t["approval"],
+            "Local target or source differs from the exact approved commit.",
+        )
     ancestor(cfg, t["approval"], target)
     if cfg["mode"] == "parallel":
         require(head(cfg, t["branch"]) == t["approval"], "Source has moved.")

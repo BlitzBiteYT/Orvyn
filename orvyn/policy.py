@@ -62,6 +62,7 @@ def environment():
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "",
         "GIT_NO_LAZY_FETCH": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_PAGER": "cat",
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -77,25 +78,52 @@ def guard(a):
     if not isolated:
         return
     name = a.command
-    allowed = name not in {
-        "account",
-        "accounts",
-        "remote",
-        "usage",
-        "device",
-        "mobile",
-        "assign",
-        "handoff",
-        "cancel",
-        "provider",
-        "attach",
-        "demo",
-        "update",
+    # New commands must explicitly opt into the offline surface.
+    allowed = name in {
+        "stop",
+        "clear-stop",
+        "resolve",
+        "permission",
+        "lock",
+        "budget",
+        "schedule",
+        "backup",
+        "audit",
+        "inbox",
+        "health",
+        "theme",
+        "context",
+        "mode",
+        "priority",
+        "major",
+        "refresh",
+        "candidate",
+        "local",
+        "plugin",
+        "simulate",
+        "hub",
+        "status",
+        "report",
+        "plan",
+        "reject",
+        "close",
+        "approve",
+        "brief",
+        "watch",
+        "checkpoint",
+        "pause",
+        "recover",
+        "submit",
+        "review",
+        "complete",
+        "doctor",
     }
     if name == "start":
         allowed = a.manual or a.ollama
     elif name == "schedule" and a.action == "add":
         allowed = a.via in (None, "manual")
+    elif name in ("check", "build"):
+        allowed = not a.file
     elif name == "ci":
         allowed = bool(a.local and not a.simulated)
     elif name == "backup" and a.action == "add":
