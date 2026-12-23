@@ -33,7 +33,10 @@ def parser():
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True)
 
+    root.command_index = {}
+
     def add(name, summary):
+        root.command_index[name] = summary
         return commands.add_parser(name, help=summary, description=summary)
 
     def target(p, attempt=True):
@@ -112,6 +115,8 @@ def parser():
         if name == "status":
             target(p, False)
             p.add_argument("--json", action="store_true")
+    p = add("documents", "Refresh private project files and inspect conflicts")
+    p.add_argument("--revision", type=int)
     p = add("plan", "Draft with M01 or import a plan")
     p.add_argument("goal")
 
@@ -127,6 +132,18 @@ def parser():
         )
 
     author(p)
+    from .documents import TEMPLATES
+
+    templates = p.add_mutually_exclusive_group()
+    templates.add_argument("--template", choices=TEMPLATES)
+    templates.add_argument("--template-file", type=Path)
+    p.add_argument(
+        "--reference",
+        action="append",
+        type=Path,
+        default=[],
+        help="Include approved reference text or a binary file digest in this plan",
+    )
     p.add_argument("--tasks", type=Path, help="Parallel task manifest")
     for name, summary in [
         ("reject", "Reject the current draft"),
@@ -436,6 +453,10 @@ def dispatch(db, a):
         db.execute("BEGIN")
         data = wf.status(db, a.task)
         return json.dumps(data, indent=2) if a.json else describe(data)
+    if name == "documents":
+        from .documents import generate
+
+        return json.dumps(generate(db, a.revision), indent=2)
     if name == "report":
         return report(db)
     if name == "plan":
@@ -467,7 +488,7 @@ def dispatch(db, a):
         return wf.submit(db, a)
     if name == "review":
         if not a.file:
-            with context.manager(db):
+            with context.manager(db, review=True):
                 return wf.review(db, a)
         return wf.review(db, a)
     if name == "complete":
@@ -502,6 +523,22 @@ def command(argv):
                 warning = context.maybe_advance(db)
                 if warning:
                     print("Context hold · " + display(warning), file=sys.stderr)
+        if args.command in ("plan", "approve", "reject", "close", "complete"):
+            from .documents import generate
+
+            try:
+                with closing(connect()) as db:
+                    conflicts = generate(db)["conflicts"]
+                if conflicts:
+                    print(
+                        "Preserved document edits. Inspect orvyn documents.",
+                        file=sys.stderr,
+                    )
+            except (Problem, OSError, sqlite3.Error, ValueError, RecursionError):
+                print(
+                    "Decision saved. Inspect private files with orvyn documents.",
+                    file=sys.stderr,
+                )
         if result is not None:
             print(display(result))
         return 0
@@ -543,17 +580,23 @@ def main():
             "s": "stop all",
             "?": "--help",
         }
+        from . import menu
+
         while True:
-            print(
-                "\n◈ ORVYN   /   Relay + Parallel\n1 Status     2 Brief     3 Hub\n4 Monitor    5 Demo      6 Accounts\n7 Sign in    8 Usage     9 Doctor\nS/! Stop all  W Stop worker (!1–!4)\n? Commands\nType a subcommand or q to exit."
-            )
-            choice = input("orvyn › ").strip()
+            choice = menu.choice(shortcuts)
+            if choice.startswith("?") and len(choice) > 1:
+                query = choice[1:].strip().casefold()
+                for name, summary in parser().command_index.items():
+                    if query in (name + " " + summary).casefold():
+                        print(name + " · " + summary)
+                continue
             choice = choice.lower() if len(choice) == 1 else choice
             if choice == "w":
                 choice = (
                     "stop " + input("Worker (W01–W04, R01, M01) › ").strip().upper()
                 )
             if choice in ("q", "quit", "exit"):
+                print(menu.leaving())
                 return 0
             if not choice:
                 continue

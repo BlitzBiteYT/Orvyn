@@ -109,10 +109,17 @@ The threshold is 90% by default. Each state directory governs one project. A wor
 
 ```sh
 orvyn context status
-orvyn context set --threshold 90
+orvyn context set --threshold 90 --warning-offset 10
 orvyn context set --worker W03 --threshold 85
 orvyn context history --worker W03
+orvyn context history --task T1 --commit "$SHA" --search regression
 ```
+
+The default early warning is ten percentage points below the effective threshold. Use `--warning-offset` with `set` to adjust it. A warning goes to the refresh routes. The hub checks the active attempt’s saved checkpoint against the branch, target, history and scope without starting another model call. A missing checkpoint needs a handoff. Recheck with `context sync` after recording a new checkpoint. Final refresh always verifies again.
+
+The terminal and web monitor show an estimated number of seconds to threshold after at least three recent readings with positive net growth. The last five readings within five minutes are eligible. A decreasing measurement, signal, run, model or window change starts a new series. Stale, compacted and flagged sessions have no forecast. Estimates cannot trigger refresh. Changing a threshold can flag an active session based on a fresh measured reading. An active manager review holds the session lock until it finishes.
+
+History accepts `--session ID`, `--worker SLOT`, `--task T1`, `--date YYYY-MM-DD` (UTC last update), `--commit PREFIX` and `--search TEXT` (goal, summary or next action). Filters can be combined.
 
 Only enable `provider local ... --context-events` after validating that the installed client and model report **current** occupancy in `thread/tokenUsage/updated` under `tokenUsage.last.totalTokens` and an effective `modelContextWindow`. Compare against the same thread before and after compaction. Events must match both thread and turn. Unavailable data stays unknown. Cumulative tokens and subscription limits are never substituted. External Cloud sessions, the one-shot manager and unrelated TUIs have no automatic occupancy feed.
 

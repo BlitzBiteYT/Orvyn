@@ -221,6 +221,15 @@ def run(db, row, *, automatic=False):
             event(db, "plugin.ran", plugin=name, count=value)
         if matched:
             for url in spec["permissions"]["network"]:
+                with write(db):
+                    operations.check_stop(db)
+                    require(
+                        db.execute(
+                            "SELECT 1 FROM plugins WHERE name=? AND digest=? AND enabled=1",
+                            (name, digest),
+                        ).fetchone(),
+                        "Grant revoked.",
+                    )
                 post(url, payload)
         return json.dumps(dict(payload, matched=matched))
     except Exception as exc:  # noqa: BLE001 - disable this plugin, preserve hub
@@ -299,6 +308,8 @@ def process(db):
             continue
         # Claim before delivery. Never repeat an ambiguous external notification.
         with write(db):
+            if operations.stopped(db) or latest <= operations.setting(db, key, 0):
+                continue
             if not db.execute(
                 "SELECT 1 FROM plugins WHERE name=? AND enabled=1 AND digest=?",
                 (row["name"], row["digest"]),

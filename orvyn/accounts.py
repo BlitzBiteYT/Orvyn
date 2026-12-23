@@ -87,7 +87,11 @@ class AppServer:
             msg = self.receive(remaining)
             if msg is None:
                 continue
-            if msg.get("id") == number and "method" not in msg:
+            if (
+                type(msg.get("id")) is int
+                and msg["id"] == number
+                and "method" not in msg
+            ):
                 require(
                     isinstance(msg.get("result"), dict), f"Codex {method} unavailable."
                 )
@@ -152,6 +156,7 @@ def windows(raw):
 def validate_windows(rows):
     require(isinstance(rows, list) and 0 < len(rows) <= 64, "No usable rate limits.")
     clean = []
+    seen = set()
     for row in rows:
         require(isinstance(row, dict), "Invalid rate limit.")
         key = row.get("bucket")
@@ -165,11 +170,13 @@ def validate_windows(rows):
             and 0 < len(key) <= 100
             and label in ("primary", "secondary")
             and type(used) is int
-            and used >= 0
+            and 0 <= used <= 100
+            and (key, label) not in seen
             and (reset is None or (type(reset) is int and 0 <= reset < 253402300799))
             and (duration is None or (type(duration) is int and duration > 0)),
             "Invalid rate limit.",
         )
+        seen.add((key, label))
         clean.append(
             {
                 "bucket": key,

@@ -145,7 +145,17 @@ def scenario(root, start, workers):
         plan.write_text("SIMULATED plan")
         tasks = root / "tasks"
         tasks.write_text(json.dumps(manifest))
-        workflow.new_plan(db, Args(goal="SIMULATED", file=plan, tasks=tasks))
+        workflow.new_plan(
+            db,
+            Args(
+                goal="SIMULATED",
+                file=plan,
+                tasks=tasks,
+                template=None,
+                template_file=None,
+                reference=[],
+            ),
+        )
         workflow.decide(db, Args(command="approve", revision=1))
         print(json.dumps(play(db, start, workers), indent=2))
 

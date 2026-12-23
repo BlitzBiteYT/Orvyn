@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from . import git, policy, scheduler, workflow
 from . import operations as ops
-from .store import Problem, config, event, home, require, write
+from .store import Problem, config, event, home, require, unique_fields, write
 
 
 def options(add):
@@ -52,7 +52,7 @@ def api(endpoint, body=None):
         )
         raw = response.read(4 * 1024 * 1024 + 1)
         require(len(raw) <= 4 * 1024 * 1024, "Ollama response too large.")
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=unique_fields)
         require(
             isinstance(data, dict) and not data.get("error"), "Invalid Ollama response."
         )
@@ -128,9 +128,10 @@ def generate(model, digest, prompt, *, file=False):
     value = result.get("response")
     require(isinstance(value, str) and value.strip(), "Empty model response.")
     if file:
-        data = json.loads(value)
+        data = json.loads(value, object_pairs_hook=unique_fields)
         require(
             isinstance(data, dict)
+            and set(data) == {"content"}
             and isinstance(data.get("content"), str)
             and data["content"].strip()
             and "\0" not in data["content"],

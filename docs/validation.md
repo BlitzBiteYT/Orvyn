@@ -1,3 +1,29 @@
+# Six-phase audit
+
+[Scope and remaining gaps](final-audit.md) · [Master plan](../MASTER_PLAN.md) · [Reproduction](#reproduction)
+
+**92 tests passed with zero skips or failures** on Linux x86_64 with Python 3.12.14, Git 2.56.1 and tmux 3.5a. The final run used five unittest processes and compared the total against discovery. It included the real-model test with `ORVYN_TEST_MODEL=smollm2:135m`.
+
+| Suite group | Passed |
+|---|---:|
+| Automation and cross-phase audit | 21 |
+| Extensions and distribution | 17 |
+| Operations and Relay | 30 |
+| Parallel | 9 |
+| Shared Relay and terminal | 15 |
+
+The initial run caught a missing planning input in the simulation fixture. A new 40-column tmux test also caught loss of the first search character. Both were corrected before the full rerun. Ruff lint and format, JavaScript syntax, installer and build script syntax, Git whitespace checks and local Markdown file references passed.
+
+## Independent checks
+
+- The rebuilt Linux x86_64 executable passed diagnostics, isolated simulation and the Relay demo. Its SHA-256 was `99129387fd34fe5b810a88560ec7b372380ffa62b0c0b81c5e56a5f60b0ff9d6`.
+- The executable ran in a temporary Git repository with no remote. Ollama 0.40.25 reported cloud disabled and used preinstalled `smollm2:135m`. The operator supplied the plan and review. The harness confirmed the model wrote exactly `print(42)` before running it, then observed 42. Both local checks passed and the approved work reached DONE at `0ab74112be2a8bc0a66a65d65b39339d8ad75259` in that disposable project. Separate `strace -f` logs for the workflow and Ollama showed only loopback IP destinations for `connect` and `sendto`. This observation covers these processes, their children and those two calls.
+- A killed Phase 5 hub from [eeb370c](https://github.com/BlitzBiteYT/Orvyn/commit/eeb370c53b3a48d8762cad1063a5c2d979e553d2) retained the original run and passing checkpoint after installing this build. Owner recovery, submission, review, schema 6, SQLite integrity and foreign keys passed. Distribution tests exercised signed local upgrade fixtures, tamper rejection, rollback and a forward-only migration.
+- A temporary loopback OpenSSH server with a dedicated test key exercised installed mobile status, stop, rejection of an unsupported command and revocation. The disposable fixture disabled StrictModes for its temporary path. Production installations should retain normal ownership checks. A real rclone process delivered and authenticated a snapshot through a **local backend**.
+- Headless Chromium at 390 and 1366 pixels displayed real tmux text, the paper theme, a stop and an approval notice. Selecting a dependency focused its queue entry. A saved stacked layout survived reopening the original private link. The separate terminal tests covered unauthenticated requests, rejected input and two real panes.
+
+These results cover local software. Account-specific telemetry, live hosted execution and remote services remain subject to the [deployment checks](final-audit.md#delivery-milestones). The historic reports below describe earlier builds.
+
 # Phase 6 audit
 
 This audit starts at [168a0b2](https://github.com/BlitzBiteYT/Orvyn/commit/168a0b21feaa2030e3220155cd4c07fcba626918). The scope is the Phase 6 delivery row, sections 19–21 and applicable safety and acceptance checks in the [master plan](../MASTER_PLAN.md). The [offline runbook](extensions.md) and [managed install procedure](distribution.md) describe the revised behavior. The database remains at schema 6.

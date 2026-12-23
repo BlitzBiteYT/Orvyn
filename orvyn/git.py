@@ -13,7 +13,9 @@ from .store import Problem, home, require
 
 
 def git(repo, *args, raw=False, local_only=False):
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat")
+    env = dict(
+        os.environ, GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat", GIT_NO_REPLACE_OBJECTS="1"
+    )
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         env.pop(key, None)
     argv = ["git", "-C", str(repo), *args]
@@ -233,24 +235,24 @@ def candidate(cfg, t):
 
 def integrated(cfg, t):
     target = head(cfg, cfg["target"])
+    expected = t["candidate"] if cfg["mode"] == "parallel" else t["approval"]
+    source = head(cfg, t["branch"])
     if policy.local(cfg):
-        expected = t["candidate"] if cfg["mode"] == "parallel" else t["approval"]
         require(
-            target == expected and head(cfg, t["branch"]) == t["approval"],
+            target == expected and source == t["approval"],
             "Local target or source differs from the exact approved commit.",
         )
+    require(source == t["approval"], "Source has moved.")
     ancestor(cfg, t["approval"], target)
-    if cfg["mode"] == "parallel":
-        require(head(cfg, t["branch"]) == t["approval"], "Source has moved.")
-        if target != t["candidate"]:
-            # GitHub's ordinary merge can differ in author, time and message.
-            parents = git(cfg["repo"], "show", "-s", "--format=%P", target).split()
-            require(
-                parents == [t["target_sha"], t["approval"]]
-                and git(cfg["repo"], "rev-parse", target + "^{tree}")
-                == git(cfg["repo"], "rev-parse", t["candidate"] + "^{tree}"),
-                "Merge does not match the tested tree and approved parents.",
-            )
+    if target != expected:
+        # A Git host may change author, time and message, never parents or contents.
+        parents = git(cfg["repo"], "show", "-s", "--format=%P", target).split()
+        require(
+            parents == [t["target_sha"], t["approval"]]
+            and git(cfg["repo"], "rev-parse", target + "^{tree}")
+            == git(cfg["repo"], "rev-parse", expected + "^{tree}"),
+            "Merge does not match the tested tree and approved parents.",
+        )
     return target
 
 

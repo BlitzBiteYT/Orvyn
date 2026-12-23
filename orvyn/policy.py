@@ -104,6 +104,7 @@ def guard(a):
         "hub",
         "status",
         "report",
+        "documents",
         "plan",
         "reject",
         "close",

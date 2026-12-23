@@ -9,7 +9,7 @@ from contextlib import closing
 
 from .context import maybe_advance
 from .relay import dispatch
-from .store import Problem, connect
+from .store import Problem, connect, unique_fields
 
 MAX_MESSAGE = 512 * 1024
 
@@ -35,7 +35,7 @@ def main():
             if not line or len(line) > MAX_MESSAGE or not line.endswith(b"\n"):
                 return 0
             try:
-                message = json.loads(line)
+                message = json.loads(line, object_pairs_hook=unique_fields)
                 if mobile:
                     from .access import control
 

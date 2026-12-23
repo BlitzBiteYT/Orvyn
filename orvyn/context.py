@@ -8,6 +8,7 @@ import uuid
 from contextlib import contextmanager
 
 from . import git
+from .operations import save, setting
 from .store import Problem, config, event, home, require, write
 
 
@@ -104,20 +105,154 @@ def sample(db, run, sid, used, window, signal, observed=None):
         "Expected current occupancy and a positive effective context window.",
     )
     require(window > 0, "Missing context window.")
+    if observed is None:
+        observed = int(time.time())
     db.execute(
         "UPDATE sessions SET used=?,window=?,observed=?,signal=? WHERE id=?",
         (
             used,
             window,
-            observed if observed is not None else int(time.time()),
+            observed,
             signal,
             sid,
         ),
     )
-    if used * 100 >= window * threshold(db, s["worker"]):
+    limit = threshold(db, s["worker"])
+    record_reading(
+        db,
+        s,
+        run,
+        used,
+        window,
+        signal,
+        observed,
+        limit,
+    )
+    if used * 100 >= window * limit:
         flag(db, s, signal)
         return True
     return False
+
+
+def offset(db, worker):
+    return setting(db, "warning_" + worker, setting(db, "warning_*", 10))
+
+
+def record_reading(db, s, run, used, window, signal, now, limit):
+    worker = s["worker"]
+    key = "trend_" + worker
+    previous = setting(db, key, {})
+    model = db.execute(
+        """SELECT coalesce(j.actual_model,a.model) FROM attempts a
+                         LEFT JOIN jobs j USING(run) WHERE run=?""",
+        (run,),
+    ).fetchone()[0]
+    identity = [s["id"], run, model, window, signal]
+    points = previous.get("points", []) if previous.get("identity") == identity else []
+    if points and (now <= points[-1][0] or used < points[-1][1]):
+        points = []
+    points = [point for point in points[-4:] if now - point[0] <= 300]
+    points.append([now, used])
+    save(db, key, {"identity": identity, "points": points})
+    if used * 100 >= window * max(1, limit - offset(db, worker)):
+        handoff = setting(db, "prepare_" + worker, {})
+        if handoff.get("run") != run:
+            save(db, "prepare_" + worker, {"run": run, "status": "pending"})
+            event(db, "context.warning", worker=worker, session=s["id"], run=run)
+
+
+def prepare(db):
+    """Recheck the latest published handoff away from the provider and scheduler."""
+    cfg = config(db)
+    if cfg["recovery"]:
+        return
+    rows = db.execute("""SELECT p.*,a.branch AS assigned_branch,r.checkpoint AS saved
+        FROM plans p JOIN attempts a USING(run) JOIN session_runs r USING(run)
+        WHERE p.state='running'""").fetchall()
+    for row in rows:
+        key = "prepare_" + row["worker"]
+        item = setting(db, key, {})
+        if item.get("run") != row["run"] or (
+            item.get("status") != "pending" and item.get("sha") == row["saved"]
+        ):
+            continue
+        status = "needs checkpoint"
+        if row["saved"]:
+            try:
+                require(
+                    row["branch"] == row["assigned_branch"]
+                    and git.verify(cfg, row) == row["saved"],
+                    "Moved",
+                )
+                git.ancestor(cfg, row["base"], row["saved"])
+                git.scope(cfg, row, row["base"], row["saved"])
+                status = "verified"
+            except (Problem, OSError, subprocess.SubprocessError):
+                status = "needs verification"
+        with write(db, lease=cfg["lease"]):
+            if (
+                db.execute(
+                    "SELECT 1 FROM plans WHERE run=? AND version=?",
+                    (row["run"], row["version"]),
+                ).fetchone()
+                and setting(db, key) == item
+            ):
+                save(
+                    db,
+                    key,
+                    {
+                        "run": row["run"],
+                        "status": status,
+                        "sha": row["saved"],
+                        "task": row["id"],
+                        "checked": int(time.time()),
+                    },
+                )
+                event(
+                    db,
+                    "context.prepared",
+                    task_id=row["id"],
+                    worker=row["worker"],
+                    run=row["run"],
+                    state=status,
+                )
+
+
+def monitor(db, s, limit):
+    worker = s["worker"]
+    active = db.execute(
+        """SELECT p.run,coalesce(j.actual_model,a.model) AS model,j.compact
+        FROM plans p JOIN attempts a USING(run) JOIN session_runs r USING(run)
+        LEFT JOIN jobs j USING(run) WHERE r.session=? AND p.state='running'""",
+        (s["id"],),
+    ).fetchone()
+    info = {
+        "warning": max(1, limit - offset(db, worker)),
+        "estimate_seconds": None,
+        "handoff": None,
+    }
+    if not active:
+        return info
+    item = setting(db, "prepare_" + worker, {})
+    if item.get("run") == active["run"]:
+        info["handoff"] = item["status"]
+    trend = setting(db, "trend_" + worker, {})
+    now = int(time.time())
+    points = [point for point in trend.get("points", []) if 0 <= now - point[0] <= 300]
+    if (
+        len(points) >= 3
+        and not active["compact"]
+        and not s["flagged"]
+        and trend.get("identity")
+        == [s["id"], active["run"], active["model"], s["window"], s["signal"]]
+    ):
+        elapsed = points[-1][0] - points[0][0]
+        gain = points[-1][1] - points[0][1]
+        if elapsed and gain > 0 and s["used"] * 100 < limit * s["window"]:
+            info["estimate_seconds"] = max(
+                1, round((limit * s["window"] / 100 - s["used"]) * elapsed / gain)
+            )
+    return info
 
 
 def snapshot(db):
@@ -132,6 +267,7 @@ def snapshot(db):
                 "worker": s["worker"],
                 "session": s["id"],
                 "threshold": limit,
+                **monitor(db, s, limit),
                 "threshold_source": "hub" if origin == "*" else "worker",
                 "percent": pct,
                 "flagged": bool(s["flagged"]),
@@ -160,6 +296,12 @@ def lines(info):
     for s in info["sessions"]:
         value = "unknown" if s["percent"] is None else str(s["percent"]) + "%"
         mark = " refresh" if s["flagged"] else ""
+        if s["handoff"]:
+            mark += " handoff " + s["handoff"]
+        if s["estimate_seconds"] is not None:
+            mark += f" est. {s['estimate_seconds']}s"
+        if s["parent"] and not s["flagged"]:
+            mark += " refreshed"
         if s["stale"]:
             mark += " stale"
         yield f"{s['worker']} {s['session'][:8]} {value}/{s['threshold']}%{mark}"
@@ -176,7 +318,7 @@ def manager_lock():
 
 
 @contextmanager
-def manager(db):
+def manager(db, *, review=False):
     # Held across native planning/review, never across an SQLite transaction
     # waiting on a subprocess. The OS releases the lock after a crash.
     with manager_lock():
@@ -184,7 +326,14 @@ def manager(db):
             from .operations import gate
 
             gate(db, "M01", reserved=True)
-            require(not held(db), "Context refresh pending.")
+            if config(db)["mode"] == "relay":
+                require(
+                    not db.execute(
+                        "SELECT 1 FROM plans WHERE state IN ('running','launching','reporting','offered')"
+                    ).fetchone(),
+                    "Relay worker active.",
+                )
+            require(review or not held(db), "Context refresh pending.")
             if not session(db, "M01"):
                 create(db, "M01")
         yield
@@ -295,13 +444,19 @@ def command(db, args):
               LEFT JOIN jobs j ON j.run=r.run LEFT JOIN plans p ON p.id=a.task
               LEFT JOIN offers o ON o.run=r.run
               LEFT JOIN checks c ON c.id=(SELECT max(id) FROM checks WHERE run=r.run AND sha=r.checkpoint)
-              WHERE (? IS NULL OR s.worker=?) ORDER BY s.rowid,r.rowid""",
-                    (args.worker, args.worker),
+              WHERE (:worker IS NULL OR s.worker=:worker) AND (:task IS NULL OR a.task=:task)
+                AND (:session IS NULL OR s.id=:session)
+                AND (:commit IS NULL OR instr(r.checkpoint,:commit)=1)
+                AND (:date IS NULL OR date(coalesce(r.updated,s.created))=:date)
+                AND (:search IS NULL OR instr(lower(coalesce(p.goal,'')||' '||coalesce(o.note,'')||' '||coalesce(r.next_step,'')),lower(:search))>0)
+                ORDER BY s.rowid,r.rowid""",
+                    vars(args),
                 )
             ],
             indent=2,
         )
     if args.action == "sync":
+        prepare(db)
         advance(db)
     elif args.action != "status":
         with write(db):
@@ -313,6 +468,22 @@ def command(db, args):
                     "INSERT OR REPLACE INTO context_policy VALUES(?,?)",
                     (args.worker or "*", args.threshold),
                 )
+                if args.warning_offset is not None:
+                    require(
+                        0 <= args.warning_offset < args.threshold,
+                        "Use a nonnegative warning offset below the threshold.",
+                    )
+                    save(db, "warning_" + (args.worker or "*"), args.warning_offset)
+                for active in db.execute(
+                    """SELECT s.* FROM sessions s JOIN session_runs r ON s.id=r.session
+                        JOIN plans p ON p.run=r.run WHERE p.state='running' AND s.archived IS NULL
+                        AND s.observed BETWEEN ? AND ? AND (? IS NULL OR s.worker=?)""",
+                    (time.time() - 300, time.time(), args.worker, args.worker),
+                ).fetchall():
+                    if active["used"] * 100 >= active["window"] * threshold(
+                        db, active["worker"]
+                    ):
+                        flag(db, active, "policy changed")
                 event(
                     db,
                     "context.threshold",

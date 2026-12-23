@@ -400,6 +400,9 @@ class Parallel(unittest.TestCase):
         )
         self.assertEqual(len(data["tasks"]), 4)
         self.assertIn("Path conflict", str(data["tasks"]))
+        self.assertEqual(
+            next(t["deps"] for t in data["tasks"] if t["name"] == "D"), [1, 2]
+        )
         for t in data["tasks"]:
             self.assertFalse(set(t) & {"draft", "workspace", "run", "cloud", "ticket"})
 

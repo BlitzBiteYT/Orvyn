@@ -23,6 +23,13 @@
           <h1>Sessions</h1>
           <span id="count"></span><button id="zoom">Actual size</button>
         </section>
+        <details id="layout" hidden>
+          <summary>Local view</summary>
+          <button id="stack">Stack panes</button>
+          <button id="save">Save view</button>
+          <button id="forget">Forget view</button>
+          <span role="status"></span>
+        </details>
         <div id="summary" aria-live="polite"></div>
         <div id="holds" role="status"></div>
         <details id="inbox" hidden>
@@ -30,6 +37,10 @@
           <ul></ul>
         </details>
         <div id="context" aria-label="Session context"></div>
+        <details id="dependencies" hidden>
+          <summary>Dependencies</summary>
+          <div role="group" aria-label="Prerequisites by task, also listed in the queue"></div>
+        </details>
         <div id="queue" aria-label="Task queue"></div>
         <div id="grid"></div>
         <div id="members" hidden>

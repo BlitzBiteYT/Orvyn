@@ -66,6 +66,7 @@ def parse(data):
         require(
             isinstance(deps, list)
             and all(isinstance(d, str) for d in deps)
+            and len(deps) == len(set(deps))
             and isinstance(paths, list)
             and type(priority) is int
             and abs(priority) <= 1000000,

@@ -304,3 +304,23 @@ header small, header span, article p, aside label, section span, summary span,
 #logo {
   overflow-wrap: anywhere;
 }
+#dependencies {
+  margin: 12px 0;
+  font-size: 0.88rem;
+}
+#dependencies summary, #layout summary { cursor: pointer; display: list-item; }
+#layout { margin: 0 0 14px; }
+#layout button { margin-top: 8px; }
+.job:focus { outline: 2px solid var(--accent, #73dfbe); }
+#dependencies > div > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.4rem 0;
+}
+#dependencies button {
+  border: 1px solid currentColor;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.35rem;
+}

@@ -56,6 +56,7 @@ def cipher():
         info = os.fstat(stream.fileno())
         require(
             stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
             and info.st_size == 32
             and info.st_uid == os.getuid()
             and not info.st_mode & 0o077,
@@ -85,6 +86,20 @@ def verify(db):
             required = {r[1] for r in template.execute(f"PRAGMA table_info({table})")}
             present = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
             require(required <= present, "Incomplete snapshot schema.")
+        for name, sql in template.execute(
+            "SELECT name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
+        ):
+            actual = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (name,)
+            ).fetchone()
+            require(
+                actual and actual[0].split() == sql.split(),
+                "Missing or altered snapshot index.",
+            )
+    require(
+        not db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger'").fetchone(),
+        "Unexpected database trigger.",
+    )
     config(db)
     require(
         not db.execute("""SELECT 1 FROM devices
@@ -93,6 +108,10 @@ def verify(db):
         UNION ALL SELECT 1 FROM offers WHERE binding IS NOT NULL OR state='pending'
         UNION ALL SELECT 1 FROM permissions WHERE level='elevated'
         UNION ALL SELECT 1 FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%'
+        UNION ALL SELECT 1 FROM schedules WHERE enabled AND via='ssh'
+        UNION ALL SELECT 1 FROM members WHERE enabled OR request IS NOT NULL
+        UNION ALL SELECT 1 FROM deliveries WHERE state='pending'
+        UNION ALL SELECT 1 FROM spending
         UNION ALL SELECT 1 FROM destinations
         UNION ALL SELECT 1 FROM routes WHERE enabled AND channel NOT IN ('terminal','dashboard')
         UNION ALL SELECT 1 FROM plans p LEFT JOIN controls c USING(run) WHERE p.run IS NOT NULL AND c.run IS NULL""").fetchone(),

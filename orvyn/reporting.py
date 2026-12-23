@@ -23,6 +23,7 @@ ROUTING = {
     "stop.requested": "blocked",
     "pause.requested": "blocked",
     "repairs.exhausted": "exhausted",
+    "context.warning": "refresh",
     "context.flagged": "refresh",
     "context.resumed": "refresh",
     "completed": "completion",

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import git, github, policy, scheduler
 from . import workflow as wf
-from .store import Problem, config, home, require, tasks
+from .store import Problem, config, home, require, tasks, unique_fields
 
 
 def redacted_command(argv):
@@ -208,8 +208,11 @@ def report(data, t):
         require(
             url.scheme == "https"
             and url.hostname
-            and not url.username
-            and not url.query,
+            and url.username is None
+            and url.password is None
+            and not url.fragment
+            and not url.query
+            and row["url"].isprintable(),
             "Supply a public-format HTTPS evidence link without credentials or query parameters.",
         )
         key = (row["sha"], row["name"])
@@ -228,7 +231,7 @@ def report(data, t):
 def local_checks(db, cfg, t, path):
     from types import SimpleNamespace
 
-    checks = json.loads(wf.text_file(path))
+    checks = json.loads(wf.text_file(path), object_pairs_hook=unique_fields)
     require(
         isinstance(checks, dict)
         and 1 <= len(checks) <= 32
@@ -297,9 +300,21 @@ def record(db, args):
             evidence = (
                 github.snapshot(cfg, t, args.pr)
                 if args.pr is not None
-                else json.loads(wf.text_file(args.file))
+                else json.loads(
+                    wf.text_file(args.file), object_pairs_hook=unique_fields
+                )
             )
             passed = report(evidence, t)
+            if args.file:
+                # Never archive arbitrary provider responses or credentials.
+                evidence = {
+                    key: evidence[key]
+                    for key in ("pr", "source", "target", "candidate", "checks")
+                }
+                evidence["checks"] = [
+                    {key: row[key] for key in ("name", "status", "sha", "url")}
+                    for row in evidence["checks"]
+                ]
         except (ValueError, RecursionError) as exc:
             raise Problem("Invalid CI report.") from exc
         source = (

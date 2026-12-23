@@ -118,6 +118,51 @@ class Relay(unittest.TestCase):
         p.cli("start", "--manual", "--model", "demo")
         p.cli("submit", "--stopped", fail=True)
 
+    def test_complete_requires_exact_source_and_merge_tree(self):
+        p = self.p
+        p.draft()
+        p.assign()
+        sha = self.record()
+        p.test()
+        p.submit()
+        p.cli("approve", "merge", sha, "--target", "main")
+        t = p.status()["task"]
+        merge = p.git(
+            "commit-tree",
+            sha + "^{tree}",
+            "-p",
+            t["base"],
+            "-p",
+            sha,
+            "-m",
+            "Host merge",
+        )
+        extra = p.git(
+            "commit-tree",
+            t["base"] + "^{tree}",
+            "-p",
+            t["base"],
+            "-p",
+            sha,
+            "-m",
+            "Extra edits",
+        )
+        p.git("push", "origin", extra + ":main")
+        self.assertIn("tested tree", p.cli("complete", fail=True))
+        p.git("push", "--force", "origin", merge + ":main")
+        p.commit(FIX + "\n")
+        self.assertIn("Source has moved", p.cli("complete", fail=True))
+        p.git("push", "--force", "origin", sha + ":refs/heads/" + t["branch"])
+        p.cli("complete")
+
+    def test_reject_linked_db(self):
+        p = self.p
+        p.stop()
+        path = p.root / "state" / "state.sqlite3"
+        path.rename(p.root / "moved")
+        path.symlink_to(p.root / "moved")
+        self.assertIn("regular state", p.cli("status", fail=True))
+
     def test_target_motion(self):
         p = self.p
         p.draft()

@@ -8,7 +8,18 @@ from contextlib import contextmanager, nullcontext
 
 from . import accounts, context, git, policy, providers, scheduler, windows
 from . import operations as ops
-from .store import Problem, config, event, home, latest, online, require, tasks, write
+from .store import (
+    Problem,
+    config,
+    event,
+    home,
+    latest,
+    online,
+    require,
+    tasks,
+    unique_fields,
+    write,
+)
 
 
 def change(db, t, action, *, details=None, **fields):
@@ -100,7 +111,15 @@ def select(db, args, *states, attempt=True):
             not t["decision"] or args.command == "refresh",
             "Resolve the major change first.",
         )
-        if args.command in ("check", "build", "ci", "candidate", "review", "approve"):
+        if args.command in (
+            "check",
+            "build",
+            "ci",
+            "candidate",
+            "review",
+            "approve",
+            "complete",
+        ):
             ops.check_stop(db, t["worker"])
         if args.command in ("check", "build"):
             require(
@@ -175,6 +194,9 @@ def text_file(path):
 
 
 def new_plan(db, args):
+    from .documents import planning_inputs
+
+    references = planning_inputs(args)
     with write(db):
         cfg = config(db)
         last = latest(db)
@@ -195,7 +217,9 @@ def new_plan(db, args):
             ).fetchone()[0]
     if args.tasks:
         try:
-            manifest = scheduler.parse(json.loads(text_file(args.tasks)))
+            manifest = scheduler.parse(
+                json.loads(text_file(args.tasks), object_pairs_hook=unique_fields)
+            )
         except (ValueError, RecursionError) as exc:
             raise Problem("Invalid task JSON.") from exc
     else:
@@ -222,6 +246,7 @@ def new_plan(db, args):
             args.model,
             "Propose a short plan with tests. "
             + args.goal
+            + references
             + " "
             + feedback
             + " "
@@ -234,7 +259,7 @@ def new_plan(db, args):
             ops.gate(db, "M01", reserved=True)
         draft = providers.plan(
             cfg["repo"],
-            args.goal,
+            args.goal + references,
             base,
             feedback,
             args.model,
@@ -242,6 +267,7 @@ def new_plan(db, args):
         )
         author = "M01 / " + (args.model or "Codex default")
     require(draft, "No plan received.")
+    draft += references
     if args.tasks:
         draft += "\nTask manifest\n" + json.dumps(
             manifest, indent=2, ensure_ascii=False
@@ -297,12 +323,15 @@ def decide(db, args):
         )
     reject = args.command == "reject"
     if not reject:
+        ops.check_stop(db)
         require(
             git.head(cfg, cfg["target"]) == row["base"],
             "Target moved. Reject and replan.",
         )
     state = "rejected" if reject else "approved"
     with commit(db, cfg, row):
+        if not reject:
+            ops.check_stop(db)
         db.execute("UPDATE revisions SET state=? WHERE id=?", (state, args.revision))
         for t in tasks(db):
             change(
@@ -382,6 +411,11 @@ def brief(db, t):
 
 
 def choose(db, args, worker):
+    if config(db)["mode"] == "relay":
+        # Called under the writer. A new manager cannot pass its own
+        # transaction until the worker reservation is visible.
+        with context.manager_lock():
+            pass
     requested = args.task
     if requested != "next":
         requested = current(db, requested)["id"]
@@ -455,7 +489,10 @@ def start(db, args):
     )
     if ollama:
         source = "ollama"
-    require(args.model.strip(), "A model is required.")
+    require(
+        args.model.strip() and args.model.isprintable() and len(args.model) <= 256,
+        "A model is required.",
+    )
 
     require(
         not (args.cloud and parallel(cfg)),
@@ -971,7 +1008,7 @@ def complete(db, args):
     if parallel(cfg):
         require_evidence(db, t)
     target = git.integrated(cfg, t)
-    with commit(db, cfg, t):
+    with commit(db, cfg, t, guarded=True):
         change(
             db,
             t,
@@ -1033,6 +1070,7 @@ def major(db, args):
         ).fetchone()
         require(d, "Stale decision.")
         t = current(db, d["task"], *scheduler.READY)
+        ops.check_stop(db, t["worker"])
         require(
             t["decision"] == args.decision and t["run"] == d["run"] and not t["stale"],
             "Stale decision.",

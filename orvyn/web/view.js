@@ -6,8 +6,42 @@ const get = (s) => document.querySelector(s),
 let focused = "",
   actual = window.innerWidth < 550;
 if (actual) get("#zoom").textContent = "Fit width";
+let stacked = false, restored = false;
+const preference = "orvyn.layout.v1";
+const feedback = get("#layout span");
+get("#stack").onclick = () => {
+  stacked = !stacked;
+  arrange();
+};
+get("#save").onclick = () => {
+  try {
+    // Never persist frame contents, labels, tokens or project identity.
+    localStorage.setItem(preference, JSON.stringify({actual, stacked, index:[...panes.keys()].indexOf(focused)}));
+    feedback.textContent = "Saved in this browser";
+  } catch { feedback.textContent = "Storage unavailable"; }
+};
+get("#forget").onclick = () => {
+  try {
+    localStorage.removeItem(preference);
+    feedback.textContent = "Saved view removed";
+  } catch { feedback.textContent = "Storage unavailable"; }
+};
+function restoreLayout() {
+  if (restored) return;
+  restored = true;
+  try {
+    const prefs = JSON.parse(localStorage.getItem(preference));
+    if (prefs && typeof prefs.actual === "boolean" && typeof prefs.stacked === "boolean" && Number.isInteger(prefs.index)) {
+      actual = prefs.actual;
+      stacked = prefs.stacked;
+      focused = [...panes.keys()][prefs.index] || "";
+      get("#zoom").textContent = actual ? "Fit width" : "Actual size";
+    }
+  } catch { /* Browser storage is optional. */ }
+}
 function arrange() {
-  get("#grid").classList.toggle("single", !!focused || panes.size === 1);
+  get("#stack").textContent = stacked ? "Auto grid" : "Stack panes";
+  get("#grid").classList.toggle("single", stacked || !!focused || panes.size === 1);
   get("#all").classList.toggle("selected", !focused);
   get("#count").textContent = focused || panes.size + " panes";
   for (const [name, p] of panes) {
@@ -214,6 +248,8 @@ function showContext(context) {
     detail.textContent = [
       "Context " + percent, "threshold " + s.threshold + "%",
       s.signal, s.stale && "stale",
+      s.handoff && "handoff " + s.handoff,
+      s.estimate_seconds != null && "est. " + s.estimate_seconds + "s to threshold",
       s.flagged ? "refresh pending" : s.parent && "refreshed",
     ].filter(Boolean).join(" · ");
     if (s.flagged) detail.className = "offline";
@@ -229,6 +265,33 @@ function showContext(context) {
   panel.replaceChildren(...rows);
 }
 
+let graphState = "";
+function dependencies(tasks) {
+  const panel = get("#dependencies");
+  panel.hidden = !tasks.some(t => t.deps?.length);
+  const signature = JSON.stringify(tasks.map(t => [t.id,t.deps,t.state,t.group]));
+  if (signature === graphState) return;
+  graphState = signature;
+  const nodes = new Map(tasks.map(t => [t.id,t]));
+  function link(id, label) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.onclick = () => get("#task-" + id)?.focus();
+    return button;
+  }
+  const graph = tasks.filter(t => t.deps?.length).map(t => {
+    const row = document.createElement("div");
+    for (const id of t.deps) {
+      const node = link(id, "T" + id + " · " + (nodes.get(id)?.state || "unknown"));
+      if (nodes.get(id)?.state !== "done") node.className = "offline";
+      row.append(node);
+    }
+    row.append(link(t.id, "→ T" + t.id + " · " + t.group));
+    return row;
+  });
+  panel.querySelector("div").replaceChildren(...graph);
+}
+
 async function poll() {
   try {
     const response = await fetch("/frames", {
@@ -240,6 +303,7 @@ async function poll() {
       get("#summary").replaceChildren();
       get("#roster").replaceChildren();
       get("#queue").replaceChildren();
+      dependencies([]);
       get("#context").replaceChildren();
       get("#holds").replaceChildren();
       get("#inbox").hidden = true;
@@ -294,9 +358,12 @@ async function poll() {
         return item;
       }),
     );
+    dependencies(tasks);
     const rows = mode === "parallel" ? tasks.map(t => {
       const row = document.createElement("div");
       row.className = "job";
+      row.id = "task-" + t.id;
+      row.tabIndex = -1;
       const title = document.createElement("strong");
       title.textContent = "T" + t.id + "  " + t.name;
       const group = document.createElement("b");
@@ -306,12 +373,19 @@ async function poll() {
       details.textContent = [
         t.worker, t.attempt ? "Attempt " + t.attempt : "", "Priority " + t.priority,
         providerLabel(t),
+        t.deps.length && "Requires " + t.deps.map(id => "T" + id).join(", "),
+        ...["ci","build"].map(kind => {
+          const status = t[kind + "_status"];
+          return status && kind.toUpperCase() + " " + (status.passed ? "pass" : "fail") + " (" + status.source + ")";
+        }),
         t.checkpoint?.slice(0, 9), t.reason
       ].filter(Boolean).join(" · ");
       row.append(title, group, details);
       return row;
     }) : [];
+    const highlighted = document.activeElement?.classList.contains("job") && document.activeElement.id;
     get("#queue").replaceChildren(...rows);
+    if (highlighted) document.getElementById(highlighted)?.focus({preventScroll:true});
     if (!data.length) {
       get("#health").textContent = "Status only";
       get("h1").textContent = mode === "parallel" ? "Task queue" : "Relay task";
@@ -322,6 +396,8 @@ async function poll() {
         "Status only · Provider observations and terminal screens are separate.";
     } else {
       data.forEach(draw);
+      get("#layout").hidden = false;
+      restoreLayout();
       arrange();
       get("#health").textContent =
         data.filter((x) => x.geo).length + "/" + data.length + " connected";

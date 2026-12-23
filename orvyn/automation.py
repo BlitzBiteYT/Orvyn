@@ -66,6 +66,19 @@ def options(add):
         p.add_argument("--worker", choices=slots)
         if action == "set":
             p.add_argument("--threshold", type=int, required=True)
+            p.add_argument(
+                "--warning-offset",
+                type=int,
+                help="Early warning in percentage points before refresh",
+            )
+        else:
+            from .shared_cli import task_number
+
+            p.add_argument("--task", type=task_number)
+            p.add_argument("--session")
+            p.add_argument("--commit")
+            p.add_argument("--date", help="UTC date YYYY-MM-DD")
+            p.add_argument("--search")
     for action in ("refresh", "sample"):
         p = sub.add_parser(action)
         p.add_argument("worker", choices=slots)

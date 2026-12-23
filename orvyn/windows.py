@@ -410,9 +410,21 @@ def service(stop, kind):
 
     actor.set("hub")
     with closing(connect()) as db:
+        last_seq = None
         while not stop.is_set():
             try:
-                if kind == "plugins":
+                if kind == "context":
+                    from .context import prepare
+                    from .documents import generate
+
+                    seq = db.execute(
+                        "SELECT max(seq) FROM events WHERE plan IS NOT NULL OR action IN ('stop.requested','stop.cleared','context.flagged','context.resumed','recovery.approved','hub.started')"
+                    ).fetchone()[0]
+                    if seq != last_seq and db.execute("SELECT 1 FROM plans").fetchone():
+                        last_seq = seq
+                        generate(db)
+                    prepare(db)
+                elif kind == "plugins":
                     try:
                         from .plugins import process
 

@@ -96,6 +96,18 @@ def connect(create=False):
         folder.stat().st_uid == os.getuid() and not folder.stat().st_mode & 0o077,
         "Use a private owner-only ORVYN_HOME directory (mode 700).",
     )
+    require(
+        not path.is_symlink()
+        and (
+            not path.exists()
+            or (
+                path.is_file()
+                and path.stat().st_uid == os.getuid()
+                and path.stat().st_nlink == 1
+            )
+        ),
+        "Use a private, unlinked regular state database.",
+    )
     db = sqlite3.connect(path, timeout=5, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
@@ -255,7 +267,7 @@ def serve(db):
         from .windows import service
 
         stop = threading.Event()
-        for kind in ("delivery", "limits", "schedule", "backup", "plugins"):
+        for kind in ("delivery", "limits", "schedule", "backup", "plugins", "context"):
             threading.Thread(target=service, args=(stop, kind), daemon=True).start()
         try:
             if sys.stdout.isatty():

@@ -114,7 +114,7 @@ For a manual review use `orvyn review --file /private/review.txt --sha "$SHA"`. 
 orvyn approve merge "$SHA" --target main
 ```
 
-Approval verifies both remote heads and records the decision. It does not merge. Verify the exact head on your Git host before merging. Use an ordinary merge or fast-forward that preserves the reviewed commit. Squash and rebase merges cannot be verified by this pilot. If the source moves, checkpoint the new SHA and repeat checks and review. If the target moves before approval, close the inactive task with `orvyn close 2 --reason "Target changed"` and replan.
+Approval verifies both remote heads and records the decision. It does not merge. Verify the exact head on your Git host before merging. Keep the source branch at the approved SHA until completion. The target must equal that SHA or have exactly the previous target and approved source as its ordered parents, with the approved source tree unchanged. Run `orvyn complete` before the next push to the target. Disable automatic branch deletion for the pilot. Squash and rebase merges cannot be verified by this pilot. If the source moves, checkpoint the new SHA and repeat checks and review. If the target moves before approval, close the inactive task with `orvyn close 2 --reason "Target changed"` and replan.
 
 ```sh
 orvyn complete
@@ -123,3 +123,9 @@ orvyn status --json
 ```
 
 Completion verifies that the approved commit is in target history. It cannot enforce external branch permissions or attest to unrelated commits. Switch back to the updated target before another plan.
+
+## Private workspace and monitor settings
+
+[Planning files and templates](planning.md) describes the seven revision files, attachment handling and manual edits. The interactive menu fits 40 columns. Select a shortcut with arrows followed by Enter, cancel with Esc, search with `?word` or enter a command. A dumb terminal uses line input. Status remains readable with `NO_COLOR=1`.
+
+In a terminal view, **Local view** toggles stacking and can save fit, stack and focused pane position in this browser for the same viewer origin. A changed port uses a separate origin. Reordering the selected panes changes which pane occupies that position. **Forget view** removes the preference. Storage is optional. The saved settings contain no labels, bearer link or screen contents. Every new visit still needs the original private link.

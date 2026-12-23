@@ -4,6 +4,10 @@ A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or 
 
 **Phase 6 · Extensions, offline projects and distribution · Python 3.10+ · MIT**
 
+[Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
+
+In an interactive terminal, run `orvyn`. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings.
+
 [Offline projects, plugins and simulation](docs/extensions.md) · [Installation and signed updates](docs/distribution.md)
 
 For a local project, provision Git and your tools first. Run `orvyn doctor` to check the Linux network filter. In a separate checkout with a private, unused `ORVYN_HOME`, choose `orvyn init --offline`. Orvyn keeps checkpoints in local Git, requires local test commands and blocks remote services. Inspect a saved patch and its checks with `orvyn local history --sha "$SHA"`. Use manual assignments or an installed local Ollama model with cloud disabled. [Follow the workflow](docs/extensions.md#complete-a-local-assignment) through owner review and recovery.
@@ -90,7 +94,7 @@ Activate that environment in each terminal. Parallel Mode needs Git 2.38+ for me
 | `orvyn context status` | Inspect session IDs, thresholds, readings and the active batch |
 | `orvyn context history --worker W01` | See private handoffs, previous attempts and check references |
 
-The first validated reading at **90%** holds new assignments while the whole team finishes. Only flagged sessions rotate after the entire batch has returned verified outcomes and the owner has approved any recovery. If a paused handoff is finished, confirm its exact checkpoint with `orvyn resolve "$RUN" --sha "$SHA"`. Use `orvyn context set --threshold 85` to change the default, or add `--worker W03` for a worker override. Without reliable telemetry, context stays unknown and you can request a refresh manually.
+A reading of **80%** starts handoff preparation by default. Estimates are advisory. The first validated reading at **90%** holds new assignments while the whole team finishes. Only flagged sessions rotate after the entire batch has returned verified outcomes and the owner has approved any recovery. If a paused handoff is finished, confirm its exact checkpoint with `orvyn resolve "$RUN" --sha "$SHA"`. Use `orvyn context set --threshold 85` to change the default, or add `--worker W03` for a worker override. Without reliable telemetry, context stays unknown and you can request a refresh manually.
 
 ## Use a real project in Relay Mode
 
@@ -99,7 +103,7 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 1. Enter your **target checkout** and run `orvyn init --target main`. Leave `orvyn hub` running in this terminal.
 2. In another terminal run `orvyn plan "Add a --version switch and test it"`. Read the proposed plan. Use `orvyn approve plan 1` for revision 1 or `orvyn reject 1 --reason "Keep the existing greeting"` and request a new draft.
 3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, [provider automation](docs/provider-automation.md), an operator-managed Cloud run or manual execution. Run `orvyn watch` for a launched local pane or `orvyn watch --status-only` for task state alone.
-4. Push your task commit to the assigned branch. Use `orvyn checkpoint`, `orvyn check`, `orvyn submit` and `orvyn review`. Approval requires the exact reviewed commit and target. Verify completion after an external merge.
+4. Push your task commit to the assigned branch. Use `orvyn checkpoint`, `orvyn check`, `orvyn submit` and `orvyn review`. Approval requires the exact reviewed commit and target. Keep the source branch intact. Verify completion immediately after the approved fast-forward or exact two-parent merge, before any further target updates.
 
 **[Complete pilot runbook](docs/pilot.md)** covers branch commands, recovery after a crash, a second terminal, phone access and operating without Codex. Run `orvyn` for the interactive menu or `orvyn --help` for all subcommands.
 

@@ -128,6 +128,8 @@ orvyn approve merge "$SHA" --target main --target-sha "$TARGET_SHA" \
 orvyn complete --task "$TASK" --run "$RUN"
 ```
 
+In the read-only dashboard, open **Dependencies** and select a prerequisite or affected task to focus its queue entry. The queue lists the same prerequisites, blockers, build and CI observations. The hub rejects dependency cycles and ambiguous task JSON before saving a draft.
+
 Keep the source branch until completion. Verify immediately before any other merge. Completion accepts the tested commit or an ordinary merge with the exact approved parent pair and identical tested tree. GitHub can generate different commit metadata. Squash, rebase, different parents and unrelated target changes fail verification. Only completion unlocks dependencies.
 
 When A completes, untouched tasks advance to the verified target. B's old checks, review and approval become unusable. Recheck origin, then use `orvyn refresh --task T2 --target-sha "$NEW_TARGET_SHA"` to adopt a verified descendant and repeat checks through approval for B. Its new candidate includes A and B. Refresh also handles external target advances. Reject or close and replan for divergent history. The private `orvyn report` includes revisions, task rows, attempts, evidence, decisions and late reports. Keep it outside Git.
