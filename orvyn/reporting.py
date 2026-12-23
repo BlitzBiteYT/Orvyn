@@ -33,6 +33,12 @@ ROUTING = {
     "schedule.blocked": "blocked",
 }
 PRESETS = {
+    "mono": {
+        "background": "#000000",
+        "foreground": "#ffffff",
+        "accent": "#ffffff",
+        "logo": "ORVYN",
+    },
     "night": {
         "background": "#0b0e13",
         "foreground": "#e6ebf2",
@@ -60,8 +66,8 @@ DEFAULT = {
 }
 
 
-def palette(db):
-    return setting(db, "theme", PRESETS["night"])
+def palette(db, *, terminal=False):
+    return setting(db, "theme", PRESETS["mono" if terminal else "night"])
 
 
 def paint(theme, text):
@@ -76,7 +82,7 @@ def paint(theme, text):
 
 
 def theme(db, a):
-    data = palette(db)
+    data = palette(db, terminal=True)
     if a.action == "export":
         with a.file.open("x") as f:
             json.dump(data, f, indent=2)
@@ -115,7 +121,9 @@ def theme(db, a):
         low, high = sorted((luminance("background"), luminance(k)))
         require((high + 0.05) / (low + 0.05) >= 4.5, "Choose higher contrast (4.5:1).")
     if a.action == "preview":
-        print(paint(data, data["logo"] + "   ORVYN\nReady · Running · Blocked · Done"))
+        print(
+            paint(data, data["logo"] + "   /   HUB\nReady · Running · Blocked · Done")
+        )
     else:
         with write(db):
             save(db, "theme", data)

@@ -6,7 +6,7 @@ A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or 
 
 [Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
 
-In an interactive terminal, run `orvyn`. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings.
+In an interactive terminal, run `orvyn`. The black-and-white menu fits 40 columns. In the live hub, scroll with j and k. Use `orvyn theme use --preset mono` to restore black and white after selecting another theme. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings.
 
 [Offline projects, plugins and simulation](docs/extensions.md) · [Installation and signed updates](docs/distribution.md)
 

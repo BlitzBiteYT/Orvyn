@@ -289,64 +289,28 @@ def monitor(db):
     import tty
 
     previous = None
+    offset = 0
     original = termios.tcgetattr(sys.stdin) if sys.stdin.isatty() else None
     if original:
         tty.setcbreak(sys.stdin.fileno())
     print("\033[?1049h\033[?25l", end="")
     try:
         while True:
-            width = max(20, min(90, shutil.get_terminal_size().columns - 1))
-            version = (db.execute("PRAGMA data_version").fetchone()[0], width)
+            from .tui import hub
+
+            size = shutil.get_terminal_size()
+            width = max(1, min(110, size.columns - 1))
+            height = max(1, size.lines)
+            version = (
+                db.execute("PRAGMA data_version").fetchone()[0],
+                width,
+                height,
+                int(time.time() // 10),
+            )
             if previous != version:
                 previous = version
-                from .scheduler import board, line
-
-                cfg = config(db)
-                queue = board(db)
-                rows = [
-                    f"ORVYN   /   {cfg['mode'].upper()}   /   "
-                    + ("RECOVERY HOLD" if cfg["recovery"] else "ONLINE"),
-                    "─" * width,
-                ]
-                from . import context
-
-                rows.extend(context.lines(context.snapshot(db)))
-                for task in queue:
-                    rows.append(line(task))
-                    if task["checkpoint"] and cfg["mode"] == "relay":
-                        rows.append("  Checkpoint " + task["checkpoint"][:12])
-                    if task["reason"]:
-                        rows.append("  " + task["reason"])
-                if not queue:
-                    rows.append("Ready for your first plan.")
-                from .operations import status
-                from .reporting import inbox, paint, palette
-
-                op = status(db)
-                theme = palette(db)
-                rows[0] = theme["logo"] + " " + rows[0]
-                if op["stops"]:
-                    rows.insert(1, "STOP · " + ", ".join(op["stops"]))
-                for item in op["controls"] + op["scheduled_waits"]:
-                    rows.append(f"T{item['task']} {item['worker']} · {item['status']}")
-                for msg in inbox(db, "terminal")[:5]:
-                    rows.append(f"{msg['topic']} · {msg['ref']} ×{msg['count']}")
-                rows += ["", "ACTIVITY"]
-                for log in db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT 6"):
-                    rows.append(log["created"][11:19] + "   " + log["action"])
-                rows += [
-                    "",
-                    "! Stop all · 1–4 Stop W01–W04",
-                    "r Stop R01 · m Stop M01",
-                    "Ctrl+C stops the hub.",
-                ]
-                safe = [
-                    "".join(c for c in line if c.isprintable())[:width] for line in rows
-                ]
-                print(
-                    "\033[2J\033[H" + paint(theme, "\n".join(safe)),
-                    flush=True,
-                )
+                screen, offset = hub(db, width, height, offset)
+                print("\033[H" + screen + "\033[J", end="", flush=True)
             if not original:
                 time.sleep(0.75)
             elif select.select([sys.stdin], [], [], 0.75)[0]:
@@ -359,6 +323,9 @@ def monitor(db):
                     b"m": "M01",
                     **{str(i).encode(): f"W0{i}" for i in range(1, 5)},
                 }
+                if key in (b"j", b"k"):
+                    offset += 1 if key == b"j" else -1
+                    previous = None
                 if key in scopes:
                     emergency(db, scopes[key])
                     previous = None
