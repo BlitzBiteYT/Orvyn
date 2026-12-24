@@ -1,10 +1,31 @@
 # Orvyn | Master plan
 
-**Product and engineering specification · MIT · Phase 6 extensions, offline projects and distribution**
+**Product and engineering specification · MIT · Phases 1–14**
 
 [Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Parallel Mode runbook](docs/parallel.md) · [Current CLI](README.md) · [Shared Relay setup](docs/shared-relay.md) · [Validation notes](docs/validation.md)
 
-> This is the product specification. The roadmap describes intended behavior across six phases. Use the README and runbooks for commands supported by the current implementation.
+> This is the product specification. The original roadmap covers Phases 1–6. The [Phase 7 owner workspace](docs/owner-workspace.md) is now on main. Use the README and runbooks for commands supported by the current implementation.
+
+## Proposed roadmap
+
+Each plan describes future work, including extensions to existing features. Its acceptance checks are targets for implementation.
+
+| Phase | Plan | Owner outcome |
+| --- | --- | --- |
+| 8 | [Intelligent Collaboration](docs/roadmap/phase-8.md) | Coordinate specialists and review their decisions. |
+| 9 | [Living Hub 2.0](docs/roadmap/phase-9.md) | Follow live activity and replay handoffs. |
+| 10 | [Built-in Development Environment](docs/roadmap/phase-10.md) | Edit, preview, test and restore changes. |
+| 11 | [Autonomous Development](docs/roadmap/phase-11.md) | Run approved work unattended within limits. |
+| 12 | [Usage and Cost Intelligence](docs/roadmap/phase-12.md) | Compare usage and control spending. |
+| 13 | [Mobile Experience](docs/roadmap/phase-13.md) | Review plans and manage work from a phone. |
+| 14 | [Ecosystem](docs/roadmap/phase-14.md) | Reuse team setups and connect external tools. |
+
+### Shared requirements for Phases 8–14
+
+- Keep the public dashboard read-only. Authenticate owner actions, enforce permissions on the hub and record decisions. Only explicit owner approval of the current plan authorizes dispatch.
+- Emergency stops and recovery holds override schedules, retries and new assignments. At 90% context, flag the worker, let it finish its assignment and wait for the entire active team before refreshing. Never override a stop to finish work.
+- Offline Mode must prevent external traffic, remote providers, remote backups and automatic sync. Keep simulation isolated and redact secrets from logs, exports and playback.
+- Preserve Parallel, Relay and Context modes, real terminal mirroring and lightweight Termux operation. Test each change against the affected modes and document platform limits.
 
 ## Navigation
 
