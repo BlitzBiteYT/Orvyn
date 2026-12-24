@@ -153,13 +153,12 @@ Choose a guided wizard, manual configuration or an import. Preview the host, pro
 Running `orvyn` in an interactive terminal opens the menu. Direct subcommands remain available for scripts and SSH. Keep the menu usable at 40 columns with number keys, arrows, Enter and Back.
 
 ```text
-ORVYN                Hub · Parallel
- 1  New project       6  Accounts
- 2  Resume project    7  Workers & roles
- 3  Planning Mode     8  Context Mode
- 4  Open hub          9  Dashboard
- 5  Priority queue    S  Settings
- Q  Quit menu
+ORVYN                   Workspace
+ 1  Project             6  Usage & Context
+ 2  Tasks & Planning    7  Git & Recovery
+ 3  Live Hub            8  Operations
+ 4  Dashboard           9  Settings & Tools
+ 5  Workers & Accounts  Q  Quit menu
 ```
 
 Quitting the menu leaves an independently running hub alone. Show whether the hub is running before the user exits. The hub view includes messages, approval requests and blocked builds.
@@ -393,7 +392,9 @@ Bind the viewer to loopback and use SSH forwarding for private phone and compute
 
 **Terminal implementation.** The companion viewer uses tmux capture-pane and xterm.js to display the visible screen of selected local panes. It sends snapshots, so very fast changes may be missed. For separate devices and OS users, the planned connector publishes only selected screens over an authenticated channel. Do not share tmux sockets across accounts. Serve sanitized status events separately. Mask sensitive data at the source and exclude all sign-in screens. Pause recording when secrets may appear. Encrypt recordings, restrict reads, and when storage is full stop recording and notify the owner instead of silently deleting files. Deletion must remove the recording and its indexes and account for backup copies.
 
-The current viewer captures snapshots roughly every 800 ms while visible. Its visible text is not redacted. Use dedicated non-sensitive panes only. Production recording and redaction remain separate development tasks.
+**Dashboard redesign implementation.** [The dashboard guide](docs/dashboard.md) describes the 16 views, guided terminal groups, legacy shortcuts and schema 7. The browser shows real local pane snapshots, task details, linked prerequisites, individual account and context readings, measured history, operational status, Git comparisons and authorized encrypted playback. Git access is pinned to explicitly selected commits. The Changes page uses green additions and red deletions with signs. Desktop layouts support rearrangement, pinning, vertical resize and named presets. Mobile layouts support stacked views and header swipes.
+
+**Boundaries.** Capture samples visible screens roughly every 800 ms and can miss fast changes. Common sensitive patterns suppress the frame at the source. Use only dedicated non-sensitive panes. Recognition cannot guarantee redaction. Recording is opt-in per pane and viewer lifetime. Portable hub backups exclude recording files and indexes. Independently made copies require separate deletion. Remote pane connectors, automatic live Git ref tracking and provider-native session replay remain outside this implementation. The owner must explicitly enable audit sharing. No browser endpoint dispatches commands.
 
 ## 15. Security and emergency stops
 

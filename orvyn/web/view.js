@@ -6,7 +6,8 @@ const get = (s) => document.querySelector(s),
 let focused = "",
   actual = window.innerWidth < 550;
 if (actual) get("#zoom").textContent = "Fit width";
-let stacked = false, restored = false;
+let stacked = false,
+  restored = false;
 const preference = "orvyn.layout.v1";
 const feedback = get("#layout span");
 get("#stack").onclick = () => {
@@ -16,32 +17,53 @@ get("#stack").onclick = () => {
 get("#save").onclick = () => {
   try {
     // Never persist frame contents, labels, tokens or project identity.
-    localStorage.setItem(preference, JSON.stringify({actual, stacked, index:[...panes.keys()].indexOf(focused)}));
+    localStorage.setItem(
+      preference,
+      JSON.stringify({
+        actual,
+        stacked,
+        index: [...panes.keys()].indexOf(focused),
+      }),
+    );
     feedback.textContent = "Saved in this browser";
-  } catch { feedback.textContent = "Storage unavailable"; }
+  } catch {
+    feedback.textContent = "Storage unavailable";
+  }
 };
 get("#forget").onclick = () => {
   try {
     localStorage.removeItem(preference);
     feedback.textContent = "Saved view removed";
-  } catch { feedback.textContent = "Storage unavailable"; }
+  } catch {
+    feedback.textContent = "Storage unavailable";
+  }
 };
 function restoreLayout() {
   if (restored) return;
   restored = true;
   try {
     const prefs = JSON.parse(localStorage.getItem(preference));
-    if (prefs && typeof prefs.actual === "boolean" && typeof prefs.stacked === "boolean" && Number.isInteger(prefs.index)) {
+    if (
+      prefs &&
+      typeof prefs.actual === "boolean" &&
+      typeof prefs.stacked === "boolean" &&
+      Number.isInteger(prefs.index)
+    ) {
       actual = prefs.actual;
       stacked = prefs.stacked;
       focused = [...panes.keys()][prefs.index] || "";
       get("#zoom").textContent = actual ? "Fit width" : "Actual size";
     }
-  } catch { /* Browser storage is optional. */ }
+  } catch {
+    /* Browser storage is optional. */
+  }
 }
 function arrange() {
   get("#stack").textContent = stacked ? "Auto grid" : "Stack panes";
-  get("#grid").classList.toggle("single", stacked || !!focused || panes.size === 1);
+  get("#grid").classList.toggle(
+    "single",
+    stacked || !!focused || panes.size === 1,
+  );
   get("#all").classList.toggle("selected", !focused);
   get("#count").textContent = focused || panes.size + " panes";
   for (const [name, p] of panes) {
@@ -95,13 +117,16 @@ function create(name, source) {
     screen: tile.querySelector(".screen"),
     info: tile.querySelector("footer"),
   };
+  paneTools(p, name);
   panes.set(name, p);
   return p;
 }
 function draw(data) {
   const p = panes.get(data.name) || create(data.name, data.source);
   if (!data.geo) {
-    p.info.textContent = "DISCONNECTED · Restart mirror to select another pane";
+    p.info.textContent = data.paused
+      ? "Paused · sensitive screen"
+      : "DISCONNECTED · Restart mirror to select another pane";
     p.info.className = "offline";
     p.wrap.hidden = true;
     return;
@@ -116,7 +141,7 @@ function draw(data) {
       disableStdin: true,
       scrollback: 0,
       fontSize: 14,
-      theme: { background: "#101319", foreground: "#e3e9f1" },
+      theme: { background: "#090909", foreground: "#e3e9f1" },
       cursorStyle: "underline",
     });
     p.term.open(p.screen);
@@ -166,7 +191,9 @@ function showMembers(members, tasks) {
     const slot = document.createElement("b");
     slot.textContent = m.slot;
     const role = document.createElement("span");
-    const active = tasks.some(t => t.worker === m.slot && t.group === "active");
+    const active = tasks.some(
+      (t) => t.worker === m.slot && t.group === "active",
+    );
     role.textContent = !m.paired
       ? "Invitation"
       : active
@@ -225,70 +252,235 @@ function providerLabel(task) {
   const job = task.provider_job;
   if (!job) {
     if (task.source === "cloud")
-      return task.group === "reserved" ? "Cloud reservation" : "Cloud · operator reported";
+      return task.group === "reserved"
+        ? "Cloud reservation"
+        : "Cloud · operator reported";
     return task.source === "ssh" ? "SSH" : task.source;
   }
   const name = job.provider === "cloud" ? "Codex Cloud" : "Codex App Server";
   const stale = Date.now() / 1000 - job.observed > 300;
   return [
-    name, job.cancel ? "Cancellation pending" : job.state,
-    job.observed ? new Date(job.observed * 1000).toLocaleTimeString() : "Awaiting observation",
-    stale && "Stale", job.compact && "Compaction " + job.compact,
-  ].filter(Boolean).join(" · ");
+    name,
+    job.cancel ? "Cancellation pending" : job.state,
+    job.observed
+      ? new Date(job.observed * 1000).toLocaleTimeString()
+      : "Awaiting observation",
+    stale && "Stale",
+    job.compact && "Compaction " + job.compact,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
-function showContext(context) {
-  const panel = get("#context");
-  const rows = context.sessions.map(s => {
-    const row = document.createElement("div");
-    const title = document.createElement("b");
-    title.textContent = s.worker + " · " + s.session.slice(0, 8);
-    const detail = document.createElement("span");
-    const percent = s.percent == null ? "unknown" : s.percent + "%";
-    detail.textContent = [
-      "Context " + percent, "threshold " + s.threshold + "%",
-      s.signal, s.stale && "stale",
-      s.handoff && "handoff " + s.handoff,
-      s.estimate_seconds != null && "est. " + s.estimate_seconds + "s to threshold",
-      s.flagged ? "refresh pending" : s.parent && "refreshed",
-    ].filter(Boolean).join(" · ");
-    if (s.flagged) detail.className = "offline";
-    row.append(title, detail);
-    return row;
-  });
-  if (context.hold) {
-    const hold = document.createElement("strong");
-    hold.className = "offline";
-    hold.textContent = "Context hold · " + context.batch.length + " in batch";
-    rows.unshift(hold);
-  }
-  panel.replaceChildren(...rows);
+function element(tag, text, cls) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
 }
+
+function showUsage(context, members, tasks) {
+  const sessions = new Map(context.sessions.map((s) => [s.worker, s]));
+  const accounts = new Map(members.map((m) => [m.slot, m]));
+  const assigned = new Map();
+  const workers = new Set(sessions.keys());
+  for (const m of members) if (m.role !== "manager") workers.add(m.slot);
+  for (const task of tasks) {
+    if (!task.worker) continue;
+    workers.add(task.worker);
+    if (["active", "reserved", "uncertain"].includes(task.group)) {
+      assigned.set(task.worker, task);
+    }
+  }
+  get("#workers").textContent = workers.size + " total";
+  const rows = [...workers]
+    .sort(
+      (a, b) =>
+        Number(assigned.has(b)) - Number(assigned.has(a)) || a.localeCompare(b),
+    )
+    .map((slot) => {
+      const s = sessions.get(slot);
+      const m = accounts.get(slot);
+      const task = assigned.get(slot);
+      const state = task
+        ? category(task) + " · T" + task.id
+        : slot === "M01"
+          ? "Manager"
+          : m && !m.paired
+            ? "Invitation"
+            : m && !m.enabled
+              ? "Standby"
+              : "Idle";
+      const row = element("div", "", "worker");
+      const title = element("div", "", "flex");
+      title.append(
+        element("strong", slot),
+        element("small", state),
+        element(
+          "b",
+          s?.percent == null ? "No context data" : s.percent + "% context",
+        ),
+      );
+      row.append(title);
+      if (s?.percent != null) {
+        const meter = element("div", "", "meter");
+        meter.style.setProperty("--level", s.percent + "%");
+        meter.style.setProperty("--limit", s.threshold + "%");
+        row.append(meter);
+      }
+      if (s) {
+        row.append(
+          element(
+            "small",
+            [
+              s.window &&
+                s.used.toLocaleString() +
+                  " / " +
+                  s.window.toLocaleString() +
+                  " tokens",
+              s.flagged ? "Refresh pending" : s.parent && "Refreshed",
+              s.stale && "Stale",
+              s.signal,
+              s.handoff && "Handoff " + s.handoff,
+              s.estimate_seconds != null && "Est. " + s.estimate_seconds + "s",
+              "Threshold " + s.threshold + "%",
+              s.session.slice(0, 8),
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+        );
+      }
+      const limits = m?.windows.map((w) => {
+        const minutes = w.minutes;
+        const duration = !minutes
+          ? w.window
+          : minutes % 1440 === 0
+            ? minutes / 1440 + "d"
+            : minutes % 60 === 0
+              ? minutes / 60 + "h"
+              : minutes + "m";
+        const expired = w.reset != null && w.reset <= Date.now() / 1000;
+        return (
+          w.bucket +
+          " " +
+          duration +
+          " · " +
+          w.used +
+          "% used" +
+          (expired ? " (verify reset)" : "")
+        );
+      });
+      row.append(
+        element(
+          "small",
+          limits?.length
+            ? (m.stale ? "Stale · " : "") + limits.join("   /   ")
+            : "Account usage · " + (m?.error || "No reading"),
+          "quota",
+        ),
+      );
+      return row;
+    });
+  if (!rows.length)
+    rows.push(element("p", "Workers appear here when paired or assigned."));
+  if (context.hold)
+    rows.unshift(
+      element(
+        "strong",
+        "Context hold · " + context.batch.length + " in batch",
+        "offline",
+      ),
+    );
+  get("#context").replaceChildren(...rows);
+}
+
+const counts = [
+  ["Total tasks", "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
+  ["Running", "M2 12h5l3-9 4 18 3-9h5"],
+  ["Blocked", "M12 2a10 10 0 1 0 .01 0M5 5l14 14"],
+  ["Done", "M12 2a10 10 0 1 0 .01 0M7 12l3 3 7-7"],
+];
+function category(t) {
+  if (t.uncertain || t.group === "uncertain") return "Uncertain";
+  if (t.group === "blocked") return "Blocked";
+  if (t.group === "active") return "Running";
+  if (t.state === "done") return "Done";
+  return t.group.charAt(0).toUpperCase() + t.group.slice(1);
+}
+
+function overview(tasks) {
+  get("#metrics").hidden = false;
+  get("#metrics").replaceChildren(
+    ...counts.map(([label, path], i) => {
+      const count = i
+        ? tasks.filter((t) => category(t) === label).length
+        : tasks.length;
+      const cell = element("div", "", "stat");
+      const icon = document.createElementNS(
+        "http://www.w3.org/2000/svg",
+        "svg",
+      );
+      icon.setAttribute("viewBox", "0 0 24 24");
+      const shape = document.createElementNS(icon.namespaceURI, "path");
+      shape.setAttribute("d", path);
+      icon.append(shape);
+      cell.append(
+        icon,
+        element("span", label),
+        element("strong", String(count).padStart(2, "0")),
+      );
+      return cell;
+    }),
+  );
+}
+
+function filterQueue() {
+  const filter = get("#filter").value;
+  let visible = 0;
+  for (const row of document.querySelectorAll(".job")) {
+    row.hidden = !!filter && row.dataset.status !== filter;
+    if (!row.hidden) visible++;
+  }
+  get("#empty").hidden = !!visible;
+}
+get("#filter").onchange = filterQueue;
 
 let graphState = "";
 function dependencies(tasks) {
   const panel = get("#dependencies");
-  panel.hidden = !tasks.some(t => t.deps?.length);
-  const signature = JSON.stringify(tasks.map(t => [t.id,t.deps,t.state,t.group]));
+  panel.hidden = !tasks.some((t) => t.deps?.length);
+  const signature = JSON.stringify(
+    tasks.map((t) => [t.id, t.deps, t.state, t.group]),
+  );
   if (signature === graphState) return;
   graphState = signature;
-  const nodes = new Map(tasks.map(t => [t.id,t]));
+  const nodes = new Map(tasks.map((t) => [t.id, t]));
   function link(id, label) {
     const button = document.createElement("button");
     button.textContent = label;
-    button.onclick = () => get("#task-" + id)?.focus();
+    button.onclick = () => {
+      get("#filter").value = "";
+      filterQueue();
+      get("#task-" + id)?.focus();
+    };
     return button;
   }
-  const graph = tasks.filter(t => t.deps?.length).map(t => {
-    const row = document.createElement("div");
-    for (const id of t.deps) {
-      const node = link(id, "T" + id + " · " + (nodes.get(id)?.state || "unknown"));
-      if (nodes.get(id)?.state !== "done") node.className = "offline";
-      row.append(node);
-    }
-    row.append(link(t.id, "→ T" + t.id + " · " + t.group));
-    return row;
-  });
+  const graph = tasks
+    .filter((t) => t.deps?.length)
+    .map((t) => {
+      const row = document.createElement("div");
+      for (const id of t.deps) {
+        const node = link(
+          id,
+          "T" + id + " · " + (nodes.get(id)?.state || "unknown"),
+        );
+        if (nodes.get(id)?.state !== "done") node.className = "offline";
+        row.append(node);
+      }
+      row.append(link(t.id, "→ T" + t.id + " · " + t.group));
+      return row;
+    });
   panel.querySelector("div").replaceChildren(...graph);
 }
 
@@ -299,44 +491,86 @@ async function poll() {
       signal: AbortSignal.timeout(8000),
     });
     if (response.status === 403) {
+      revoke();
       get("#grid").replaceChildren();
       get("#summary").replaceChildren();
       get("#roster").replaceChildren();
       get("#queue").replaceChildren();
       dependencies([]);
       get("#context").replaceChildren();
+      get("#workers").textContent = "";
       get("#holds").replaceChildren();
       get("#inbox").hidden = true;
       get("#inbox ul").replaceChildren();
+      get("#metrics").hidden = true;
       get("#health").textContent = "Access denied";
       get("#notice").textContent =
         "Open the private link printed by orvyn watch.";
       return;
     }
     if (!response.ok) throw Error();
-    const { task, tasks, mode, context, members, frames: data, theme, inbox, operations } = await response.json();
+    const result = await response.json();
+    const {
+      task,
+      tasks,
+      mode,
+      context,
+      members,
+      frames: data,
+      theme,
+      inbox,
+      operations,
+    } = result;
     for (const prop of ["accent", "background", "foreground"]) {
       document.documentElement.style.setProperty("--" + prop, theme[prop]);
     }
-    get("#logo").textContent = theme.logo;
+    get("#logo").textContent = theme.logo === "ORVYN" ? "Orvyn" : theme.logo;
+    get("#mode").textContent =
+      mode === "parallel" ? "Parallel mode" : "Relay mode";
+    overview(tasks);
     get("#holds").textContent = [
+      ...result.recording.map((slot) => "Recording · " + slot),
+      ...Object.entries(result.alerts).map(([k, v]) => k + " · " + v),
+      context.hold && "Context hold · waiting for the team before refresh",
       task.offline && "OFFLINE PROJECT",
-      ...operations.stops.map(scope => "Emergency stop · " + scope),
-      ...operations.controls.map(c => "T" + c.task + " · " + c.worker + " · " + c.status),
-      ...operations.limits,
-      ...operations.scheduled_waits.map(w => "T" + w.task + " · " + w.worker + " · " + w.status),
-      ...operations.duration_limit.map(d => d.scope + " duration cap · " + d.seconds + "s"),
-      mode === "relay" && tasks[0]?.reason
-    ].filter(Boolean).join("  /  ");
+      ...operations.stops.map((scope) => "Emergency stop · " + scope),
+      ...operations.controls.map(
+        (c) => "T" + c.task + " · " + c.worker + " · " + c.status,
+      ),
+      ...operations.limits.map((x) =>
+        x.replace(/^\* budget/, "Project budget"),
+      ),
+      ...operations.scheduled_waits.map(
+        (w) => "T" + w.task + " · " + w.worker + " · " + w.status,
+      ),
+      ...operations.duration_limit.map(
+        (d) =>
+          (d.scope === "*" ? "Project" : d.scope) +
+          " duration cap · " +
+          d.seconds +
+          "s",
+      ),
+      mode === "relay" && tasks[0]?.reason,
+    ]
+      .filter(Boolean)
+      .join("  /  ");
     get("#inbox").hidden = !inbox.length;
     get("#inbox summary").textContent = "Inbox (" + inbox.length + ")";
-    get("#inbox ul").replaceChildren(...inbox.map(n => {
-      const item = document.createElement("li");
-      item.textContent = n.topic + " · " + n.ref + " ×" + n.count +
-        " · " + new Date(n.created * 1000).toLocaleString();
-      return item;
-    }));
-    showContext(context);
+    get("#inbox ul").replaceChildren(
+      ...inbox.map((n) => {
+        const item = document.createElement("li");
+        item.textContent =
+          n.topic +
+          " · " +
+          n.ref +
+          " ×" +
+          n.count +
+          " · " +
+          new Date(n.created * 1000).toLocaleString();
+        return item;
+      }),
+    );
+    showUsage(context, members, tasks);
     const state = task.recovery
       ? "Recovery hold"
       : task.online
@@ -344,9 +578,11 @@ async function poll() {
         : "Hub offline";
     const info = [
       state,
-      mode === "parallel" ? "Parallel · " + tasks.length + " tasks" : task.id
-        ? "T" + task.id + " · " + task.state
-        : "Relay · waiting for a plan",
+      mode === "parallel"
+        ? "Parallel · " + tasks.length + " tasks"
+        : task.id
+          ? "T" + task.id + " · " + task.state
+          : "Relay · waiting for a plan",
     ];
     if (task.worker) info.push(task.worker + " · " + task.model);
     if (task.source) info.push(providerLabel(task));
@@ -359,39 +595,74 @@ async function poll() {
       }),
     );
     dependencies(tasks);
-    const rows = mode === "parallel" ? tasks.map(t => {
+    const rows = tasks.map((t) => {
       const row = document.createElement("div");
       row.className = "job";
       row.id = "task-" + t.id;
-      row.tabIndex = -1;
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.onclick = () => inspectTask(t.id);
+      row.onkeydown = (e) => {
+        if (e.key === "Enter") row.click();
+      };
       const title = document.createElement("strong");
-      title.textContent = "T" + t.id + "  " + t.name;
+      title.textContent = t.name ? t.name.replaceAll("-", " ") : "Relay task";
+      row.dataset.status = category(t);
       const group = document.createElement("b");
-      group.textContent = t.group;
+      group.textContent = category(t);
       if (t.reason || t.uncertain) group.className = "offline";
       const details = document.createElement("span");
+      const required = t.deps.map((id) => "T" + id).join(", ");
       details.textContent = [
-        t.worker, t.attempt ? "Attempt " + t.attempt : "", "Priority " + t.priority,
+        t.attempt ? "Attempt " + t.attempt : "",
+        "Priority " + t.priority,
         providerLabel(t),
-        t.deps.length && "Requires " + t.deps.map(id => "T" + id).join(", "),
-        ...["ci","build"].map(kind => {
+        required &&
+          t.reason !== "Depends on " + required &&
+          "Requires " + required,
+        ...["ci", "build"].map((kind) => {
           const status = t[kind + "_status"];
-          return status && kind.toUpperCase() + " " + (status.passed ? "pass" : "fail") + " (" + status.source + ")";
+          return (
+            status &&
+            kind.toUpperCase() +
+              " " +
+              (status.passed ? "pass" : "fail") +
+              " (" +
+              status.source +
+              ")"
+          );
         }),
-        t.checkpoint?.slice(0, 9), t.reason
-      ].filter(Boolean).join(" · ");
-      row.append(title, group, details);
+        t.checkpoint?.slice(0, 9),
+        t.reason,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      row.append(
+        element("code", "T" + t.id),
+        title,
+        element("code", t.worker || "—"),
+        group,
+        details,
+      );
       return row;
-    }) : [];
-    const highlighted = document.activeElement?.classList.contains("job") && document.activeElement.id;
-    get("#queue").replaceChildren(...rows);
-    if (highlighted) document.getElementById(highlighted)?.focus({preventScroll:true});
+    });
+    const highlighted =
+      document.activeElement?.classList.contains("job") &&
+      document.activeElement.id;
+    const empty = element(
+      "p",
+      tasks.length
+        ? "No tasks match this filter."
+        : "No tasks yet. Create a plan in the hub.",
+    );
+    empty.id = "empty";
+    get("#queue").replaceChildren(...rows, empty);
+    filterQueue();
+    if (highlighted)
+      document.getElementById(highlighted)?.focus({ preventScroll: true });
+    get("#terminals").hidden = !data.length;
     if (!data.length) {
       get("#health").textContent = "Status only";
-      get("h1").textContent = mode === "parallel" ? "Task queue" : "Relay task";
-      get("#zoom").hidden = true;
-      get("aside").hidden = true;
-      get("main").style.display = "block";
       get("#notice").textContent =
         "Status only · Provider observations and terminal screens are separate.";
     } else {
@@ -405,11 +676,14 @@ async function poll() {
         "Read-only terminal snapshots · Use the hub CLI for commands. Select Focus or Actual size to inspect a pane.";
     }
     showMembers(members, tasks);
+    updatePages(result);
   } catch {
+    get("#summary").textContent = "Disconnected · Last known state";
     get("#health").textContent = "Offline";
     get("#notice").textContent =
       "Connection interrupted. Visible frames are stale. Reconnecting…";
   }
   setTimeout(poll, document.hidden ? 4000 : 800);
 }
+initPages();
 poll();

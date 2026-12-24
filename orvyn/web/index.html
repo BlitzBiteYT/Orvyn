@@ -3,58 +3,115 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Orvyn · Terminal monitor</title>
+    <title>Orvyn · Dashboard</title>
     <link rel="stylesheet" href="/xterm.css" />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
     <header>
-      <strong><b id="logo">◈</b> Orvyn</strong><span>Terminal monitor</span
-      ><small id="health">Connecting…</small><small>READ ONLY</small>
+      <div class="wrap flex">
+        <button id="toggle" aria-label="Toggle navigation">☰</button
+        ><svg class="brand" viewBox="0 0 32 32" aria-hidden="true">
+          <path
+            fill="currentColor"
+            fill-rule="evenodd"
+            d="M16 0 31 8v16l-15 8L1 24V8Zm0 6L6 11v10l10 5 10-5V11Zm0 4 6 3v6l-6 3-6-3v-6Z"
+          />
+        </svg>
+        <strong id="logo">Orvyn</strong>
+        <span class="divider"></span><span class="subtitle">Workspace</span>
+        <span id="health">Connecting…</span>
+        <span class="readonly flex"
+          ><svg viewBox="0 0 24 24">
+            <path d="M2 12Q12 -4 22 12Q12 28 2 12Z" />
+            <circle cx="12" cy="12" r="3" /></svg
+          >Read only</span
+        >
+      </div>
     </header>
-    <main>
-      <aside>
-        <label>WORKSPACE</label><button id="all">▦ &nbsp; All panes</button
-        ><label>TERMINALS</label>
-        <nav></nav>
-      </aside>
-      <article>
-        <section>
-          <h1>Sessions</h1>
-          <span id="count"></span><button id="zoom">Actual size</button>
-        </section>
-        <details id="layout" hidden>
-          <summary>Local view</summary>
-          <button id="stack">Stack panes</button>
-          <button id="save">Save view</button>
-          <button id="forget">Forget view</button>
-          <span role="status"></span>
-        </details>
-        <div id="summary" aria-live="polite"></div>
-        <div id="holds" role="status"></div>
+    <div id="rail" role="navigation" aria-label="Workspace"></div>
+    <div id="dock"></div>
+    <dialog>
+      <button id="dismiss">Close</button>
+      <div id="inspect"></div>
+    </dialog>
+    <main class="wrap">
+      <div class="flex title">
+        <h1>Overview</h1>
+        <span id="mode"></span>
         <details id="inbox" hidden>
           <summary>Inbox</summary>
           <ul></ul>
         </details>
-        <div id="context" aria-label="Session context"></div>
-        <details id="dependencies" hidden>
-          <summary>Dependencies</summary>
-          <div role="group" aria-label="Prerequisites by task, also listed in the queue"></div>
-        </details>
-        <div id="queue" aria-label="Task queue"></div>
-        <div id="grid"></div>
-        <div id="members" hidden>
-          <h2>Accounts</h2>
-          <p>
-            Last requested usage · Refresh from the hub with
-            <code>orvyn usage --all</code>
-          </p>
-          <div id="roster"></div>
+      </div>
+      <div id="summary" aria-live="polite"></div>
+      <div id="holds" role="status"></div>
+      <div id="extra"></div>
+      <section id="metrics" hidden aria-label="Task totals"></section>
+      <div class="columns">
+        <section class="card">
+          <div class="flex heading">
+            <svg viewBox="0 0 24 24">
+              <path
+                d="m2 6 2 2 4-5M11 6h11M2 12l2 2 4-5m3 3h11M2 18l2 2 4-5m3 3h11"
+              />
+            </svg>
+            <h2>Task queue</h2>
+            <select id="filter" aria-label="Filter tasks">
+              <option value="">All tasks</option>
+              <option>Running</option>
+              <option>Blocked</option>
+              <option>Done</option>
+            </select>
+          </div>
+          <div id="queue"></div>
+          <details id="dependencies" hidden>
+            <summary>Dependencies</summary>
+            <div role="group" aria-label="Task prerequisites"></div>
+          </details>
+        </section>
+        <section class="card">
+          <div class="flex heading">
+            <svg viewBox="0 0 24 24"><path d="M2 13h5l3-10 4 18 3-10h5" /></svg>
+            <h2>Worker usage</h2>
+            <small id="workers"></small>
+          </div>
+          <div id="context"></div>
+        </section>
+      </div>
+      <section id="terminals" hidden>
+        <div class="flex tools">
+          <h2>Live terminals</h2>
+          <span id="count"></span>
+          <button id="zoom">Actual size</button>
+          <details id="layout">
+            <summary>Layout</summary>
+            <div class="popover">
+              <button id="stack">Stack panes</button
+              ><button id="save">Save view</button>
+              <button id="forget">Forget view</button
+              ><span role="status"></span>
+            </div>
+          </details>
         </div>
-        <p id="notice">Connecting to the local terminal mirror…</p>
-      </article>
+        <aside class="flex">
+          <button id="all">All panes</button>
+          <nav class="flex"></nav>
+        </aside>
+        <div id="grid"></div>
+      </section>
+      <section id="members" hidden>
+        <h2>Accounts</h2>
+        <p>
+          Last requested usage · Refresh in the hub with
+          <code>orvyn usage --all</code>
+        </p>
+        <div id="roster"></div>
+      </section>
+      <p id="notice">Connecting to the local terminal mirror…</p>
     </main>
     <script src="/xterm.js"></script>
+    <script src="/pages.js"></script>
     <script src="/view.js"></script>
   </body>
 </html>

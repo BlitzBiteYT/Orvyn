@@ -4,13 +4,18 @@ import hmac
 import json
 import re
 import secrets
+import sqlite3
 import subprocess
+import sys
+import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 from .accounts import roster
-from .store import connect, require
+from .dashboard import Dashboard, sensitive
+from .store import Problem, connect, require
 from .workflow import status
 
 
@@ -88,9 +93,41 @@ def serve_view(db, args):
             clean = "".join(
                 re.findall(r"\x1b\[[0-9:;]*m|[^\x00-\x09\x0b-\x1f\x7f-\x9f]+", screen)
             )
+            if sensitive(clean):
+                return {"name": name, "source": pane, "paused": True}
             return {"name": name, "source": pane, "geo": geo, "screen": clean}
         except (OSError, ValueError, subprocess.SubprocessError):
             return {"name": name, "source": pane}
+
+    dashboard = Dashboard(db, args)
+    require(set(args.record) <= selected.keys(), "Select a dedicated pane to record.")
+    from .recording import Capture
+
+    captures = {}
+
+    class Server(ThreadingHTTPServer):
+        last = 0
+
+        def service_actions(self):
+            if not captures or time.monotonic() - self.last < 0.8:
+                return
+            self.last = time.monotonic()
+            for slot, cap in list(captures.items()):
+                try:
+                    data = snapshot(slot, *selected[slot])
+                    if data.get("paused"):
+                        dashboard.warnings[slot] = "Recording paused · sensitive screen"
+                        cap.last = None
+                        continue
+                    require(data.get("geo"), "Disconnected")
+                    cap.append(data)
+                    dashboard.warnings.pop(slot, None)
+                except (Problem, OSError, ValueError, sqlite3.Error):
+                    captures.pop(slot, None)
+                    dashboard.warnings[slot] = (
+                        "Recording stopped · check pane and free space"
+                    )
+                    print(slot, dashboard.warnings[slot], file=sys.stderr, flush=True)
 
     root = Path(__file__).resolve().parent / "web"
     files = {
@@ -98,6 +135,7 @@ def serve_view(db, args):
         "/xterm.css": ("xterm.css", "text/css"),
         "/style.css": ("style.css", "text/css"),
         "/xterm.js": ("xterm.js", "text/javascript"),
+        "/pages.js": ("pages.js", "text/javascript"),
         "/view.js": ("view.js", "text/javascript"),
     }
     token = secrets.token_urlsafe(32)
@@ -110,7 +148,19 @@ def serve_view(db, args):
             if self.path in files:
                 path, kind = files[self.path]
                 body = (root / path).read_bytes()
-            elif self.path == "/frames":
+            elif self.path.split("?")[0] in (
+                "/frames",
+                "/history",
+                "/activity",
+                "/operations",
+                "/health",
+                "/commits",
+                "/tree",
+                "/blob",
+                "/changes",
+                "/diff",
+                "/playback",
+            ):
                 if not hmac.compare_digest(
                     self.headers.get("Authorization", "").encode(),
                     ("Bearer " + token).encode(),
@@ -119,12 +169,58 @@ def serve_view(db, args):
                     return
                 kind = "application/json"
                 with closing(connect()) as reader:
+                    reader.execute("PRAGMA query_only=ON")
+                    if self.path != "/frames":
+                        try:
+                            url = urlsplit(self.path)
+                            data = dashboard.read(
+                                reader,
+                                url.path,
+                                dict(parse_qsl(url.query, max_num_fields=6)),
+                            )
+                            body = json.dumps(data).encode()
+                        except (
+                            Problem,
+                            ValueError,
+                            KeyError,
+                            OSError,
+                            sqlite3.Error,
+                            ImportError,
+                            subprocess.SubprocessError,
+                        ):
+                            self.send_error(403)
+                            return
+                        self.reply(kind, body)
+                        return
                     reader.execute("BEGIN")
                     data = status(reader)
+                    for row in data["tasks"]:
+                        proof = (
+                            reader.execute(
+                                "SELECT passed FROM checks WHERE id=? AND plan=?",
+                                (row["result"], row["id"]),
+                            ).fetchone()
+                            if row.get("result")
+                            else None
+                        )
+                        row["tests"] = bool(proof[0]) if proof else None
+                        row["approval_state"] = (
+                            "Plan pending"
+                            if row["state"] == "draft"
+                            else "Decision pending"
+                            if row.get("decision")
+                            else "Merge pending"
+                            if row["state"] == "reviewed"
+                            else "Merge approved"
+                            if row["state"] in ("authorized", "done")
+                            else "Closed"
+                            if row["state"] in ("rejected", "closed")
+                            else "Plan approved"
+                        )
                     members = roster(reader)
                     from .reporting import inbox, palette
 
-                    theme = palette(reader)
+                    theme = palette(reader, terminal=True)
                     notices = inbox(reader, "dashboard")
                 t = data["task"] or {}
                 summary = {
@@ -155,6 +251,8 @@ def serve_view(db, args):
                             "reason",
                             "uncertain",
                             "candidate",
+                            "tests",
+                            "approval_state",
                         )
                     }
                     for r in data["tasks"]
@@ -166,6 +264,9 @@ def serve_view(db, args):
                 )
                 body = json.dumps(
                     {
+                        "project": Path(data["repo"]).name,
+                        "recording": list(captures),
+                        "alerts": dashboard.warnings.copy(),
                         "task": summary,
                         "tasks": queue,
                         "mode": data["mode"],
@@ -180,6 +281,9 @@ def serve_view(db, args):
             else:
                 self.send_error(404)
                 return
+            self.reply(kind, body)
+
+        def reply(self, kind, body):
             self.send_response(200)
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -196,7 +300,10 @@ def serve_view(db, args):
             except (BrokenPipeError, ConnectionResetError):
                 return
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Viewer) as server:
+    with Server(("127.0.0.1", args.port), Viewer) as server:
+        for slot in dict.fromkeys(args.record):
+            captures[slot] = Capture(db, slot)
+            print("Recording", slot, captures[slot].rid, file=sys.stderr, flush=True)
         print("Read-only link. Keep private. Stop with Ctrl+C.", flush=True)
         print(f"http://127.0.0.1:{server.server_port}/#{token}", flush=True)
         try:

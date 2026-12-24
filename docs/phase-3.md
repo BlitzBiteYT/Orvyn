@@ -1,6 +1,6 @@
 # Phase 3 handoff · Parallel Mode
 
-**Implementation update.** See the [Parallel runbook](parallel.md) for installation, migration through schema 6, rollback and commands. The [validation notes](validation.md) identify the local evidence and open live checks. The original brief follows for traceability.
+**Implementation update.** See the [Parallel runbook](parallel.md) for installation, migration through schema 7, rollback and commands. The [validation notes](validation.md) identify the local evidence and open live checks. The original brief follows for traceability.
 
 **Starting point** — [v0.2.0 implementation](https://github.com/BlitzBiteYT/Orvyn/commit/5d75f1bd5c8943eea2b204985c81145fb6117b99). Check the current branch for later changes. The [master plan](../MASTER_PLAN.md) describes the whole product. This handoff covers the parallel pilot in section 21.
 

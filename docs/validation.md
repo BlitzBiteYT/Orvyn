@@ -1,3 +1,19 @@
+# Dashboard redesign validation
+
+See the [dashboard runbook](dashboard.md) for activation, rollback and the reproducible screenshot fixture.
+
+- Tested on Linux x86_64 with Python 3.12.14, Git 2.56.1, tmux 3.5a and Chromium 156.
+- All 101 tests passed with no skips in 315.558 seconds using `ORVYN_TEST_MODEL=smollm2:135m python -m unittest discover -v`. The local inference check used Ollama with the installed smollm2:135m model. The distribution test built local wheels and exercised a test signer, upgrades, migration and rollback.
+- The targeted dashboard, terminal, status-only and private-theme checks passed again after the final viewer edits. Ruff lint and formatting, JavaScript syntax and Git whitespace checks passed. A locally built wheel contained the current viewer assets and the new Python modules.
+- A disposable schema 6 database upgraded to 7, preserving the draft task and passing SQLite integrity checks. A status-only viewer denied ungranted event history, Git blobs, trees, playback and an invalid history range. Unauthenticated requests failed on each private endpoint.
+- Tests covered filtered Git paths, symlinks, sensitive screens, encrypted frame tampering, low-space refusal, recording deletion, missing readings, interval clipping, 40-column menus, real tmux, emergency stops, scheduling conflicts, crash recovery, backup restore and team context refresh.
+- Chromium selected all 16 views at 1366 and 390 pixels, checked additional widths of 320, 768 and 1920 pixels for horizontal overflow, opened task details, restored a preset and played recorded frames. The Changes page showed signed green additions and red deletions at both capture widths. The fixture captured four real local panes, an expanded pane, a context hold, a stop and a recovery hold. A separate tmux session exercised the main menu, nine submenus and Escape navigation.
+- The gallery contains 46 PNGs. The ZIP passed integrity checks. The self-contained HTML rendered all 46 images in an offline browser context. The project, manual context samples, account windows, example checkpoint and budget are disposable fixtures.
+
+Physical Termux devices, live Business telemetry, external backup destinations and other browsers were not exercised here. Sensitive-screen detection is heuristic. Keep sign-in and secret material out of mirrored panes. Historical durations describe observed task states and can include downtime. Snapshot comparisons use explicitly authorized immutable commits. Playback uses sampled screens and cannot reconstruct missed changes.
+
+---
+
 # Six-phase audit
 
 [Scope and remaining gaps](final-audit.md) · [Master plan](../MASTER_PLAN.md) · [Reproduction](#reproduction)

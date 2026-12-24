@@ -111,6 +111,8 @@ def guard(a):
         "approve",
         "brief",
         "watch",
+        "recordings",
+        "inspect",
         "checkpoint",
         "pause",
         "recover",

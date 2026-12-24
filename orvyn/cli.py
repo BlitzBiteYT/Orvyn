@@ -210,6 +210,36 @@ def parser():
     )
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--socket", default="orvyn")
+    p.add_argument(
+        "--files",
+        action="append",
+        default=[],
+        metavar="COMMIT",
+        help="Expose filtered source files from this trusted commit (repeat to compare)",
+    )
+    p.add_argument(
+        "--record",
+        action="append",
+        default=[],
+        metavar="SLOT",
+        help="Consent to encrypted recording of this dedicated non-sensitive pane",
+    )
+    p.add_argument(
+        "--playback",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="Share a selected recording",
+    )
+    p.add_argument(
+        "--share-audit",
+        action="store_true",
+        help="Share event names, task IDs and timestamps",
+    )
+    p = add("inspect", "Local project history and Git summaries")
+    p.add_argument("view", choices=["changes", "branches", "history"])
+    p = add("recordings", "List recordings or permanently delete by ID")
+    p.add_argument("--delete", metavar="ID")
     p = target(add("checkpoint", "Verify an already-pushed task commit"))
     p.add_argument("sha")
     p.add_argument("--next", dest="next_step", required=True)
@@ -472,6 +502,27 @@ def dispatch(db, a):
         return wf.brief(db, wf.current(db, a.task))
     if name == "start":
         return wf.start(db, a)
+    if name == "inspect":
+        if a.view == "history":
+            from .metrics import history
+
+            return json.dumps(history(db, 7), indent=2)
+        from .git import git
+        from .store import config as read_config
+
+        args = (
+            ["branch", "--list", "--no-color"]
+            if a.view == "branches"
+            else ["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"]
+        )
+        return (
+            display(git(read_config(db)["repo"], *args, local_only=True))
+            or "No changes."
+        )
+    if name == "recordings":
+        from .recording import delete, listing
+
+        return delete(db, a.delete) if a.delete else json.dumps(listing(db), indent=2)
     if name == "watch":
         from .viewer import serve_view
 
@@ -582,13 +633,57 @@ def main():
         }
         from . import menu
 
+        section = None
+        legacy = os.getenv("ORVYN_MENU") == "legacy"
+
+        def pause_menu():
+            if not legacy and sys.stdout.isatty() and os.getenv("TERM") != "dumb":
+                action = input("Enter returns · ! Stop all › ").strip()
+                if action in ("!", "!1", "!2", "!3", "!4"):
+                    command(shlex.split(shortcuts[action]))
+
         while True:
-            choice = menu.choice(shortcuts)
+            choice = menu.choice(shortcuts, section)
+            if not legacy and not choice:
+                section = None
+                continue
+            if not legacy and choice in tuple("123456789"):
+                n = int(choice) - 1
+                if not section:
+                    section = list(menu.SECTIONS)[n]
+                    continue
+                if n >= len(menu.SECTIONS[section]):
+                    continue
+                choice = menu.action(menu.SECTIONS[section][n][1])
+                if not choice:
+                    pause_menu()
+                    continue
+                if choice.endswith("+"):
+                    stem = choice[:-1]
+                    try:
+                        command([stem.split()[0], "--help"])
+                    except SystemExit:
+                        pass
+                    more = input(
+                        "Arguments · Enter cancels · . runs defaults\n orvyn "
+                        + stem
+                        + " › "
+                    ).strip()
+                    if not more:
+                        continue
+                    choice = (
+                        more
+                        if more in ("!", "!1", "!2", "!3", "!4")
+                        else stem + (" " + more if more != "." else "")
+                    )
+                if choice == "hub" and "ONLINE" in menu.workspace():
+                    choice = "status"
             if choice.startswith("?") and len(choice) > 1:
                 query = choice[1:].strip().casefold()
                 for name, summary in parser().command_index.items():
                     if query in (name + " " + summary).casefold():
                         print(name + " · " + summary)
+                pause_menu()
                 continue
             choice = choice.lower() if len(choice) == 1 else choice
             if choice == "w":
@@ -605,5 +700,6 @@ def main():
             except (ValueError, SystemExit) as exc:
                 if isinstance(exc, ValueError):
                     print(display(exc))
+            pause_menu()
     except (KeyboardInterrupt, EOFError):
         return 130

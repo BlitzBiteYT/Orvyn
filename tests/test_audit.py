@@ -157,7 +157,7 @@ class Audit(unittest.TestCase):
         if not shutil.which("tmux"):
             self.skipTest("tmux required")
         p = self.p
-        p.env.update(TMUX_TMPDIR=str(p.root), NO_COLOR="1")
+        p.env.update(TMUX_TMPDIR=str(p.root), NO_COLOR="1", ORVYN_MENU="legacy")
         p.env.pop("TMUX", None)
         tmux = ["tmux", "-L", "menu"]
         p.call([*tmux, "new-session", "-d", "-x", "40", "-y", "45", *p.app])

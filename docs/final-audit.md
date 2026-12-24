@@ -18,7 +18,7 @@ The comparison starts at [767a477](https://github.com/BlitzBiteYT/Orvyn/commit/7
 - Use one active hub and one repository per private state directory. The hub records owner decisions and verifies Git evidence. Publishing, repository permissions and external merge actions remain under operator control.
 - The default warning at 80% prepares the handoff. A measured 90% reading or manual flag holds new assignments. Every worker in the captured batch must finish or be explicitly resolved by the owner. A checkpoint, silence, compaction or a schedule boundary cannot release a pending refresh. A stop or recovery hold still takes precedence. See [Context Mode](provider-automation.md).
 - Keep mirrored panes free of sensitive input. No sign-in pages should be mirrored. The loopback viewer has no command endpoint. Layout settings are optional browser preferences. Use the separate [authenticated SSH commands](operations.md) for control.
-- Use the [planning runbook](planning.md) for private revision files, supported reference formats and manual conflicts. Generation never publishes to Git. Schema 6 remains current. Extensions to the monitor use bounded, per-worker settings and the existing session and attempt records.
+- Use the [planning runbook](planning.md) for private revision files, supported reference formats and manual conflicts. Generation never publishes to Git. The [dashboard update](dashboard.md) advances the hub to schema 7. Extensions to the monitor use bounded, per-worker settings and the existing session and attempt records.
 
 ## Roadmap items still open
 
@@ -27,7 +27,7 @@ The extended acceptance matrix in §§22–23 is only partially exercised. In pa
 - A shared scheduler across repositories, cross-project manager memory, direct team messages, reusable worker profiles, skills-based allocation and manager-requested reserve activation.
 - A complete setup/import wizard, brainstorming and research debates, semantic screenshot or PDF reading, editable shared lessons with restore-safe deletion, automated peer review and ordered fallback models.
 - Independent per-worker refresh, provider-native conversation forks and remote pane streaming. This build deliberately keeps the required team barrier.
-- A browser file explorer, draggable multi-layout editing, encrypted playback and source-level terminal redaction. Avoid recording or displaying sensitive material.
+- Guaranteed source-level redaction, remote screen connectors and management of independently made recording copies remain open. The redesign adds a filtered snapshot explorer, draggable presets and encrypted playback. Avoid recording or displaying sensitive material.
 - Automatic GitHub issue and release creation, retries for external publication, and automated diagnosis of stalls during live builds.
 
 The [validation log](validation.md) records test conditions and distinguishes actual local runs from simulated services. No live customer workspace, production webhook, public release or repository merge is needed to repeat the local checks.

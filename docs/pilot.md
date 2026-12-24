@@ -64,7 +64,7 @@ Use your own IDs. For the default tmux server use `--socket default`. View only 
 
 Open the printed private link. The server binds to 127.0.0.1. Access from another device with a private tunnel such as `ssh -N -L 8765:127.0.0.1:8765 user@host` and use the same link on that device. Anyone with the key and network access can read those screens. The page removes the key from the address bar. Reopen the original link after reload. Restart the viewer to revoke access. Never expose it publicly.
 
-The page renders selected visible tmux screens about every 800 ms while visible. It preserves common text styles, not every terminal feature. Fast changes may be missed. There is no keyboard forwarding, recording or shell API.
+The page renders selected visible tmux screens about every 800 ms while visible. It preserves common text styles, not every terminal feature. Fast changes may be missed. There is no keyboard forwarding or shell API. [Encrypted recording](dashboard.md) requires explicit opt-in.
 
 ## 5. Save and verify
 

@@ -4,9 +4,9 @@ A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or 
 
 **Phase 6 · Extensions, offline projects and distribution · Python 3.10+ · MIT**
 
-[Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
+[Dashboard installation, screenshots and menus](docs/dashboard.md) · [Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
 
-In an interactive terminal, run `orvyn`. The black-and-white menu fits 40 columns. In the live hub, scroll with j and k. Use `orvyn theme use --preset mono` to restore black and white after selecting another theme. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings.
+In an interactive terminal, run `orvyn`. The black-and-white menu fits 40 columns. In the live hub, scroll with j and k. Use `orvyn theme use --preset mono` to restore black and white after selecting another theme. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings. Worker usage shows context tokens and the latest account limits for each known worker, including idle accounts. Run `orvyn usage --all` in the hub to request fresh account readings. Missing readings are unknown.
 
 [Offline projects, plugins and simulation](docs/extensions.md) · [Installation and signed updates](docs/distribution.md)
 
@@ -15,6 +15,12 @@ For a local project, provision Git and your tools first. Run `orvyn doctor` to c
 Use `orvyn simulate --config examples/scenario.json` from this checkout to try failure, virtual time and Context Mode in a temporary project. Protocol 1 plugins require explicit approval of each manifest. No plugins are enabled by default.
 
 [Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
+
+## Dashboard and menus
+
+Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private status page, or run `orvyn watch --status-only` directly. Use `orvyn watch` to mirror current local tmux workers. Authorize Git snapshots, event history and encrypted playback separately. Changes uses green additions and red deletions with explicit signs. See the [dashboard guide](docs/dashboard.md) for the 16 views, SSH forwarding, capture safety, usage charts and named layouts.
+
+This branch migrates to **schema 7**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
 ## Operations
 

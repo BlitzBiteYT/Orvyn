@@ -139,4 +139,4 @@ orvyn context refresh W03 --session "$SESSION"
 
 ## Monitor safely
 
-Use `orvyn status` in a terminal or `orvyn watch --status-only` for the private loopback dashboard. `orvyn watch` mirrors only selected real tmux panes. [Forward over SSH](pilot.md#4-open-the-private-monitor) for phone use. Keep the bearer link private. The viewer exposes no command endpoint. It shows last observations, context and account windows separately. Provider activity can change between observations. After five minutes old readings are marked stale. Visible pane contents are unredacted.
+Use `orvyn status` in a terminal or `orvyn watch --status-only` for the private loopback dashboard. `orvyn watch` mirrors only selected real tmux panes. [Forward over SSH](pilot.md#4-open-the-private-monitor) for phone use. Keep the bearer link private. The viewer exposes no command endpoint. It shows last observations, context and account windows separately. Provider activity can change between observations. After five minutes old readings are marked stale. [Screening](dashboard.md) can miss sensitive content. Select dedicated non-sensitive panes only.

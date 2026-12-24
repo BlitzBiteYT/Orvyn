@@ -117,7 +117,7 @@ class Project(unittest.TestCase):
         p.boot()
         self.assertTrue(p.status()["recovery"])
         self.assertEqual(p.status()["task"]["state"], "draft")
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
         self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
     @unittest.skipUnless(policy.supported(), "requires kernel runner isolation")
