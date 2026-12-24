@@ -299,7 +299,7 @@ with tempfile.TemporaryDirectory() as td:
                 page.wait_for_selector(".xterm", timeout=9000)
                 page.wait_for_timeout(800)
                 names = page.locator("#rail button").all_text_contents()
-                assert len(names) == 16
+                assert len(names) == 17
                 for name in names:
                     if width <= 900:
                         page.locator("#toggle").click()
@@ -324,6 +324,14 @@ with tempfile.TemporaryDirectory() as td:
                         assert "Hello" in text, text
                     if name == "Workers":
                         assert "M01" in text and "R01" in text and "W04" in text
+                    if name == "Living Hub":
+                        assert page.locator("#living .lhBot").count() == 6
+                        page.locator('[data-slot="W01"]').click()
+                        assert (
+                            "Session recovery"
+                            in page.locator("#lhDetails").inner_text()
+                        )
+                        page.locator("#lhClose").click()
                     if name == "Terminals":
                         assert page.locator(".tile:visible").count() == 4
                     assert page.evaluate("document.body.scrollWidth<=innerWidth"), (

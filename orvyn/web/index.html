@@ -6,6 +6,7 @@
     <title>Orvyn · Dashboard</title>
     <link rel="stylesheet" href="/xterm.css" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/living.css" />
   </head>
   <body>
     <header>
@@ -46,6 +47,48 @@
       </div>
       <div id="summary" aria-live="polite"></div>
       <div id="holds" role="status"></div>
+      <section id="living" aria-label="Living Hub" hidden>
+        <div class="lhTools">
+          <strong id="lhTitle">Living Hub</strong><span id="lhOnline"></span>
+          <button id="lhOpen">Open hub ↗</button>
+          <button id="lhMotion">Pause</button>
+          <button id="lhPrefs">Customize</button>
+          <button id="lhFull" aria-label="Fullscreen" title="Fullscreen">
+            ⛶
+          </button>
+        </div>
+        <div id="lhField">
+          <div id="lhWorld">
+            <svg id="lhWires" aria-hidden="true"></svg>
+            <div id="lhCore">
+              <div class="lhOrbit"></div>
+              <div class="lhOrbit inner"></div>
+              <svg viewBox="0 0 32 32" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  stroke="none"
+                  fill-rule="evenodd"
+                  d="M16 0 31 8v16l-15 8L1 24V8Zm0 6L6 11v10l10 5 10-5V11Zm0 4 6 3v6l-6 3-6-3v-6Z"
+                />
+              </svg>
+              <b>ORVYN</b><span id="lhMode"></span>
+            </div>
+          </div>
+          <div class="lhZoom">
+            <button aria-label="Zoom out">−</button
+            ><button aria-label="Reset view">100%</button
+            ><button aria-label="Zoom in">+</button>
+          </div>
+        </div>
+        <div id="lhFoot">
+          <span id="lhProgress"></span><progress max="1"></progress
+          ><span id="lhSync"></span>
+        </div>
+        <dialog id="lhDialog">
+          <button id="lhClose">Close</button>
+          <div id="lhDetails"></div>
+        </dialog>
+      </section>
       <div id="extra"></div>
       <section id="metrics" hidden aria-label="Task totals"></section>
       <div class="columns">
@@ -118,6 +161,7 @@
     </main>
     <script src="/xterm.js"></script>
     <script src="/pages.js"></script>
+    <script src="/living.js"></script>
     <script src="/view.js"></script>
   </body>
 </html>

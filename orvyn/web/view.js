@@ -773,10 +773,14 @@ async function poll() {
           : "Read only · Live Codex CLI screens. Use the assigned session for input.";
     }
     showMembers(members, tasks);
-    for (const frame of data) delete frame.screen;
+    for (const frame of data) {
+      frame.activity = living.activity(frame, panes.get(frame.name));
+      delete frame.screen;
+    }
     updatePages(result);
   } catch {
     prune([]);
+    living.disconnect();
     if (current) current.frames = [];
     get("#terminals").hidden = true;
     get("#summary").textContent = "Disconnected · Last known state";

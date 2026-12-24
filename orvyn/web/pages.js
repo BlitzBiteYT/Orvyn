@@ -3,8 +3,10 @@ const names =
   "Overview Tasks Workers Terminals Usage Changes Files Dependencies Checkpoints Analytics Playback Activity Inbox Operations Health Preferences".split(
     " ",
   );
+names.splice(1, 0, "Living Hub");
 const icons = [
   "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  "M9 12a3 3 0 1 1 6 0 3 3 0 1 1-6 0M5 5l5 5m4 0 5-5M5 19l5-5m4 0 5 5M3 3h3v3H3zM18 3h3v3h-3zM3 18h3v3H3zM18 18h3v3h-3z",
   "M3 6l2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9",
   "M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M1 21v-2q0-5 7-5t7 5v2M16 5q6 4 0 7M18 15q5 2 4 6",
   "M2 4h20v16H2zM6 9l3 3-3 3M12 15h5",
@@ -68,9 +70,9 @@ function initPages() {
   names.forEach((name, i) => {
     const group = {
       0: "Workspace",
-      5: "Project",
-      9: "Monitoring",
-      13: "System",
+      6: "Project",
+      10: "Monitoring",
+      14: "System",
     }[i];
     if (group) rail.append(E("small", group));
     const b = button(name, () => go(name));
@@ -87,7 +89,7 @@ function initPages() {
     document.body.classList.toggle("fold");
     arrange();
   };
-  for (const n of ["Overview", "Tasks", "Terminals", "More"]) {
+  for (const n of ["Overview", "Living Hub", "Terminals", "More"]) {
     const b = button(n, () => (n === "More" ? get("#toggle").click() : go(n)));
     b.dataset.page = n;
     get("#dock").append(b);
@@ -107,6 +109,7 @@ function initPages() {
     } catch {}
 }
 function revoke() {
+  living.clear();
   current = null;
   generation++;
   clearTimeout(playTimer);
@@ -118,6 +121,7 @@ function revoke() {
 }
 function go(name) {
   if (!current) return;
+  living.close();
   page = name;
   signature = "";
   clearTimeout(playTimer);
@@ -200,6 +204,7 @@ function updatePages(data) {
   get(".subtitle").textContent = data.project;
   get("h1").textContent = page === "Terminals" ? liveTitle : page;
   const home = page === "Overview";
+  living.update(data, page);
   get("#metrics").hidden = !home && page !== "Tasks";
   get(".columns").hidden = !home;
   get("#terminals").hidden =
@@ -236,6 +241,8 @@ function updatePages(data) {
   };
   const show = async () => {
     switch (page) {
+      case "Living Hub":
+        return write();
       case "Overview":
         if (data.frames.length || data.view !== "codex") return write();
         return write(
@@ -593,6 +600,13 @@ function updatePages(data) {
         }
         return write(
           pref,
+          panel(
+            "Living Hub",
+            button("Customize workers and motion", () => {
+              go("Living Hub");
+              get("#lhPrefs").click();
+            }),
+          ),
           panel(
             "Terminal layouts",
             E(

@@ -32,6 +32,17 @@ ssh -N -L 8765:127.0.0.1:8765 user@hub-host
 
 Do not expose the viewer publicly. Anyone with the link and network access can read everything granted to that viewer. Never use a browser link for privileged approval or shell input.
 
+## Living Hub
+
+Run `orvyn watch` and open the private link. Overview includes a team map. Choose **Living Hub** to work with the map alone. The status-only link also supports the map, without screen capture. This view is local, read-only and bundled with Orvyn.
+
+- Orbit, Pixel, Vector and Echo represent W01–W04. Atlas is manager M01 and Pip is reserve R01. The avatars identify slots across sessions. An idle slot does not imply an authenticated account. Labels and activity reflect the last dashboard sample.
+- Select a robot to inspect its assigned task, model, context, account readings and any authorized Codex screen. Swipe the inspector to change workers. Session history uses abbreviated IDs and timestamps from up to 200 recent project sessions. The inspector shows up to six archived sessions and six checkpoints per worker. To compare the latest checkpoint with another commit, grant both full IDs using `--files`. The comparison covers the shared snapshots, so other work in the same revisions can appear. Working-tree files stay private.
+- Moving dots indicate ongoing assignments. Pulses mark observed assignment transitions. An outgoing pulse marks a start, and an incoming pulse marks work leaving the running state. The dots do not count network messages or prove work completed. Reading, testing, coding, thinking and reviewing depend on matching visible CLI progress text. These hints can be missed or misleading. Other running tasks show **Working**. A missing share is different from an idle worker. Inspect the task before intervening.
+- A flagged worker keeps working. A pulsing ring marks the context threshold, normally 90%. A worker that finishes waits for the captured team. The footer reports active participants in the batch. The refresh animation appears when the viewer observes a replacement session. Emergency stops and recovery holds freeze affected activity. A stop request requires separate confirmation in the hub. No animation sends control input or grants permission.
+- Drag robots to reposition them. Use the zoom buttons, pinch the dedicated map on touchscreens, or drag empty space while zoomed. Select the percentage to reset zoom. The fullscreen control uses browser support when available. Use **Customize** to change names, faces, eyes, accessories, animation speed, particle count, cables and the central rings. Positions and preferences save locally and follow the browser origin. Three layout slots are available. Use non-sensitive nicknames on shared devices.
+- Pause freezes the scene while the dashboard keeps polling. Auto follows the operating system’s reduced-motion preference. Reduced disables motion. Battery reduces updates and removes a ring. Full enables normal animation. Offscreen and hidden maps suspend animation. These settings do not affect scheduling, execution or capture.
+
 ## Codex Live
 
 Use a dedicated tmux session. Sign in **before** sharing, away from all mirrored screens. Start interactive workers using the existing approved workflow with `orvyn start --codex --model "$MODEL"`. The viewer can start before the workers.

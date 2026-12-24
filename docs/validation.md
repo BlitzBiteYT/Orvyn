@@ -1,3 +1,14 @@
+# Living Hub validation
+
+- Linux x86_64, headless Chromium, Python 3.12 and tmux. All 106 existing tests passed across four test groups, including the local Ollama check with smollm2:135m. The additional Living Hub browser test passed separately. After UI fixes, all six tests in `python -m unittest tests.test_living tests.test_dashboard -v` passed.
+- `PYTHONPATH=. python scripts/dashboard_gallery.py /tmp/orvyn-gallery` visited 17 pages on desktop and mobile, checked intermediate widths, opened the worker inspector, checked the general mirror, and exercised emergency and recovery holds. The standard gallery uses manual workers. It does not require live Codex accounts.
+- A separate disposable Parallel project exercised the 90% context flag with a 93.75% sample, a project stop, custom nicknames and accessories, pause and resume, drag, zoom and reset. The browser test used controlled frame responses to check the progress label, sensitive frame removal, motion preferences, safe text rendering and stop priority.
+- A local test provider drove real Codex CLI sessions in tmux. The inspector showed a real CLI edit and a separately authorized checkpoint comparison with signed green and red lines. The motion demo used scripted status transitions in the dashboard, including a team hold, session replacement and Relay handoff. Its silent H.264 MP4 decoded successfully at 1280 × 800, 24 fps, 600 frames. The gallery rendered 15 images in an offline Chromium context.
+
+The animation is a visual projection. It does not authenticate a worker's activity or confirm cancellation. Physical phones, Termux, live paid accounts, new remote hardware and non-Chromium browsers were not tested for this change. Reduced and full motion were exercised. Battery savings were not measured. See the [Living Hub guide](dashboard.md#living-hub).
+
+---
+
 # Codex Live validation
 
 See [Codex Live setup](dashboard.md#codex-live). No migration or additional browser dependencies are required.

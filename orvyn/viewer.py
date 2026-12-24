@@ -169,6 +169,8 @@ def serve_view(db, args):
         "/style.css": ("style.css", "text/css"),
         "/xterm.js": ("xterm.js", "text/javascript"),
         "/pages.js": ("pages.js", "text/javascript"),
+        "/living.js": ("living.js", "text/javascript"),
+        "/living.css": ("living.css", "text/css"),
         "/view.js": ("view.js", "text/javascript"),
     }
     token = secrets.token_urlsafe(32)

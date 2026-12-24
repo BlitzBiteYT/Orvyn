@@ -125,6 +125,10 @@ class Dashboard:
         if route == "/commits":
             return {
                 "refs": list(self.trees),
+                "sessions": rows(
+                    """SELECT worker,substr(id,1,10) AS label,created,archived
+                    FROM sessions ORDER BY rowid DESC LIMIT 200"""
+                ),
                 "checkpoints": rows(
                     "SELECT worker,checkpoint,updated,state FROM session_runs JOIN sessions ON session=sessions.id WHERE checkpoint IS NOT NULL ORDER BY updated DESC LIMIT 200"
                 ),
