@@ -114,8 +114,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 7, "This database requires a newer Orvyn.")
-    if version < 7:
+    require(version <= 8, "This database requires a newer Orvyn.")
+    if version < 8:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)

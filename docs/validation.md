@@ -233,3 +233,17 @@ The CLI demo and tests use temporary repositories, local Git remotes and separat
 | Review | Check both verdicts, stale approvals, failing evidence and target ancestry. | Compare the M01 review with human review and host branch rules. |
 
 The viewer browser checks use a local Chromium instance at 390 and 1366 pixels with real tmux output and a test CLI. They are separate from the Python test suite. Live Codex calls, physical Android testing and unattended Cloud orchestration are outside this local validation.
+
+## Phase 7 owner workspace
+
+Linux validation used disposable Git repositories and separate private state directories. The 107 existing tests passed across four groups. All 11 workspace tests passed with the large upload enabled, for 118 total. To repeat with Chromium, Playwright, tmux, the existing test dependencies and a local cloud-disabled Ollama serving smollm2:135m, run
+
+```sh
+ORVYN_LARGE_UPLOAD=1 ORVYN_TEST_MODEL=smollm2:135m python -m unittest discover -v
+ruff check .
+ruff format --check .
+```
+
+The new tests cover authenticated access, origin and CSRF checks, link reuse, logout, model flags, presets, reserve activation, short vs completed browser holds, PIN rejection, tampering, replay, stale profiles, manual dispatch and stop priority. Upload tests include 500,000,000 bytes with an independent checksum, oversize rejection, resume, corruption, unsafe paths and credential screening. Existing coverage includes migrations, upgrade rollback, restore, crash holds, schedule conflicts, team context refresh, viewer and terminal behavior.
+
+A separate offline CLI chat returned a real Ollama response with smollm2:135m. This checks connectivity and the local model path only. The connected manager and screenshot walkthrough used a scripted Codex App Server and disposable worker process. The walkthrough included an edited revision with a worker attachment, approval and dispatch. The browser gallery and ten terminal views were captured in Chromium, with tmux screens rendered through xterm.js. No live paid Codex run, remote Business account, provider billing behavior, hardware passkey, Android device or Termux installation was validated. See [owner workspace limits](owner-workspace.md).

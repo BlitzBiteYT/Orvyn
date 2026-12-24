@@ -397,6 +397,7 @@ def brief(db, t):
     feedback = (
         ("Review feedback: " + t["review"] + "\n") if t["verdict"] == "CHANGES" else ""
     )
+    handoff += shared_files(db, t)
     scope = (
         f"Only implement {t['name']}. Paths: {t['paths']}\nAcceptance: {t['acceptance']}\n"
         if t["name"]
@@ -410,7 +411,14 @@ def brief(db, t):
     )
 
 
-def choose(db, args, worker):
+def shared_files(db, t):
+    from . import attachments, profiles
+
+    row = profiles.bound(db, t["id"])
+    return attachments.excerpts(db, json.loads(row["files"])) if row else ""
+
+
+def choose(db, args, worker, *, remote=False):
     if config(db)["mode"] == "relay":
         # Called under the writer. A new manager cannot pass its own
         # transaction until the worker reservation is visible.
@@ -424,6 +432,22 @@ def choose(db, args, worker):
     ops.check_stop(db, worker)
     t = current(db, scheduler.eligible(db, requested, worker))
     ops.gate(db, worker, t["id"])
+    from .profiles import guard
+
+    kind = (
+        "ssh"
+        if remote
+        else "codex"
+        if getattr(args, "codex", False)
+        else "ollama"
+        if getattr(args, "ollama", False)
+        else "managed"
+        if getattr(args, "managed", False)
+        else "cloud"
+        if getattr(args, "cloud", None) is not None
+        else "manual"
+    )
+    args.profile = guard(db, t, worker, kind, args.model)
     windows.validate_launch(db, args, t)
     return t
 
@@ -483,6 +507,8 @@ def start(db, args):
         from .local import model_digest
 
         digest = model_digest(args.model)
+    if ollama and args.profile:
+        require(args.profile["digest"] == digest, "Model changed.")
     local = args.codex
     source = (
         "managed"
@@ -510,7 +536,7 @@ def start(db, args):
             shutil.which("tmux") and shutil.which("codex"),
             "Install tmux and Codex CLI.",
         )
-        if not parallel(cfg):
+        if not parallel(cfg) and not args.profile:
             git.clean_at(cfg["repo"], start_sha)
             require(
                 git.git(cfg["repo"], "branch", "--show-current") == t["branch"],
@@ -518,13 +544,19 @@ def start(db, args):
             )
     workspace = (
         str(home() / ("work-" + run))
-        if (parallel(cfg) and source != "cloud") or args.managed or policy.local(cfg)
+        if ((parallel(cfg) or args.profile) and source != "cloud")
+        or args.managed
+        or policy.local(cfg)
         else None
     )
     branch = t["branch"]
-    if (parallel(cfg) or args.managed or args.cloud == "" or policy.local(cfg)) and t[
-        "attempt"
-    ]:
+    if (
+        parallel(cfg)
+        or args.profile
+        or args.managed
+        or args.cloud == ""
+        or policy.local(cfg)
+    ) and t["attempt"]:
         branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{run[-6:]}"
     launch = bool(workspace or local)
     with launch_guard(run) if launch else nullcontext():
@@ -591,6 +623,7 @@ def start(db, args):
                         args.model,
                         prompt,
                         no_daemon=no_daemon,
+                        **({"profile": args.profile} if args.profile else {}),
                     )
                     if local
                     else None

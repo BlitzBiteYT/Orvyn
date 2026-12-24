@@ -1,4 +1,4 @@
-"""Schemas 3–7. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–8. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -129,6 +129,10 @@ def migrate(db, shared):
             for statement in SCHEMA7.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=7")
+        if version < 8:
+            for statement in SCHEMA8.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=8")
         db.commit()
     except BaseException:
         db.rollback()
@@ -213,4 +217,21 @@ CREATE TABLE IF NOT EXISTS intervals(
 CREATE UNIQUE INDEX IF NOT EXISTS current_interval ON intervals(task) WHERE ended IS NULL;
 CREATE TABLE IF NOT EXISTS recordings(
  id TEXT PRIMARY KEY, slot TEXT NOT NULL, started INTEGER NOT NULL);
+"""
+
+SCHEMA8 = """
+CREATE TABLE IF NOT EXISTS conversations(
+ id INTEGER PRIMARY KEY, title TEXT NOT NULL, archived INTEGER DEFAULT 0, profile TEXT);
+CREATE TABLE IF NOT EXISTS messages(
+ id INTEGER PRIMARY KEY, chat INTEGER REFERENCES conversations, role TEXT, body TEXT,
+ metadata TEXT, stamp INTEGER DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS uploads(
+ id TEXT PRIMARY KEY, name TEXT, size INTEGER, digest TEXT, stamp INTEGER DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS proposals(
+ id INTEGER PRIMARY KEY, chat INTEGER REFERENCES conversations, parent INTEGER REFERENCES proposals,
+ body TEXT NOT NULL, snapshot TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+ revision INTEGER REFERENCES revisions, stamp INTEGER DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS assignments(
+ task INTEGER PRIMARY KEY REFERENCES plans, proposal INTEGER REFERENCES proposals,
+ slot TEXT NOT NULL, profile TEXT NOT NULL, files TEXT NOT NULL);
 """

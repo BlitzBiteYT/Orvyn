@@ -288,6 +288,30 @@ def parser():
     target(add("complete", "Verify the approved commit was merged on origin"))
     add("demo", "Exercise the pilot with a temporary Git origin and scripted operator")
     shared_cli.options(add)
+    p = add("workspace", "Serve private owner workspace on loopback")
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--pin", action="store_true")
+    for name in ("models", "presets", "approvals"):
+        p = add(name, "Manage " + name + " in the owner workspace")
+        p.add_argument(
+            "action",
+            nargs="?",
+            default="list",
+            choices={
+                "models": ["list", "refresh", "set", "show"],
+                "presets": ["list", "save", "apply", "delete"],
+                "approvals": ["list", "review", "approve", "dispatch", "reject"],
+            }[name],
+        )
+        p.add_argument("item", nargs="?")
+        if name == "models":
+            for opt in ("model", "effort", "speed", "provider", "role"):
+                p.add_argument("--" + opt)
+    p = add("chat", "Discuss or plan with M01")
+    p.add_argument("--resume", type=int)
+    p.add_argument("--attach", action="append", type=Path, default=[])
+    p.add_argument("--plan", action="store_true")
+    p.add_argument("message", nargs="*")
     return root
 
 
@@ -454,6 +478,10 @@ def execute(a):
 def dispatch(db, a):
     policy.guard(a)
     name = a.command
+    if name in ("workspace", "models", "presets", "approvals", "chat"):
+        from .owner import command
+
+        return command(db, a)
     if name == "local":
         return local.command(db, a)
     if name == "plugin":

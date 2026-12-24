@@ -1,0 +1,770 @@
+"use strict";
+const $ = (s) => document.querySelector(s),
+  $$ = (s) => Array.from(document.querySelectorAll(s)),
+  app = $("#app"),
+  modal = $("dialog"),
+  toast = $("output");
+let token = location.hash.slice(1),
+  csrf = "",
+  pin = false,
+  D,
+  tab = "Manager Chat",
+  slot = "W01",
+  proposal,
+  mode = "Chat",
+  archived = false,
+  selected = [],
+  typing = "",
+  noticeTimer,
+  streaming = false;
+history.replaceState(null, "", "/");
+const tabs = [
+    "Manager Chat",
+    "Worker Models",
+    "Team Presets",
+    "Files",
+    "Approvals",
+  ],
+  ids = ["W01", "W02", "W03", "W04", "M01", "R01"],
+  name = (s) => avatars.shapes[ids.indexOf(s)],
+  avatar = (s, hero = false) =>
+    `<div class="avatar ${hero ? "hero" : ""}">${avatars.robot(ids.indexOf(s), {})}</div>`;
+const esc = (v) =>
+  String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+function btn(action, label, value = "", cls = "") {
+  return `<button data-do="${action}" data-v="${esc(value)}" class="${cls}">${esc(label)}</button>`;
+}
+const tag = (t) => `<span class="tag">${esc(t)}</span>`;
+const field = (id, label, value = "", type = "text") =>
+  `<label>${esc(label)}<input id="${id}" type="${type}" value="${esc(value)}"></label>`;
+const select = (id, label, values, x) =>
+  `<label>${esc(label)}<select id="${id}">${values.map((v) => `<option value="${esc(v)}" ${x === v ? "selected" : ""}>${esc(v || "None")}</option>`).join("")}</select></label>`;
+const box = (id, label, on) =>
+  `<label class="check"><input type="checkbox" id="${id}" ${on ? "checked" : ""}>${esc(label)}</label>`;
+const area = (id, label, value) =>
+  `<label>${esc(label)}<textarea id="${id}">${esc(value)}</textarea></label>`;
+const val = (id) => $("#" + id).value.trim(),
+  checked = (id) => $("#" + id).checked;
+const active = () => D.chats.find((c) => c.id === D.chat);
+const settings = (s) =>
+  Object.fromEntries(
+    [
+      "model",
+      "provider",
+      "role",
+      "enabled",
+      "auto",
+      "effort",
+      "speed",
+      "budget",
+      "retry",
+      "fallback",
+    ].map((k) => [k, D.team[s][k]]),
+  );
+const current = () =>
+  JSON.parse(active()?.profile || "null") || settings("M01");
+const describe = (p) =>
+  [p.model || "Choose a model", p.effort + " effort", p.speed + " speed"].join(
+    " · ",
+  );
+function notice(text) {
+  clearTimeout(noticeTimer);
+  (modal.open ? modal : document.body).append(toast);
+  toast.textContent = text;
+  toast.hidden = false;
+  noticeTimer = setTimeout(() => (toast.hidden = true), 4400);
+}
+function popup(title, body) {
+  document.body.append(toast);
+  modal.innerHTML = `<div class="stack"><div class="between"><h2>${esc(title)}</h2>${btn("close", "✕", "", "bare")}</div>${body}</div>`;
+  modal.showModal();
+}
+function closeDialog() {
+  document.body.append(toast);
+  modal.close();
+  modal.innerHTML = "";
+}
+modal.oncancel = (e) => {
+  e.preventDefault();
+  closeDialog();
+};
+async function api(action, data = {}, headers = {}, onDelta) {
+  const raw = data instanceof Blob;
+  const response = await fetch("/api/" + action, {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "X-CSRF": csrf, ...headers },
+    body: raw ? data : JSON.stringify(data),
+  });
+  if (onDelta && response.ok) {
+    const reader = response.body
+      .pipeThrough(new TextDecoderStream())
+      .getReader();
+    let pending = "";
+    while (true) {
+      let { value, done } = await reader.read();
+      if (done) break;
+      pending += value;
+      let lines = pending.split("\n");
+      pending = lines.pop();
+      for (let line of lines) {
+        let msg = JSON.parse(line);
+        if (msg.error) throw Error(msg.error);
+        if (msg.result) return msg.result;
+        onDelta(msg.delta);
+      }
+    }
+    throw Error("Connection interrupted. Check history.");
+  }
+  const msg = await response.json();
+  if (msg.error) throw Error(msg.error);
+  return msg.result;
+}
+async function reload(id = D?.chat) {
+  D = await api("state", { id });
+  render();
+}
+function render() {
+  const holds = [
+    ...D.holds.map((s) => "Emergency stop · " + s),
+    D.recovery ? "Recovery hold" : "",
+    D.held ? "Waiting for team context refresh" : "",
+  ].filter(Boolean);
+  app.innerHTML = `<header><div class="logo">Orvyn</div>${tag("OWNER")}<nav>${tabs.map((t) => btn("nav", t, t, tab === t ? "active" : "")).join("")}</nav><div class="row">${btn("stop", "■ Stop all")}${btn("logout", "Sign out", "", "bare")}</div></header>
+ <main>${holds.length ? `<div class="notice">${esc(holds.join(" / "))}</div>` : ""}<div class="between top"><div><div class="eyebrow">${esc(D.project)} &nbsp; / &nbsp; ${esc(D.target)} &nbsp; / &nbsp; ${D.mode} ${D.offline ? " · Offline" : ""}</div><h1>${tab}</h1></div><div class="row">${tab === "Manager Chat" ? btn("new", "＋ New chat", "", "primary") + btn("draft", "Write plan") : tab === "Worker Models" ? btn("refresh", "Refresh models") + btn("all", "Apply to workers") : tab === "Files" ? btn("upload", "＋ Upload files", "", "primary") : tab === "Team Presets" ? btn("savePreset", "＋ Save current team", "", "primary") : btn("reload", "↻ Refresh queue")}</div></div>
+ ${[chat, models, presets, files, approvals][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+  $("#picker").onchange = (e) => upload(e.target.files).catch(fail);
+  if ($("#thread")) $("#thread").scrollTop = $("#thread").scrollHeight;
+}
+function controls(p) {
+  const remote = ["manual", "ssh"].includes(p.provider),
+    models = Object.keys(D.models),
+    model = p.model || models[0] || "",
+    caps = p.provider === "manual" ? null : D.models[model];
+  return `<div class="trio" id="controls">${remote ? field("model", "Model ID", model) : select("model", "Model", models.length ? models : [""], model)}${select("effort", "Thinking effort", caps?.efforts || ["default"], p.effort)}${select("speed", "Speed", caps?.fast ? ["default", "fast"] : ["default"], p.speed)}</div>`;
+}
+function modelValues() {
+  return { model: val("model"), effort: val("effort"), speed: val("speed") };
+}
+function messageText(m) {
+  if (m.role === "Atlas" && m.metadata.mode === "Plan") {
+    try {
+      const b = JSON.parse(m.body);
+      if (Array.isArray(b.tasks))
+        return (
+          "**" +
+          b.objective +
+          "**\n" +
+          b.tasks.map((t) => t.worker + " · " + t.goal).join("\n")
+        );
+    } catch {}
+  }
+  return m.body;
+}
+function markdown(text) {
+  return text
+    .split("\x60\x60\x60")
+    .map((v, i) =>
+      i % 2
+        ? `<pre>${v
+            .split("\n")
+            .map(
+              (l) =>
+                `<span class="${l.startsWith("+") ? "plus" : l.startsWith("-") ? "minus" : ""}">${esc(l)}</span>`,
+            )
+            .join("\n")}</pre>`
+        : `<p>${esc(v)
+            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+            .replace(/\x60([^\x60\n]+)\x60/g, "<code>$1</code>")}</p>`,
+    )
+    .join("");
+}
+function chat() {
+  const c = active(),
+    p = current(),
+    plan = D.plans.find((r) => r.chat === D.chat),
+    usage = D.messages.findLast((m) => m.metadata.usage)?.metadata.usage;
+  return `<div class="split"><aside class="panel stack"><div class="between"><h3>Conversations</h3><small>${D.chats.length}</small></div><input id="search" placeholder="Search titles…" aria-label="Search conversations">
+ ${D.chats
+   .filter((i) => !!i.archived === archived)
+   .map((i) => btn("chat", i.title, i.id, i === c ? "active" : "bare"))
+   .join("")}
+ ${btn("archiveList", archived ? "← Recent chats" : "Archived chats", "", "bare")}
+ ${c ? `<div class="line row">${btn("rename", "Rename", "", "bare")}${btn("archive", c.archived ? "Restore" : "Archive", "", "bare")}</div>` : ""}
+ <div class="line stack"><div class="eyebrow">Manager defaults</div><small>${esc(describe(settings("M01")))}</small>${btn("worker", "Configure Atlas", "M01")}</div></aside>
+ <article class="chat"><div class="panel stack"><div class="between"><div class="row">${avatar("M01")}<div><h2>Atlas <small>M01</small></h2><small>${D.offline ? "Ollama · local only" : "Codex · planning only"}${usage ? " · " + usage[0] + " / " + usage[1] + " tokens" : ""}</small></div></div>${btn("refresh", "↻ Refresh models", "", "bare")}</div>
+ ${controls(p)}<div class="between"><small>Settings follow this conversation.</small>${btn("defaults", "Set as default", "", "bare")}</div></div>
+ <div id="thread">${D.messages.map((m) => `<div class="msg ${m.role === "You" ? "mine" : ""}"><div class="row"><strong>${esc(m.role)}</strong><small>${esc(m.metadata.model ? describe(m.metadata) : m.metadata.mode)} ${m.metadata.verified ? " · model verified" : ""}</small>${btn("copy", "Copy", m.id, "bare")}${m.role === "You" ? btn("edit", "Edit", m.id, "bare") : ""}</div>${markdown(messageText(m))}</div>`).join("") || `<div class="stack">${avatar("M01", true)}<h2>What should we build?</h2><p class="muted">Talk through the work, draft a plan, or review a proposal. Only you can approve assignments.</p></div>`}</div>
+ ${plan ? `<div class="between task"><div><small>PLAN #${plan.id} · ${plan.state.toUpperCase()}</small><h3>${esc(plan.body.objective)}</h3></div>${btn("plan", "Review plan →", plan.id, "primary")}</div>` : ""}
+ <div class="panel composer"><div class="row">${selected.map((k) => btn("remove", "× " + D.files.find((f) => f.id === k)?.name, k)).join("")}</div><textarea id="text" placeholder="Message Atlas…  Drop files or paste an image" aria-label="Message">${esc(typing)}</textarea>
+ <div class="between"><div class="row">${btn("upload", "＋ Attach")}<select aria-label="Mode" id="mode">${["Chat", "Plan", "Review"].map((t) => `<option ${t === mode ? "selected" : ""}>${t}</option>`).join("")}</select><small>500 MB / file</small></div><div class="row">${D.messages.length ? btn("redo", "Regenerate", "", "bare") : ""}${btn("ask", "Send ↑", "", "primary")}</div></div></div>
+ </article></div>`;
+}
+function models() {
+  const p = D.team[slot],
+    providers = D.offline
+      ? ["ollama"]
+      : p.paired
+        ? ["ssh"]
+        : slot === "M01"
+          ? ["codex"]
+          : ["codex", "manual"];
+  return `<div class="split"><aside class="stack">${Object.entries(D.team)
+    .map(
+      ([s, m]) =>
+        `<button data-do="worker" data-v="${s}" class="row ${slot === s ? "selected" : ""}">${avatar(s)}<div class="grow"><h3>${name(s)} <small>${s}</small></h3><small>${esc(m.role)}</small></div>${m.enabled ? "●" : "○"}</button>`,
+    )
+    .join("")}</aside>
+ <article class="panel stack"><div class="between"><div class="row">${avatar(slot, true)}<div><div class="eyebrow">${slot} / ${esc(p.role)}</div><h1>${name(slot)}</h1><small>${esc(p.account)} · ${esc(p.permission.level)} · context refresh ${p.threshold}%</small></div></div>${tag("Requested settings")}</div>
+ <div class="grid line">${field("role", "Role", p.role)}${select("provider", "Provider", providers, p.provider)}</div>
+ ${controls(p)}<div class="row">${box("enabled", "Enabled", p.enabled)}${slot !== "M01" ? box("auto", "Allow Atlas to suggest this worker", p.auto) : ""}</div>
+ <div class="line stack"><h3>Limits & recovery</h3><div class="trio">${field("budget", "Usage cap % · 0 disables", p.budget, "number")}${slot !== "M01" ? field("retry", "Extra attempts · 0–10", p.retry, "number") : ""}${select("fallback", "Fallback suggestion", ["", ...Object.keys(D.models)], p.fallback)}</div>
+ <p class="muted">Fallbacks require a new plan. Usage caps require fresh account readings. Approved assignments keep their reviewed settings.</p></div>
+ <div class="between line"><small>${p.usage.length ? esc(p.usage.map((w) => w.used + "% used").join(" · ")) : "Usage unavailable"} · ${p.paired ? "Remote settings unverified" : "Verify at launch"}</small><div class="row">${btn("reload", "Reset")}${btn("save", "Save configuration", "", "primary")}</div></div></article></div>`;
+}
+function presets() {
+  return `<div class="stack"><p class="muted">Apply supported settings together. Model IDs stay with each slot unless you load a saved team.</p><div class="trio">${Object.entries(
+    { ...D.presets, ...D.custom },
+  )
+    .map(
+      ([n, v]) =>
+        `<section class="panel stack"><h2>${esc(n)}</h2><div class="row">${Array.isArray(v) ? tag(v[0] + " effort") + tag(v[1] + " speed") : tag(Object.keys(v).length + " saved slots")}</div><div class="actions">${Array.isArray(v) ? "" : btn("deletePreset", "Delete", n, "bare")}${btn("apply", "Review preset →", n)}</div></section>`,
+    )
+    .join("")}</div></div>`;
+}
+function files() {
+  return `<div class="stack"><div class="notice">Drop or paste files here · 500 MB each · 2 GB total · private to this project. Select excerpts or supported images to share with Atlas.</div>${D.files.map((f) => `<div class="panel between"><div class="grow"><h3>${esc(f.name)}</h3><small>${f.offset.toLocaleString()} / ${f.size.toLocaleString()} bytes · ${f.digest ? "SHA-256 " + f.digest.slice(0, 14) : "Incomplete"}</small></div><div class="row">${f.digest ? btn("preview", "Preview", f.id) + btn("attach", "Attach to chat", f.id) : btn("resume", "Resume", f.id)}${btn("delete", "Delete", f.id, "bare")}</div></div>`).join("") || "<p>No uploads yet.</p>"}</div>`;
+}
+const reviewed = () => D.plans.find((p) => p.id === proposal) || D.plans[0];
+function approvals() {
+  const r = reviewed();
+  if (!r)
+    return `<div class="panel stack"><h2>Nothing awaiting review</h2><div class="row">${btn("nav", "Plan with Atlas", "Manager Chat")}${btn("draft", "Write plan")}</div></div>`;
+  const b = r.body,
+    s = r.snapshot;
+  return `<div class="split"><aside class="panel stack"><div class="eyebrow">Revision history</div>${D.plans.map((p) => btn("plan", "#" + p.id + " · " + p.state + "  " + p.body.objective, p.id, p === r ? "active" : "bare")).join("")}</aside>
+ <article class="stack"><div class="panel stack"><div class="between"><div class="row">${tag("PLAN #" + r.id)}${tag(r.state.toUpperCase())}${r.parent ? tag("from #" + r.parent) : ""}</div><small>${s.mode} · ${esc(s.target)} @ ${esc(s.base.slice(0, 9))}</small></div><h2>${esc(b.objective)}</h2>
+ <div class="grid"><div><small>RISKS</small><p>${esc(b.risks)}</p></div><div><small>ROLLBACK</small><p>${esc(b.rollback)}</p></div></div></div>
+ ${b.tasks
+   .map((t, i) => {
+     const p = s.workers[t.worker],
+       q = D.queue.find((a) => a.proposal === r.id && a.name === t.name);
+     return `<div class="panel stack"><div class="between"><div class="row">${avatar(t.worker)}<div><h3>${i + 1}. ${esc(t.name)} · ${name(t.worker)} <small>${t.worker}</small></h3><small>${esc(describe(p))} · ${esc(p.provider)}</small></div></div>${tag(q?.state || "unassigned")}</div>
+ <p>${esc(t.goal)}</p><div class="grid"><div><small>SCOPE</small><p>${esc(t.paths.join(", ") || "Entire project")}</p></div><div><small>ACCEPTANCE</small><p>${esc(t.acceptance)}</p></div></div>
+ <div class="row">${tag(p.permission.level)}${tag("Priority " + t.priority)}${tag("Depends on " + (t.depends.join(", ") || "nothing"))}${tag("Checks · " + (t.checks?.join(", ") || "none"))}${t.files.map((k) => tag(s.files[k].name)).join("")}</div>
+ <small>${esc(p.account)} · ${p.threshold}% context · ${p.retry} extra attempts · usage cap ${p.budget ? p.budget + "%" : "off"}</small>
+ ${q ? `<div class="between line"><small>T${q.id} · ${esc(q.reason || q.state)} · ${q.model ? "requested " + esc(q.model) + " · unverified" : "no active model"}</small>${["approved", "paused", "changes"].includes(q.state) && !q.reason ? btn("dispatch", p.provider === "ssh" ? "Offer task" : p.provider === "manual" ? "Reserve worker" : p.provider === "ollama" ? "Prepare workspace" : "Start worker", q.id, "primary") : ""}</div>` : ""}</div>`;
+   })
+   .join("")}
+ <div class="between"><small>SHA-256 · ${r.digest.slice(0, 16)}</small><div class="actions">${r.state === "approved" ? btn("reload", "Refresh status") : btn("draft", "Edit as revision", r.id)}${r.state === "pending" ? btn("reject", "Reject") + btn("changes", "Request changes") + btn("confirm", "Approve plan →", "", "primary") : ""}</div></div></article></div>`;
+}
+function taskForm(t = {}) {
+  const workers = ids.filter(
+    (s) =>
+      s !== "M01" && D.team[s].enabled && (s !== "R01" || D.team[s].paired),
+  );
+  return `<section class="task stack"><div class="between"><h3>Assignment</h3>${btn("removeTask", "Remove", "", "bare")}</div><div class="grid">${select("worker", "Worker", workers, t.worker)}${field("name", "Task ID", t.name)}</div>
+ ${area("goal", "Goal", t.goal)}${field("acceptance", "Acceptance criteria", t.acceptance)}${field("paths", "Paths · comma separated, blank allows all", t.paths?.join(", "))}<div class="trio">${field("priority", "Priority", t.priority || 0, "number")}${field("checks", "Checks", t.checks?.join(", "))}${field("depends", "Depends on", t.depends?.join(", "))}</div>
+ ${D.files
+   .filter((f) => f.digest)
+   .map((f) =>
+     box("file" + f.id, "Share excerpt · " + f.name, t.files?.includes(f.id)),
+   )
+   .join("")}</section>`.replaceAll('id="', 'data-field="');
+}
+function draftBody() {
+  return {
+    objective: val("objective"),
+    risks: val("risks"),
+    rollback: val("rollback"),
+    tasks: $$("dialog section").map((node) => {
+      const get = (k) => node.querySelector('[data-field="' + k + '"]'),
+        read = (k) => get(k).value.trim(),
+        list = (k) =>
+          read(k)
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean);
+      return {
+        worker: read("worker"),
+        name: read("name"),
+        goal: read("goal"),
+        acceptance: read("acceptance"),
+        paths: list("paths"),
+        checks: list("checks"),
+        depends: list("depends"),
+        priority: Number(read("priority")),
+        files: D.files
+          .filter((f) => get("file" + f.id)?.checked)
+          .map((f) => f.id),
+      };
+    }),
+  };
+}
+function confirmation() {
+  const r = reviewed();
+  popup(
+    "Approve plan #" + r.id + "?",
+    `<p>${esc(r.body.objective)}</p><div class="stack">${r.body.tasks.map((t) => `<div class="row task">${avatar(t.worker)}<div class="grow"><h3>${name(t.worker)} · ${esc(t.name)}</h3><small>${esc(describe(r.snapshot.workers[t.worker]))}</small><p>${esc(t.files.map((k) => "Share · " + r.snapshot.files[k].name).join(", "))}</p></div></div>`).join("")}</div>
+ <p class="muted">Approval queues this exact revision. Start eligible workers individually after approval. Merge remains a separate owner decision.</p><small>Digest · ${r.digest.slice(0, 24)}</small>
+ ${pin ? field("pin", "Approval PIN", "", "password") : ""}
+ <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to approve</button></div><small>Hold with your pointer, Space or Enter. Release early to cancel.</small>`,
+  );
+  const hold = $("#hold");
+  let attempt, timer;
+  const cancel = () => {
+    attempt = null;
+    clearTimeout(timer);
+    hold.classList.remove("holding");
+  };
+  async function start(e) {
+    if (!e.isTrusted || e.repeat || attempt) return;
+    if (e.pointerId !== undefined) hold.setPointerCapture(e.pointerId);
+    const marker = (attempt = {});
+    const data = { id: r.id, digest: r.digest };
+    try {
+      const nonce = await api("challenge", data);
+      if (attempt !== marker || !modal.open) return;
+      hold.classList.add("holding");
+      timer = setTimeout(async () => {
+        if (
+          attempt !== marker ||
+          !modal.open ||
+          !hold.isConnected ||
+          document.hidden
+        )
+          return;
+        hold.disabled = true;
+        try {
+          await api("approve", {
+            ...data,
+            nonce,
+            pin: pin ? $("#pin").value : "",
+          });
+          closeDialog();
+          await reload();
+          notice("Approved. Eligible assignments are ready.");
+        } catch (e) {
+          fail(e);
+          hold.disabled = false;
+          cancel();
+        }
+      }, 2050);
+    } catch (e) {
+      cancel();
+      fail(e);
+    }
+  }
+  hold.onpointerdown = (e) => {
+    if (e.button === 0) start(e);
+  };
+  hold.onkeydown = (e) => {
+    if (["Enter", " "].includes(e.key)) {
+      e.preventDefault();
+      start(e);
+    }
+  };
+  hold.onpointercancel =
+    hold.onlostpointercapture =
+    hold.onpointerup =
+    hold.onkeyup =
+    hold.onblur =
+      cancel;
+  window.addEventListener("blur", cancel);
+  modal.addEventListener(
+    "close",
+    () => {
+      cancel();
+      window.removeEventListener("blur", cancel);
+    },
+    { once: true },
+  );
+}
+async function ensureChat() {
+  if (!D.chat) D.chat = await api("conversation");
+}
+async function ask() {
+  if (!typing.trim()) return notice("Enter a message.");
+  if (
+    selected.length &&
+    !D.offline &&
+    !confirm(
+      "Send selected file excerpts and supported images (up to 10 MB each) to Codex?",
+    )
+  )
+    return;
+  await ensureChat();
+  await api("conversation", {
+    id: D.chat,
+    profile: { ...current(), ...modelValues() },
+  });
+  const t = $("#thread"),
+    send = $('[data-do="ask"]');
+  streaming = true;
+  send.dataset.do = "cancel";
+  send.textContent = "Stop";
+  $("#text").disabled = true;
+  t.insertAdjacentHTML(
+    "beforeend",
+    `<div class="msg mine">${esc(typing)}</div><div class="msg"><small>ATLAS · THINKING</small><p id="delta"></p></div>`,
+  );
+  t.scrollTop = t.scrollHeight;
+  try {
+    const r = await api(
+      "ask",
+      { id: D.chat, text: typing, mode, files: selected, consent: true },
+      {},
+      (part) => {
+        $("#delta").textContent += part;
+        t.scrollTop = t.scrollHeight;
+      },
+    );
+    typing = "";
+    selected = [];
+    if (r.notice) notice(r.notice);
+  } finally {
+    streaming = false;
+    await reload();
+  }
+}
+let resumeKey;
+async function upload(files) {
+  if (streaming) return;
+  for (const f of files) {
+    let r = await api("begin", { name: f.name, size: f.size, id: resumeKey });
+    resumeKey = null;
+    while (r.offset < f.size) {
+      notice(
+        "Uploading " +
+          f.name +
+          " · " +
+          Math.floor((100 * r.offset) / f.size) +
+          "%",
+      );
+      r = await api("chunk", f.slice(r.offset, r.offset + 1048576), {
+        "X-File": r.id,
+        "X-Offset": r.offset,
+      });
+    }
+    if (tab === "Manager Chat" && selected.length < 6) selected.push(r.id);
+    notice("Stored privately · " + f.name);
+  }
+  await reload();
+}
+function fail(e) {
+  notice(e.message);
+}
+async function act(el) {
+  const { do: a, v } = el.dataset,
+    id = +v;
+  if (streaming && !["cancel", "stop", "logout"].includes(a))
+    return notice("Stop or finish the current turn first.");
+  if (a === "close") return closeDialog();
+  if (a === "logout") {
+    await api("logout");
+    token = csrf = "";
+    D = null;
+    typing = "";
+    selected = [];
+    app.textContent = "Signed out. Restart orvyn workspace to reconnect.";
+    return;
+  }
+  if (a === "cancel" || a === "stop") {
+    await api("stop", { all: a === "stop" });
+    if (!streaming) await reload();
+    return;
+  }
+  if (a === "nav") {
+    tab = v;
+    render();
+    return;
+  }
+  if (a === "reload") return reload();
+  if (a === "refresh") {
+    await api("refresh");
+    await reload();
+    return notice("Available models refreshed.");
+  }
+  if (a === "worker") {
+    tab = "Worker Models";
+    slot = v;
+    render();
+    return;
+  }
+  if (a === "defaults") {
+    await api("configure", {
+      changes: { M01: { ...current(), ...modelValues() } },
+    });
+    return reload();
+  }
+  if (a === "save" || a === "all") {
+    const changes = {},
+      p = {
+        ...settings(slot),
+        ...modelValues(),
+        role: val("role"),
+        provider: val("provider"),
+        enabled: checked("enabled"),
+        budget: +val("budget"),
+        fallback: val("fallback"),
+      };
+    if (slot !== "M01") {
+      p.auto = checked("auto");
+      p.retry = +val("retry");
+    }
+    if (a === "all") {
+      if (!confirm("Copy model, effort and speed to W01–W04 and R01?")) return;
+      for (const s of ids)
+        if (s !== "M01") changes[s] = { ...settings(s), ...modelValues() };
+    } else changes[slot] = p;
+    await api("configure", { changes });
+    await reload();
+    return notice("Configuration saved.");
+  }
+  if (a === "apply") {
+    const preset = D.custom[v] || D.presets[v];
+    popup(
+      v,
+      `<p>Update project defaults. Existing approvals keep their settings.</p><pre>${esc(JSON.stringify(preset, null, 2))}</pre><div class="actions">${btn("close", "Cancel")}${btn("applyPreset", "Apply preset", v, "primary")}</div>`,
+    );
+    return;
+  }
+  if (["applyPreset", "savePreset", "deletePreset"].includes(a)) {
+    const n = v || prompt("Name your preset");
+    if (!n || (a === "deletePreset" && !confirm("Delete this preset?"))) return;
+    await api("preset", { name: n, action: a.replace("Preset", "") });
+    closeDialog();
+    await reload();
+    return notice("Preset updated.");
+  }
+  if (a === "new" || a === "chat") {
+    selected = [];
+    typing = "";
+    if (a === "new") archived = false;
+    return reload(id || (await api("conversation")));
+  }
+  if (a === "rename") {
+    const title = prompt("Conversation title", active().title);
+    if (title) await api("conversation", { id: D.chat, title });
+    return reload();
+  }
+  if (a === "archive") {
+    await api("conversation", { id: D.chat, archived: !active().archived });
+    return reload(null);
+  }
+  if (a === "archiveList") {
+    archived = !archived;
+    return render();
+  }
+  if (a === "copy") {
+    await navigator.clipboard.writeText(
+      D.messages.find((m) => m.id === id).body,
+    );
+    return notice("Copied");
+  }
+  if (a === "edit" || a === "redo") {
+    const msg = id
+      ? D.messages.find((m) => m.id === id)
+      : D.messages.findLast((m) => m.role === "You");
+    if (!msg) return;
+    typing = msg.body;
+    selected = (msg.metadata.files || []).filter((k) =>
+      D.files.some((f) => f.id === k),
+    );
+    mode = msg.metadata.mode || "Chat";
+    $("#mode").value = mode;
+    $("#text").value = typing;
+    $("#text").focus();
+    if (a === "edit") {
+      render();
+      $("#text").focus();
+      return;
+    }
+  }
+  if (a === "ask" || a === "redo") return ask();
+  if (a === "upload" || a === "resume") {
+    resumeKey = v || null;
+    $("#picker").click();
+    return;
+  }
+  if (a === "preview") {
+    const f = D.files.find((f) => f.id === v);
+    if (/\.(png|jpe?g|gif|webp)$/i.test(f.name) && f.size <= 10000000) {
+      const bytes = Uint8Array.from(atob(await api("image", { id: v })), (c) =>
+        c.charCodeAt(0),
+      );
+      const url = URL.createObjectURL(
+        new Blob([bytes], {
+          type: "image/" + f.name.split(".").pop().toLowerCase(),
+        }),
+      );
+      popup(f.name, '<div id="preview"><img alt="Local preview"></div>');
+      $("#preview img").src = url;
+      modal.addEventListener("close", () => URL.revokeObjectURL(url), {
+        once: true,
+      });
+      return;
+    }
+    const text = await api("preview", { id: v });
+    return popup("Shared excerpt", `<pre id="preview">${esc(text)}</pre>`);
+  }
+  if (a === "delete") {
+    if (confirm("Delete this upload?")) {
+      await api("delete", { id: v });
+      selected = selected.filter((k) => k !== v);
+      await reload();
+    }
+    return;
+  }
+  if (a === "remove") {
+    selected = selected.filter((k) => k !== v);
+    render();
+    return;
+  }
+  if (a === "attach") {
+    selected = [...new Set([...selected, v])];
+    tab = "Manager Chat";
+    render();
+    return;
+  }
+  if (a === "plan") {
+    proposal = id;
+    tab = "Approvals";
+    render();
+    return;
+  }
+  if (a === "draft") {
+    const b = id ? reviewed().body : { tasks: [{}] };
+    popup(
+      id ? "Edit plan #" + id : "Write a plan",
+      `${field("objective", "Objective", b.objective)}<div class="grid">${area("risks", "Risks", b.risks)}${area("rollback", "Rollback", b.rollback)}</div><div id="tasks" class="stack">${b.tasks.map(taskForm).join("")}</div><div class="between">${D.mode === "parallel" ? btn("addTask", "＋ Add assignment") : ""}${btn("saveDraft", "Save for review", v, "primary")}</div>`,
+    );
+    return;
+  }
+  if (a === "addTask")
+    return $("#tasks").insertAdjacentHTML("beforeend", taskForm());
+  if (a === "removeTask") return el.closest("section").remove();
+  if (a === "saveDraft") {
+    await ensureChat();
+    proposal = await api("draft", {
+      id: id || null,
+      chat: id ? reviewed().chat : D.chat,
+      body: draftBody(),
+    });
+    tab = "Approvals";
+    closeDialog();
+    return reload();
+  }
+  if (a === "reject" || a === "changes")
+    return popup(
+      a === "changes" ? "Request changes" : "Reject this plan",
+      area("reason", "Feedback for Atlas", "") +
+        btn("feedback", "Save feedback", a, "primary"),
+    );
+  if (a === "feedback") {
+    const r = reviewed();
+    await api("reject", {
+      id: r.id,
+      reason: val("reason"),
+      revise: v === "changes",
+    });
+    closeDialog();
+    tab = "Manager Chat";
+    mode = "Plan";
+    return reload(r.chat);
+  }
+  if (a === "confirm") return confirmation();
+  if (a === "dispatch") {
+    el.disabled = true;
+    try {
+      await api("dispatch", { id });
+    } finally {
+      await reload();
+    }
+    return;
+  }
+}
+document.onclick = (e) => {
+  const el = e.target.closest("[data-do]");
+  if (el) act(el).catch(fail);
+};
+document.oninput = (e) => {
+  if (e.target.id === "text") typing = e.target.value;
+  if (e.target.id === "search")
+    for (const b of $$('[data-do="chat"]'))
+      b.hidden = !b.textContent
+        .toLowerCase()
+        .includes(e.target.value.toLowerCase());
+};
+document.onchange = async (e) => {
+  const k = e.target.id;
+  if (k === "mode") mode = e.target.value;
+  if (["model", "provider"].includes(k)) {
+    const p = {
+      ...modelValues(),
+      provider: $("#provider")?.value || current().provider,
+    };
+    if (
+      k === "provider" ||
+      e.target.tagName === "SELECT" ||
+      p.provider === "ssh"
+    )
+      $("#controls").outerHTML = controls(p);
+  }
+  if (
+    tab === "Manager Chat" &&
+    ["model", "speed", "effort"].includes(k) &&
+    val("model")
+  ) {
+    try {
+      await ensureChat();
+      await api("conversation", {
+        id: D.chat,
+        profile: { ...current(), ...modelValues() },
+      });
+      D = await api("state", { id: D.chat });
+    } catch (e) {
+      fail(e);
+    }
+  }
+};
+document.onkeydown = (e) => {
+  if (
+    e.target.id === "text" &&
+    e.key === "Enter" &&
+    !e.shiftKey &&
+    !e.isComposing
+  ) {
+    e.preventDefault();
+    if (!streaming) ask().catch(fail);
+  }
+};
+document.ondragover = (e) => e.preventDefault();
+document.ondrop = (e) => {
+  e.preventDefault();
+  resumeKey = null;
+  upload(e.dataTransfer.files).catch(fail);
+};
+document.onpaste = (e) => {
+  if (e.clipboardData.files.length) {
+    e.preventDefault();
+    resumeKey = null;
+    upload(e.clipboardData.files).catch(fail);
+  }
+};
+async function start() {
+  const login = await api("login");
+  token = login.token;
+  csrf = login.csrf;
+  pin = login.pin;
+  await reload();
+}
+start().catch(
+  (e) =>
+    (app.textContent = e.message + " Open a fresh link from orvyn workspace."),
+);

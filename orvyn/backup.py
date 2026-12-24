@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 7
+        db.execute("PRAGMA user_version").fetchone()[0] == 8
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -333,13 +333,16 @@ def restore(a):
         with closing(sqlite3.connect(path, isolation_level=None)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
-            if header == LEGACY or db.execute("PRAGMA user_version").fetchone()[0] == 6:
+            if header == LEGACY or db.execute("PRAGMA user_version").fetchone()[0] in (
+                6,
+                7,
+            ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
                     db.execute("PRAGMA user_version").fetchone()[0]
-                    == (5 if header == LEGACY else 6),
+                    in ((5,) if header == LEGACY else (6, 7)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)

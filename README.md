@@ -2,7 +2,7 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 6 · Extensions, offline projects and distribution · Python 3.10+ · MIT**
+**Phase 7 · Manager chat, worker profiles and owner approval · Python 3.10+ · MIT**
 
 [Dashboard installation, screenshots and menus](docs/dashboard.md) · [Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
 
@@ -16,11 +16,15 @@ Use `orvyn simulate --config examples/scenario.json` from this checkout to try f
 
 [Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
 
+## Phase 7 owner workspace
+
+[Install and use the owner workspace](docs/owner-workspace.md). After upgrading and initializing a project, run `orvyn hub` in one terminal and `orvyn workspace --pin` in another. Open the one-time loopback link. Refresh models, configure the team and use **Manager Chat → Plan**. Review assignments and hold to approve the exact revision. Start each eligible worker from **Approvals**. Merge authorization remains separate. Use `orvyn watch` for read-only access.
+
 ## Dashboard and menus
 
 Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private status page, or run `orvyn watch --status-only` directly. [Living Hub](docs/dashboard.md#living-hub) shows the team as six animated robots on Overview and in a dedicated view. Select a robot for its assignment, usage, authorized CLI and checkpoint details. Choose **4 → 1** or run `orvyn watch --codex` for live, read-only Codex CLI screens. Local assignments appear automatically. Paired workers opt in over SSH. Cloud jobs without a CLI show status. Use `orvyn watch --workers W01 W03` to limit the screens on Overview. Authorize Git snapshots, event history and encrypted playback separately. Changes uses green additions and red deletions with explicit signs. See the [dashboard guide](docs/dashboard.md) for the 17 views, SSH forwarding, capture safety, usage charts and named layouts.
 
-This branch migrates to **schema 7**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
+This branch migrates to **schema 8**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
 ## Operations
 

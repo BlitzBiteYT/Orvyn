@@ -6,7 +6,7 @@ This branch builds Orvyn 0.6.0.dev0. No package has been published by this work.
 
 ## Dashboard review branch
 
-See [installation, migration and rollback](dashboard.md) for schema 7. Encrypted playback and recording require the backup extra. All viewer assets ship in the package. The browser needs no build step.
+See [installation, migration and rollback](dashboard.md) for schema 8. Encrypted playback and recording require the backup extra. All viewer assets ship in the package. The browser needs no build step.
 
 ## Choose an installation
 

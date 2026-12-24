@@ -173,6 +173,7 @@ SECTIONS = {
         ("Relay mode", "mode relay+"),
         ("Initialize offline", "init --offline+"),
         ("Simulation", "simulate+"),
+        ("Manager workspace", "workspace"),
     ],
     "Tasks & Planning": [
         ("Create plan", "plan+"),
@@ -192,6 +193,8 @@ SECTIONS = {
         ("Approval requests", "inbox"),
         ("Holds & recovery", "status"),
         ("Refresh status", "context status"),
+        ("Manager chat", "chat+"),
+        ("Plan approvals", "approvals+"),
     ],
     "Dashboard": [
         ("Open Codex Live", "watch --codex"),
@@ -208,7 +211,8 @@ SECTIONS = {
         ("Accounts", "accounts"),
         ("Sign in", "account login"),
         ("Manage slots", "accounts+"),
-        ("Worker models", "start+"),
+        ("Worker models", "models+"),
+        ("Team presets", "presets+"),
         ("Reserve access", "accounts activate+"),
         ("Worker permissions", "permission+"),
         ("Connectivity", "doctor"),

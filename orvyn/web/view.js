@@ -191,7 +191,7 @@ function draw(data, result) {
         data.source,
         data.name === "M01" ? "Manager" : task && taskName(task),
         task && category(task),
-        task?.model !== "manual" && task?.model,
+        task?.requested || (task?.model !== "manual" && task?.model),
       ]
         .filter(Boolean)
         .join(" · ");

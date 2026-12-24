@@ -169,6 +169,7 @@ def serve_view(db, args):
         "/style.css": ("style.css", "text/css"),
         "/xterm.js": ("xterm.js", "text/javascript"),
         "/pages.js": ("pages.js", "text/javascript"),
+        "/avatars.js": ("avatars.js", "text/javascript"),
         "/living.js": ("living.js", "text/javascript"),
         "/living.css": ("living.css", "text/css"),
         "/view.js": ("view.js", "text/javascript"),
@@ -230,6 +231,19 @@ def serve_view(db, args):
                     reader.execute("BEGIN")
                     data = status(reader)
                     for row in data["tasks"]:
+                        approved = reader.execute(
+                            "SELECT profile FROM assignments WHERE task=?", (row["id"],)
+                        ).fetchone()
+                        if approved:
+                            profile = json.loads(approved[0])
+                            row["requested"] = " · ".join(
+                                [
+                                    profile["model"],
+                                    profile["effort"],
+                                    profile["speed"],
+                                    "requested",
+                                ]
+                            )
                         row["cloud_status"] = bool(row.get("cloud"))
                         proof = (
                             reader.execute(
@@ -297,6 +311,7 @@ def serve_view(db, args):
                             "candidate",
                             "tests",
                             "approval_state",
+                            "requested",
                         )
                     }
                     for r in data["tasks"]

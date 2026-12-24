@@ -144,7 +144,7 @@ function inspectTask(id) {
     Approval: t.approval_state,
     Tests: t.tests == null ? null : t.tests ? "Passed" : "Failed",
     Worker: t.worker,
-    Model: t.model,
+    Model: t.requested || t.model,
     Priority: t.priority,
     Attempts: t.attempt,
     Dependencies: t.deps.map((x) => "T" + x).join(", "),
@@ -383,7 +383,7 @@ function updatePages(data) {
               card.append(
                 line(
                   E("small", m?.workspace || "Local session"),
-                  E("code", t?.model || m?.role || "—"),
+                  E("code", t?.requested || t?.model || m?.role || "—"),
                 ),
               );
               if (session)

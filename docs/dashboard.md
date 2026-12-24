@@ -1,6 +1,6 @@
 # Orvyn dashboard and terminal menus
 
-The workspace follows a single hub. Use the terminal for commands and decisions. The browser monitors that hub through a private, read-only link.
+The workspace follows a single hub. Use the terminal or the [separate owner workspace](owner-workspace.md) for commands and decisions. The browser monitors that hub through a private, read-only link.
 
 ## Install the review branch
 
@@ -140,7 +140,7 @@ Stop capture before running `orvyn recordings --delete "$RECORDING_ID"`. This pe
 
 ## Migration and rollback
 
-Schema 7 adds samples, task intervals and recording metadata under a transaction. Existing task IDs, sessions, permissions, holds and approvals remain intact. New observations start accumulating after upgrade. Older schema 5 and 6 portable backups migrate during verification or restore. Maintain sufficient private disk space for history. To roll back a manual upgrade, stop all writers, retain the new state separately, restore the complete pre-upgrade copy and matching clients, then review outstanding runs and revocations before resuming. Never point older code at schema 7.
+Schema 7 adds samples, task intervals and recording metadata under a transaction. Existing task IDs, sessions, permissions, holds and approvals remain intact. New observations start accumulating after upgrade. Older schema 5 and 6 portable backups migrate during verification or restore. Maintain sufficient private disk space for history. To roll back a manual upgrade, stop all writers, retain the new state separately, restore the complete pre-upgrade copy and matching clients, then review outstanding runs and revocations before resuming. The owner workspace advances the database to schema 8 and supports migration of schema 7 backups. Never point older code at schema 8.
 
 ## Repeat the visual checks
 
