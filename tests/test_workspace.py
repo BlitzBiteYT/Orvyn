@@ -339,3 +339,116 @@ class Workspace(unittest.TestCase):
         with self.assertRaisesRegex(store.Problem, "activate R01"):
             planning.propose(self.db, self.chat, body)
         self.assertFalse(store.tasks(self.db))
+
+    def test_challenge_cannot_survive_hub_restart_or_logout(self):
+        d = self.draft()
+        self.challenge(d)
+        self.p.stop()
+        self.p.boot()
+        with self.assertRaises(store.Problem):
+            self.s.confirm(self.db, d)
+        self.challenge(d)
+        self.s.expires = 0
+        with self.assertRaises(store.Problem):
+            self.s.confirm(self.db, d)
+        self.assertFalse(store.tasks(self.db))
+
+    def test_stop_during_rate_limit_and_local_status(self):
+        s = self.s
+        credentials = s.auth({"Authorization": "Bearer " + s.token}, "login")
+        headers = {"Authorization": "Bearer " + s.token, "X-CSRF": credentials["csrf"]}
+        s.requests.extend([s.requests[-1]] * 1200)
+        with self.assertRaises(store.Problem):
+            s.auth(headers, "state")
+        s.auth(headers, "stop")
+        owner.api(self.db, s, "stop", {"slot": "W03"})
+        with patch.object(manager, "codex", side_effect=AssertionError):
+            reply = manager.ask(self.db, self.chat, "/status", "Chat", [], False)
+        self.assertIn("W03", reply["text"])
+        d = self.draft()
+        with self.assertRaisesRegex(store.Problem, "Emergency"):
+            self.challenge(d)
+
+    def test_delayed_plan_cannot_overwrite_owner_revision(self):
+        db = self.db
+        original = self.draft()
+
+        def newer(*args):
+            planning.propose(
+                db, self.chat, dict(PLAN, objective="Newer scope"), original["id"]
+            )
+            return json.dumps(PLAN)
+
+        with patch.object(manager, "codex", side_effect=newer):
+            result = manager.ask(
+                db, self.chat, "/plan search", "Chat", [], False, depth="Detailed"
+            )
+        self.assertIn("newer decision", result["notice"])
+        self.assertEqual(planning.revision_marker(db, self.chat), (2, "pending"))
+        self.assertEqual(planning.get(db, 2)["body"]["objective"], "Newer scope")
+
+    def test_resume_must_match_prefix_and_no_link_following(self):
+        db = self.db
+        k = attachments.begin(db, "test.md", 8)["id"]
+        attachments.append(db, k, 0, b"abcd")
+        with self.assertRaisesRegex(store.Problem, "mismatch"):
+            attachments.verify_prefix(db, k, 0, b"evil")
+        attachments.verify_prefix(db, k, 0, b"abcd")
+        attachments.append(db, k, 4, b"efgh")
+        self.assertEqual(attachments.preview(db, k), "abcdefgh")
+        k = attachments.begin(db, "link", 8)["id"]
+        attachments.path(k).symlink_to(self.p.plan)
+        with self.assertRaisesRegex(store.Problem, "Unsafe"):
+            attachments.append(db, k, 0, b"anything")
+
+    def test_approved_fallback_and_lock(self):
+        from orvyn import operations
+
+        db = self.db
+        p = dict(
+            profiles.profile(db, "W02"),
+            locked=False,
+            alternates=["gpt-5.4-mini", "gpt-5.3-codex"],
+        )
+        profiles.save(db, {"W02": p})
+        d = self.draft()
+        self.challenge(d)
+        self.s.confirm(db, d)
+        inventory = profiles.catalog(db)
+        del inventory[MODEL]
+        operations.save(db, "model_catalog", inventory)
+        t = workflow.current(db, 1)
+        with self.assertRaises(store.Problem):
+            profiles.guard(db, t, "W02", "codex", "gpt-5.3-codex")
+        self.assertEqual(
+            profiles.guard(db, t, "W02", "codex", "gpt-5.4-mini")["model"], MODEL
+        )
+        operations.save(db, "model_W02", dict(p, locked=True))
+        with self.assertRaisesRegex(store.Problem, "lock"):
+            profiles.guard(db, t, "W02", "codex", "gpt-5.4-mini")
+        operations.save(db, "model_catalog", {})
+        with self.assertRaisesRegex(store.Problem, "eligible"):
+            planning.launch(db, 1)
+        self.assertEqual(workflow.current(db, 1)["state"], "approved")
+
+    def test_planning_commands_and_attachment_provenance(self):
+        db = self.db
+        k = attachments.begin(db, "spec.pdf", 6)["id"]
+        r = attachments.append(db, k, 0, b"%PDF-1")
+        with patch.object(
+            manager, "codex", return_value="Evidence unavailable"
+        ) as call:
+            manager.ask(
+                db, self.chat, "/research options", "Chat", [k], True, depth="Quick"
+            )
+        prompt = call.call_args.args[2]
+        self.assertIn("PDF pages unread", prompt)
+        self.assertIn(r["digest"], prompt)
+        self.assertEqual(
+            manager.history(db, self.chat)[0]["metadata"]["mode"], "Research"
+        )
+        self.assertFalse(store.tasks(db))
+        owner.api(db, self.s, "threshold", {"id": "W01", "threshold": 85})
+        self.assertEqual(profiles.snapshot(db, "W01")["threshold"], 85)
+        with self.assertRaises(store.Problem):
+            owner.api(db, self.s, "threshold", {"id": "W01", "threshold": 91})

@@ -209,7 +209,7 @@ def offer(db, args):
     )
 
 
-def handoff_context(db, t):
+def handoff_context(db, t, references):
     check = db.execute(
         "SELECT passed,source,command FROM checks WHERE plan=? AND sha=? ORDER BY id DESC LIMIT 1",
         (t["id"], t["checkpoint"]),
@@ -222,7 +222,7 @@ def handoff_context(db, t):
         "acceptance": t["acceptance"],
         "revision": t["revision"],
         "target_sha": t["target_sha"],
-        "plan": workflow.plan_text(db, t) + workflow.shared_files(db, t),
+        "plan": workflow.plan_text(db, t) + "\n" + references,
         "base": t["base"],
         "checkpoint": t["checkpoint"],
         "previous_branch": t["branch"],
@@ -270,7 +270,7 @@ def claim(db, t, m, msg):
     from .profiles import guard
 
     guard(db, t, slot, "ssh", row["model"])
-    context = handoff_context(db, t)
+    context = handoff_context(db, t, msg["_references"])
     run = "relay-" + uuid.uuid4().hex
     db.execute(
         "UPDATE offers SET state='claimed',run=?,context=? WHERE ticket=?",
@@ -580,6 +580,7 @@ def _dispatch(db, binding, msg):
         require(
             workflow.verify_start(cfg, t) == offer["start_sha"], "Checkpoint changed."
         )
+        msg["_references"] = workflow.shared_files(db, t)
     elif action == "checkpoint":
         sha = git.checkpoint(cfg, t, offer["branch"], field(msg, "sha"))
         msg["_paths"] = git.audit_paths(db, cfg, t, sha)

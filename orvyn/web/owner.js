@@ -12,6 +12,7 @@ let token = location.hash.slice(1),
   slot = "W01",
   proposal,
   mode = "Chat",
+  depth = "Standard",
   archived = false,
   selected = [],
   typing = "",
@@ -65,6 +66,8 @@ const settings = (s) =>
       "budget",
       "retry",
       "fallback",
+      "locked",
+      "alternates",
     ].map((k) => [k, D.team[s][k]]),
   );
 const current = () =>
@@ -199,10 +202,10 @@ function chat() {
  <div class="line stack"><div class="eyebrow">Manager defaults</div><small>${esc(describe(settings("M01")))}</small>${btn("worker", "Configure Atlas", "M01")}</div></aside>
  <article class="chat"><div class="panel stack"><div class="between"><div class="row">${avatar("M01")}<div><h2>Atlas <small>M01</small></h2><small>${D.offline ? "Ollama · local only" : "Codex · planning only"}${usage ? " · " + usage[0] + " / " + usage[1] + " tokens" : ""}</small></div></div>${btn("refresh", "↻ Refresh models", "", "bare")}</div>
  ${controls(p)}<div class="between"><small>Settings follow this conversation.</small>${btn("defaults", "Set as default", "", "bare")}</div></div>
- <div id="thread">${D.messages.map((m) => `<div class="msg ${m.role === "You" ? "mine" : ""}"><div class="row"><strong>${esc(m.role)}</strong><small>${esc(m.metadata.model ? describe(m.metadata) : m.metadata.mode)} ${m.metadata.verified ? " · model verified" : ""}</small>${btn("copy", "Copy", m.id, "bare")}${m.role === "You" ? btn("edit", "Edit", m.id, "bare") : ""}</div>${markdown(messageText(m))}</div>`).join("") || `<div class="stack">${avatar("M01", true)}<h2>What should we build?</h2><p class="muted">Talk through the work, draft a plan, or review a proposal. Only you can approve assignments.</p></div>`}</div>
+ <div id="thread">${D.messages.map((m) => `<div class="msg ${m.role === "You" ? "mine" : ""}"><div class="row"><strong>${esc(m.role)}</strong><small>${esc(m.metadata.model ? describe(m.metadata) : m.metadata.mode)} ${m.metadata.verified ? " · model verified" : ""}</small>${btn("copy", "Copy", m.id, "bare")}${m.role === "You" ? btn("edit", "Edit", m.id, "bare") : ""}</div>${(m.metadata.sources || []).map((f) => tag(f.name + " · " + f.kind + " · " + f.digest.slice(0, 12))).join("")}${markdown(messageText(m))}</div>`).join("") || `<div class="stack">${avatar("M01", true)}<h2>What should we build?</h2><p class="muted">Talk through the work, draft a plan, or review a proposal. Only you can approve assignments.</p></div>`}</div>
  ${plan ? `<div class="between task"><div><small>PLAN #${plan.id} · ${plan.state.toUpperCase()}</small><h3>${esc(plan.body.objective)}</h3></div>${btn("plan", "Review plan →", plan.id, "primary")}</div>` : ""}
  <div class="panel composer"><div class="row">${selected.map((k) => btn("remove", "× " + D.files.find((f) => f.id === k)?.name, k)).join("")}</div><textarea id="text" placeholder="Message Atlas…  Drop files or paste an image" aria-label="Message">${esc(typing)}</textarea>
- <div class="between"><div class="row">${btn("upload", "＋ Attach")}<select aria-label="Mode" id="mode">${["Chat", "Plan", "Review"].map((t) => `<option ${t === mode ? "selected" : ""}>${t}</option>`).join("")}</select><small>500 MB / file</small></div><div class="row">${D.messages.length ? btn("redo", "Regenerate", "", "bare") : ""}${btn("ask", "Send ↑", "", "primary")}</div></div></div>
+ <div class="between"><div class="row">${btn("upload", "＋ Attach")}<select aria-label="Mode" id="mode">${["Chat", "Plan", "Review", "Brainstorm", "Research"].map((t) => `<option ${t === mode ? "selected" : ""}>${t}</option>`).join("")}</select><select aria-label="Planning depth" id="depth">${["Quick", "Standard", "Detailed"].map((t) => `<option ${t === depth ? "selected" : ""}>${t}</option>`).join("")}</select>${btn("template", "Template", "", "bare")}<small>500 MB / file</small></div><div class="row">${D.messages.length ? btn("redo", "Regenerate", "", "bare") : ""}${btn("ask", "Send ↑", "", "primary")}</div></div></div>
  </article></div>`;
 }
 function models() {
@@ -224,7 +227,9 @@ function models() {
  <div class="grid line">${field("role", "Role", p.role)}${select("provider", "Provider", providers, p.provider)}</div>
  ${controls(p)}<div class="row">${box("enabled", "Enabled", p.enabled)}${slot !== "M01" ? box("auto", "Allow Atlas to suggest this worker", p.auto) : ""}</div>
  <div class="line stack"><h3>Limits & recovery</h3><div class="trio">${field("budget", "Usage cap % · 0 disables", p.budget, "number")}${slot !== "M01" ? field("retry", "Extra attempts · 0–10", p.retry, "number") : ""}${select("fallback", "Fallback suggestion", ["", ...Object.keys(D.models)], p.fallback)}</div>
- <p class="muted">Fallbacks require a new plan. Usage caps require fresh account readings. Approved assignments keep their reviewed settings.</p></div>
+ ${slot === "M01" ? "" : field("alternates", "Ordered Codex alternatives · comma separated", (p.alternates || []).join(", ")) + box("locked", "Lock model · prevent substitutions", p.locked)}
+ <p class="muted">Suggestions require a new plan. Only unlocked, explicitly reviewed alternatives can replace an unavailable Codex model. Usage caps need recent readings.</p>
+ <div class="row">${btn("threshold", "Context limit · " + p.threshold + "%", slot)}${btn("stopSlot", "■ Stop " + slot, slot)}</div></div>
  <div class="between line"><small>${p.usage.length ? esc(p.usage.map((w) => w.used + "% used").join(" · ")) : "Usage unavailable"} · ${p.paired ? "Remote settings unverified" : "Verify at launch"}</small><div class="row">${btn("reload", "Reset")}${btn("save", "Save configuration", "", "primary")}</div></div></article></div>`;
 }
 function presets() {
@@ -238,7 +243,25 @@ function presets() {
     .join("")}</div></div>`;
 }
 function files() {
-  return `<div class="stack"><div class="notice">Drop or paste files here · 500 MB each · 2 GB total · private to this project. Select excerpts or supported images to share with Atlas.</div>${D.files.map((f) => `<div class="panel between"><div class="grow"><h3>${esc(f.name)}</h3><small>${f.offset.toLocaleString()} / ${f.size.toLocaleString()} bytes · ${f.digest ? "SHA-256 " + f.digest.slice(0, 14) : "Incomplete"}</small></div><div class="row">${f.digest ? btn("preview", "Preview", f.id) + btn("attach", "Attach to chat", f.id) : btn("resume", "Resume", f.id)}${btn("delete", "Delete", f.id, "bare")}</div></div>`).join("") || "<p>No uploads yet.</p>"}</div>`;
+  return `<div class="stack"><div class="notice">Drop or paste files here · 500 MB each · 2 GB total · private to this project. Select excerpts or supported images to share with Atlas.</div>${D.files.map((f) => `<div class="panel between"><div class="grow"><h3>${esc(f.name)}</h3><small>${f.offset.toLocaleString()} / ${f.size.toLocaleString()} bytes · ${esc(f.kind)} · ${f.digest ? "SHA-256 " + f.digest : "Incomplete"}</small></div><div class="row">${f.digest ? btn("preview", "Preview", f.id) + btn("attach", "Attach to chat", f.id) : btn("resume", "Resume", f.id)}${btn("delete", "Delete", f.id, "bare")}</div></div>`).join("") || "<p>No uploads yet.</p>"}</div>`;
+}
+function comparison(r) {
+  const prior = D.plans.find((t) => t.id === r.parent);
+  if (!prior) return "";
+  const rows = [];
+  function walk(a, b, key) {
+    if (JSON.stringify(a) === JSON.stringify(b)) return;
+    if (a && b && typeof a === "object" && typeof b === "object") {
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)]))
+        walk(a[k], b[k], key ? key + "." + k : k);
+    } else
+      rows.push(
+        `<div>${esc(key)}<div class="minus">− ${esc(JSON.stringify(a) ?? "absent")}</div><div class="plus">+ ${esc(JSON.stringify(b) ?? "absent")}</div></div>`,
+      );
+  }
+  walk(prior.body, r.body, "");
+  walk(prior.snapshot, r.snapshot, "settings");
+  return `<details><summary>Compare with #${prior.id} · ${rows.length} changes</summary><pre>${rows.join("") || "No content changes"}</pre></details>`;
 }
 const reviewed = () => D.plans.find((p) => p.id === proposal) || D.plans[0];
 function approvals() {
@@ -248,14 +271,16 @@ function approvals() {
   const b = r.body,
     s = r.snapshot;
   return `<div class="split"><aside class="panel stack"><div class="eyebrow">Revision history</div>${D.plans.map((p) => btn("plan", "#" + p.id + " · " + p.state + "  " + p.body.objective, p.id, p === r ? "active" : "bare")).join("")}</aside>
- <article class="stack"><div class="panel stack"><div class="between"><div class="row">${tag("PLAN #" + r.id)}${tag(r.state.toUpperCase())}${r.parent ? tag("from #" + r.parent) : ""}</div><small>${s.mode} · ${esc(s.target)} @ ${esc(s.base.slice(0, 9))}</small></div><h2>${esc(b.objective)}</h2>
+ <article class="stack"><div class="panel stack"><div class="between"><div class="row">${tag("PLAN #" + r.id)}${tag(r.state.toUpperCase())}${r.parent ? tag("from #" + r.parent) : ""}</div><small>${s.mode} · ${esc(s.target)} @ ${esc(s.base.slice(0, 9))}</small></div><h2>${esc(b.objective)}</h2>${comparison(r)}
+ <small>Manager · ${esc(describe(s.conversation ? JSON.parse(s.conversation) : s.manager))} · ${Object.values(s.workers).some((p) => p.speed === "fast") ? "Fast requested. Additional charges may apply." : "Provider pricing unverified."}</small>
+ ${s.budgets.length ? `<details><summary>Applied resource budgets</summary><pre>${esc(JSON.stringify(s.budgets, null, 2))}</pre></details>` : ""}
  <div class="grid"><div><small>RISKS</small><p>${esc(b.risks)}</p></div><div><small>ROLLBACK</small><p>${esc(b.rollback)}</p></div></div></div>
  ${b.tasks
    .map((t, i) => {
      const p = s.workers[t.worker],
        q = D.queue.find((a) => a.proposal === r.id && a.name === t.name);
      return `<div class="panel stack"><div class="between"><div class="row">${avatar(t.worker)}<div><h3>${i + 1}. ${esc(t.name)} · ${name(t.worker)} <small>${t.worker}</small></h3><small>${esc(describe(p))} · ${esc(p.provider)}</small></div></div>${tag(q?.state || "unassigned")}</div>
- <p>${esc(t.goal)}</p><div class="grid"><div><small>SCOPE</small><p>${esc(t.paths.join(", ") || "Entire project")}</p></div><div><small>ACCEPTANCE</small><p>${esc(t.acceptance)}</p></div></div>
+ <p>${esc(t.goal)}</p><small>Role · ${esc(p.role)} · ${p.locked === false ? "Allowed alternatives in order · " + esc(p.alternates.join(", ") || "none") : "Model locked"}</small><div class="grid"><div><small>SCOPE</small><p>${esc(t.paths.join(", ") || "Entire project")}</p></div><div><small>ACCEPTANCE</small><p>${esc(t.acceptance)}</p></div></div>
  <div class="row">${tag(p.permission.level)}${tag("Priority " + t.priority)}${tag("Depends on " + (t.depends.join(", ") || "nothing"))}${tag("Checks · " + (t.checks?.join(", ") || "none"))}${t.files.map((k) => tag(s.files[k].name)).join("")}</div>
  <small>${esc(p.account)} · ${p.threshold}% context · ${p.retry} extra attempts · usage cap ${p.budget ? p.budget + "%" : "off"}</small>
  ${q ? `<div class="between line"><small>T${q.id} · ${esc(q.reason || q.state)} · ${q.model ? "requested " + esc(q.model) + " · unverified" : "no active model"}</small>${["approved", "paused", "changes"].includes(q.state) && !q.reason ? btn("dispatch", p.provider === "ssh" ? "Offer task" : p.provider === "manual" ? "Reserve worker" : p.provider === "ollama" ? "Prepare workspace" : "Start worker", q.id, "primary") : ""}</div>` : ""}</div>`;
@@ -311,7 +336,12 @@ function confirmation() {
   popup(
     "Approve plan #" + r.id + "?",
     `<p>${esc(r.body.objective)}</p><div class="stack">${r.body.tasks.map((t) => `<div class="row task">${avatar(t.worker)}<div class="grow"><h3>${name(t.worker)} · ${esc(t.name)}</h3><small>${esc(describe(r.snapshot.workers[t.worker]))}</small><p>${esc(t.files.map((k) => "Share · " + r.snapshot.files[k].name).join(", "))}</p></div></div>`).join("")}</div>
- <p class="muted">Approval queues this exact revision. Start eligible workers individually after approval. Merge remains a separate owner decision.</p><small>Digest · ${r.digest.slice(0, 24)}</small>
+ <p>${esc(
+   Object.entries(r.snapshot.workers)
+     .filter(([, p]) => !p.locked && p.alternates?.length)
+     .map(([s, p]) => s + " · allow " + p.alternates.join(" → "))
+     .join("\n"),
+ )}</p><p class="muted">Approval queues this exact revision. Start eligible workers individually after approval. Merge remains a separate owner decision.</p><small>Digest · ${r.digest.slice(0, 24)}</small>
  ${pin ? field("pin", "Approval PIN", "", "password") : ""}
  <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to approve</button></div><small>Hold with your pointer, Space or Enter. Release early to cancel.</small>`,
   );
@@ -388,6 +418,16 @@ function confirmation() {
 async function ensureChat() {
   if (!D.chat) D.chat = await api("conversation");
 }
+let submitting = false;
+async function submitTurn() {
+  if (submitting) return;
+  submitting = true;
+  try {
+    await ask();
+  } finally {
+    submitting = false;
+  }
+}
 async function ask() {
   if (!typing.trim()) return notice("Enter a message.");
   if (
@@ -399,10 +439,11 @@ async function ask() {
   )
     return;
   await ensureChat();
-  await api("conversation", {
-    id: D.chat,
-    profile: { ...current(), ...modelValues() },
-  });
+  if (typing.trim() !== "/status")
+    await api("conversation", {
+      id: D.chat,
+      profile: { ...current(), ...modelValues() },
+    });
   const t = $("#thread"),
     send = $('[data-do="ask"]');
   streaming = true;
@@ -417,7 +458,7 @@ async function ask() {
   try {
     const r = await api(
       "ask",
-      { id: D.chat, text: typing, mode, files: selected, consent: true },
+      { id: D.chat, text: typing, mode, depth, files: selected, consent: true },
       {},
       (part) => {
         $("#delta").textContent += part;
@@ -429,7 +470,7 @@ async function ask() {
     if (r.notice) notice(r.notice);
   } finally {
     streaming = false;
-    await reload();
+    if (token) await reload();
   }
 }
 let resumeKey;
@@ -437,6 +478,18 @@ async function upload(files) {
   if (streaming) return;
   for (const f of files) {
     let r = await api("begin", { name: f.name, size: f.size, id: resumeKey });
+    if (resumeKey) {
+      const end = r.offset;
+      for (let offset = 0; offset < end; offset += 1048576) {
+        notice("Checking existing bytes · " + f.name);
+        r = await api(
+          "prefix",
+          f.slice(offset, Math.min(offset + 1048576, end)),
+          { "X-File": r.id, "X-Offset": offset },
+        );
+        if (r.offset !== end) throw Error("Upload changed. Retry resume.");
+      }
+    }
     resumeKey = null;
     while (r.offset < f.size) {
       notice(
@@ -484,6 +537,38 @@ async function act(el) {
     render();
     return;
   }
+  if (a === "stopSlot") {
+    await api("stop", { slot: v });
+    return reload();
+  }
+  if (a === "threshold") {
+    const amount = prompt(
+      "Context limit · 1–90%. Flagged sessions still wait for the team.",
+      D.team[v].threshold,
+    );
+    if (amount) {
+      await api("threshold", { id: v, threshold: Number(amount) });
+      await reload();
+    }
+    return;
+  }
+  if (a === "template")
+    return popup(
+      "Planning templates",
+      Object.entries(D.templates)
+        .map(
+          ([id, t]) =>
+            `<div class="task"><p>${esc(t)}</p>${btn("useTemplate", "Insert " + id, id)}</div>`,
+        )
+        .join(""),
+    );
+  if (a === "useTemplate") {
+    typing = (typing + "\n" + D.templates[v]).trim();
+    $("#text").value = typing;
+    closeDialog();
+    $("#text").focus();
+    return;
+  }
   if (a === "reload") return reload();
   if (a === "refresh") {
     await api("refresh");
@@ -515,6 +600,11 @@ async function act(el) {
       };
     if (slot !== "M01") {
       p.auto = checked("auto");
+      p.locked = checked("locked");
+      p.alternates = val("alternates")
+        .split(",")
+        .map((v) => v.trim())
+        .filter(Boolean);
       p.retry = +val("retry");
     }
     if (a === "all") {
@@ -554,6 +644,8 @@ async function act(el) {
     return reload();
   }
   if (a === "archive") {
+    selected = [];
+    typing = "";
     await api("conversation", { id: D.chat, archived: !active().archived });
     return reload(null);
   }
@@ -580,13 +672,15 @@ async function act(el) {
     $("#mode").value = mode;
     $("#text").value = typing;
     $("#text").focus();
+    depth = msg.metadata.depth || "Standard";
+    $("#depth").value = depth;
     if (a === "edit") {
       render();
       $("#text").focus();
       return;
     }
   }
-  if (a === "ask" || a === "redo") return ask();
+  if (a === "ask" || a === "redo") return submitTurn();
   if (a === "upload" || a === "resume") {
     resumeKey = v || null;
     $("#picker").click();
@@ -704,6 +798,7 @@ document.oninput = (e) => {
 document.onchange = async (e) => {
   const k = e.target.id;
   if (k === "mode") mode = e.target.value;
+  if (k === "depth") depth = e.target.value;
   if (["model", "provider"].includes(k)) {
     const p = {
       ...modelValues(),
@@ -741,7 +836,7 @@ document.onkeydown = (e) => {
     !e.isComposing
   ) {
     e.preventDefault();
-    if (!streaming) ask().catch(fail);
+    if (!streaming) submitTurn().catch(fail);
   }
 };
 document.ondragover = (e) => e.preventDefault();

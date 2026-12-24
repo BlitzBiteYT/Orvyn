@@ -29,6 +29,8 @@ from .store import Problem, config, connect, event, require, unique_fields, writ
 
 
 def state(db, n):
+    from .documents import TEMPLATES
+
     cfg = config(db)
     chats = [
         dict(r) for r in db.execute("SELECT * FROM conversations ORDER BY id DESC")
@@ -46,7 +48,14 @@ def state(db, n):
         )
         team[slot] = p
     plans = []
-    for row in db.execute("SELECT id FROM proposals ORDER BY id DESC LIMIT 100"):
+    for row in db.execute(
+        """SELECT id FROM proposals WHERE id IN
+      (SELECT id FROM proposals ORDER BY id DESC LIMIT 100)
+      OR revision=(SELECT max(id) FROM revisions)
+      OR id=(SELECT max(id) FROM proposals WHERE chat=?)
+      ORDER BY id DESC""",
+        (n,),
+    ):
         r = planning.get(db, row[0])
         r["snapshot"]["manager"].pop("identity", None)
         for worker in r["snapshot"]["workers"].values():
@@ -77,6 +86,7 @@ def state(db, n):
         "held": context.held(db),
         "chat": n,
         "chats": chats,
+        "templates": TEMPLATES,
         "messages": manager.history(db, n) if n else [],
         "team": team,
         "models": profiles.catalog(db),
@@ -85,7 +95,7 @@ def state(db, n):
         "plans": plans,
         "queue": queue,
         "files": [
-            attachments.info(db, r[0])
+            attachments.describe(db, r[0], policy.local(cfg))
             for r in db.execute("SELECT id FROM uploads ORDER BY rowid DESC")
         ],
     }
@@ -101,6 +111,7 @@ class Session:
         self.requests = deque()
         self.connected = False
         self.challenge = None
+        self.lease = None
         self.cancel = threading.Event()
         self.busy = threading.Lock()
         self.attempts = 0
@@ -111,16 +122,18 @@ class Session:
             while self.requests and self.requests[0] < now - 60:
                 self.requests.popleft()
             require(
-                len(self.requests) < 1200 and self.expires > now,
+                (action in ("stop", "logout") or len(self.requests) < 1200)
+                and self.expires > now,
                 "Session expired or rate limited.",
             )
-            self.requests.append(now)
             require(
                 secrets.compare_digest(
                     headers.get("Authorization", ""), "Bearer " + self.token
                 ),
                 "Access denied.",
             )
+            if action not in ("stop", "logout"):
+                self.requests.append(now)
             if action == "login":
                 require(not self.connected, "Link already used.")
                 self.connected = True
@@ -141,6 +154,8 @@ class Session:
             challenge, self.challenge = self.challenge, None
             require(
                 challenge
+                and self.expires > time.monotonic()
+                and self.lease == config(db)["lease"]
                 and challenge[:3] == (data["id"], data["digest"], data["nonce"])
                 and 2 <= time.monotonic() - challenge[3] <= 90,
                 "Hold for two seconds. Restart expired approvals.",
@@ -154,7 +169,17 @@ class Session:
                 with write(db):
                     event(db, "approval.denied")
                 raise Problem("Incorrect approval PIN.")
-        return planning.approve(db, data["id"], data["digest"])
+            lease = self.lease
+
+        def authorized():
+            access.local(db, SimpleNamespace(command="workspace"))
+            require(
+                time.monotonic() < min(challenge[3] + 90, self.expires)
+                and lease == config(db)["lease"],
+                "Approval expired. Review again.",
+            )
+
+        return planning.approve(db, data["id"], data["digest"], authorized=authorized)
 
 
 def api(db, s, a, d):
@@ -167,6 +192,19 @@ def api(db, s, a, d):
         )
     if a == "refresh":
         return profiles.discover(db)
+    if a == "threshold":
+        require(
+            n in profiles.SLOTS
+            and type(d["threshold"]) is int
+            and 1 <= d["threshold"] <= 90,
+            "Choose 1–90%.",
+        )
+        return context.command(
+            db,
+            SimpleNamespace(
+                action="set", worker=n, threshold=d["threshold"], warning_offset=None
+            ),
+        )
     if a == "configure":
         return profiles.save(db, d["changes"])
     if a == "preset":
@@ -189,9 +227,11 @@ def api(db, s, a, d):
         r = planning.get(db, n)
         with write(db):
             planning.review(db, n, d["digest"], r["snapshot"]["base"])
+            lease = config(db)["lease"]
             event(db, "approval.opened", number=n)
         with s.lock:
             nonce = secrets.token_urlsafe(24)
+            s.lease = lease
             s.challenge = (n, d["digest"], nonce, time.monotonic())
         return nonce
     if a == "approve":
@@ -199,9 +239,12 @@ def api(db, s, a, d):
     if a == "dispatch":
         return planning.launch(db, n)
     if a == "stop":
-        s.cancel.set()
-        if d.get("all"):
-            ops.emergency(db, "all")
+        if not d.get("slot") or d.get("slot") == "M01" or d.get("all"):
+            s.cancel.set()
+        if d.get("all") or d.get("slot"):
+            scope = "all" if d.get("all") else d["slot"]
+            require(scope == "all" or scope in profiles.SLOTS, "Unknown worker.")
+            ops.emergency(db, scope)
         return
     if a != "logout":
         raise Problem("Unknown operation.")
@@ -267,6 +310,11 @@ def server(port=0, pin=None):
                     "Invalid origin.",
                 )
                 a = self.path[5:]
+                require(
+                    len(self.headers.get_all("Content-Length", [])) == 1,
+                    "Specify the request length.",
+                )
+                login = session.auth(self.headers, a)
                 size = int(self.headers["Content-Length"])
                 require(
                     0 <= size <= attachments.CHUNK
@@ -275,13 +323,30 @@ def server(port=0, pin=None):
                 )
                 raw = self.rfile.read(size)
                 require(len(raw) == size, "Truncated request.")
-                login = session.auth(self.headers, a)
+                if a == "logout":
+                    self.reply()
+                    self.send_data({"result": None})
+                    return
+                require(session.expires > time.monotonic(), "Session expired.")
+                access.actor.set("owner/workspace")
                 with closing(connect()) as db:
+                    if a == "stop":
+                        requested = json.loads(raw, object_pairs_hook=unique_fields)
+                        require(isinstance(requested, dict), "Invalid stop request.")
+                        result = api(db, session, a, requested)
+                        self.reply()
+                        self.send_data({"result": result})
+                        return
                     access.local(db, SimpleNamespace(command="workspace"))
                     if a == "login":
                         result = login
-                    elif a == "chunk":
-                        result = attachments.append(
+                    elif a in ("chunk", "prefix"):
+                        handle = (
+                            attachments.append
+                            if a == "chunk"
+                            else attachments.verify_prefix
+                        )
+                        result = handle(
                             db,
                             self.headers["X-File"],
                             int(self.headers["X-Offset"]),
@@ -289,6 +354,7 @@ def server(port=0, pin=None):
                         )
                     else:
                         d = json.loads(raw, object_pairs_hook=unique_fields)
+                        require(isinstance(d, dict), "Expected an object.")
                         if a == "ask":
                             require(session.busy.acquire(False), "Manager busy.")
                             try:
@@ -307,6 +373,7 @@ def server(port=0, pin=None):
                                         session.cancel.is_set()
                                         or session.expires <= time.monotonic()
                                     ),
+                                    depth=d.get("depth", "Standard"),
                                 )
                             finally:
                                 session.busy.release()
@@ -362,6 +429,7 @@ def command(db, a):
         n = a.resume or manager.change(db, None)
         keys = []
         for path in a.attach:
+            require(path.is_file() and not path.is_symlink(), "Choose a regular file.")
             r = attachments.begin(db, path.name, path.stat().st_size)
             with path.open("rb") as f:
                 while data := f.read(attachments.CHUNK):
@@ -374,7 +442,9 @@ def command(db, a):
                 "Cancelled.",
             )
         text = " ".join(a.message) or input("Message for Atlas: ")
-        result = manager.ask(db, n, text, "Plan" if a.plan else "Chat", keys, True)
+        result = manager.ask(
+            db, n, text, "Plan" if a.plan else "Chat", keys, True, depth=a.depth
+        )
         return (
             f"Chat {n}\n"
             + result["text"]

@@ -305,9 +305,18 @@ def parser():
         )
         p.add_argument("item", nargs="?")
         if name == "models":
+            p.add_argument("--alternates", nargs="*")
+            p.add_argument(
+                "--locked", action=argparse.BooleanOptionalAction, default=None
+            )
+            p.add_argument("--budget", type=int)
+            p.add_argument("--retry", type=int)
             for opt in ("model", "effort", "speed", "provider", "role"):
                 p.add_argument("--" + opt)
     p = add("chat", "Discuss or plan with M01")
+    p.add_argument(
+        "--depth", choices=["Quick", "Standard", "Detailed"], default="Standard"
+    )
     p.add_argument("--resume", type=int)
     p.add_argument("--attach", action="append", type=Path, default=[])
     p.add_argument("--plan", action="store_true")

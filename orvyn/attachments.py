@@ -24,7 +24,17 @@ def path(key):
     require(re.fullmatch("[0-9a-f]{32,64}", key), "Invalid file ID.")
     folder = home() / "attachments"
     folder.mkdir(mode=0o700, exist_ok=True)
-    return folder / key
+    require(
+        not folder.is_symlink() and not folder.stat().st_mode & 0o077,
+        "Use private attachment storage.",
+    )
+    p = folder / key
+    require(
+        not p.is_symlink()
+        and (not p.exists() or (p.is_file() and p.stat().st_nlink == 1)),
+        "Unsafe attachment path.",
+    )
+    return p
 
 
 def info(db, key):
@@ -46,6 +56,7 @@ def begin(db, name, size, key=None):
         if key:
             item = info(db, key)
             require(item["name"] == name and item["size"] == size, "Resume mismatch.")
+            require(item["digest"] is None, "File already uploaded.")
             return item
         require(
             db.execute("SELECT coalesce(sum(size),0) FROM uploads").fetchone()[0] + size
@@ -66,6 +77,25 @@ def sha(p):
         return digest.hexdigest()
 
 
+def verify_prefix(db, key, offset, data):
+    item = info(db, key)
+    require(
+        not item["digest"]
+        and 0 < len(data) <= CHUNK
+        and 0 <= offset <= item["offset"] - len(data),
+        "Invalid resume range.",
+    )
+    with path(key).open("rb") as f:
+        f.seek(offset)
+        require(
+            f.read(len(data)) == data,
+            "Resume content mismatch. Select the original file.",
+        )
+    if offset + len(data) == item["offset"] == item["size"]:
+        return finish(db, key)
+    return item
+
+
 def append(db, key, offset, data):
     with write(db):
         item = info(db, key)
@@ -81,6 +111,13 @@ def append(db, key, offset, data):
             f.write(data)
         if p.stat().st_size < item["size"]:
             return info(db, key)
+    return finish(db, key)
+
+
+def finish(db, key):
+    item = info(db, key)
+    require(item["offset"] == item["size"] and not item["digest"], "Incomplete upload.")
+    p = path(key)
     digest = sha(p)
     with write(db):
         require(info(db, key)["digest"] is None, "Upload changed.")
@@ -152,7 +189,7 @@ def index(p, name):
             if name.endswith(".docx") and "word/document.xml" in names:
                 with z.open("word/document.xml") as f:
                     xml = f.read(65536).decode("utf8", "replace")
-                return unescape(re.sub("<[^>]*>", "", xml.replace("</w:p>", "\n")))[
+                return unescape(re.sub("<[^<>]*>", "", xml.replace("</w:p>", "\n")))[
                     :8192
                 ]
     elif name.endswith((".tar", ".tar.gz", ".tgz")):
@@ -201,6 +238,33 @@ def excerpts(db, keys):
 
     require(not sensitive(result), "Remove potential credentials before sharing.")
     return result
+
+
+def representation(item, offline):
+    name = item["name"].lower()
+    if is_image(item):
+        return "Metadata only" if offline else "Image input · compatible models only"
+    if name.endswith(".pdf"):
+        return "Metadata only · PDF pages unread"
+    if name.endswith(".docx"):
+        return "DOCX excerpt"
+    if name.endswith((".zip", ".tgz", ".tar", ".tar.gz", ".xlsx", ".pptx")):
+        return "Archive names only"
+    if item["digest"] and item["offset"]:
+        with path(item["digest"]).open("rb") as f:
+            if b"\0" in f.read(8192):
+                return "Metadata only · binary"
+    return "Text excerpt · up to 8 KiB"
+
+
+def describe(db, key, offline):
+    item = info(db, key)
+    return dict(
+        item,
+        kind=representation(item, offline)
+        if item["offset"] == item["size"] and item["digest"]
+        else "Incomplete or missing",
+    )
 
 
 def is_image(item):

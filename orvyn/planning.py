@@ -88,6 +88,7 @@ def snapshot(db, body, base, chat):
     cfg = config(db)
     last = latest(db)
     return {
+        "project": cfg["remote"],
         "base": base,
         "target": cfg["target"],
         "mode": cfg["mode"],
@@ -107,7 +108,14 @@ def snapshot(db, body, base, chat):
     }
 
 
-def propose(db, chat, body, parent=None):
+def revision_marker(db, chat):
+    row = db.execute(
+        "SELECT id,state FROM proposals WHERE chat=? ORDER BY id DESC LIMIT 1", (chat,)
+    ).fetchone()
+    return tuple(row) if row else (None, None)
+
+
+def propose(db, chat, body, parent=None, *, expected=None):
     cfg = config(db)
     base = git.head(cfg, cfg["target"])
     with write(db, lease=cfg["lease"]):
@@ -117,6 +125,11 @@ def propose(db, chat, body, parent=None):
             ).fetchone(),
             "Select an active conversation.",
         )
+        if expected is not None:
+            require(
+                expected == revision_marker(db, chat),
+                "The conversation has a newer decision. Review it before replanning.",
+            )
         validate(db, body)
         if parent:
             old = get(db, parent)
@@ -173,20 +186,24 @@ def review(db, n, digest, base):
         "Finish or close existing work.",
     )
     require(not context.held(db), "Context refresh pending.")
-    ops.check_stop(db)
+    ops.check_stop(db, "M01")
     for i, t in enumerate(body["tasks"]):
         ops.check_stop(db, t["worker"])
         ops.development(db, t["worker"], r["snapshot"]["previous"] + 1 + i)
     return r
 
 
-def approve(db, n, digest):
+def approve(db, n, digest, *, authorized=None):
     cfg = config(db)
     r = get(db, n)
+    with write(db, lease=cfg["lease"]):
+        review(db, n, digest, r["snapshot"]["base"])
     for key in r["snapshot"]["files"]:
         attachments.excerpts(db, [key])
     base = git.head(cfg, cfg["target"])
     with write(db, lease=cfg["lease"]):
+        if authorized:
+            authorized()
         r = review(db, n, digest, base)
         body = r["body"]
         revision = r["snapshot"]["previous"] + 1
@@ -253,11 +270,16 @@ def launch(db, task):
     p = json.loads(row["profile"])
     kind = p["provider"]
     require(not policy.local(config(db)) or kind == "ollama", "Offline project.")
+    chosen = profiles.effective(db, p)
+    if not chosen:
+        with write(db):
+            event(db, "model.unavailable", task_id=task, worker=row["slot"])
+        require(False, "No eligible approved model. Refresh models or replan.")
     args = SimpleNamespace(
         command="assign",
         worker=row["slot"],
         task=task,
-        model=p["model"],
+        model=chosen,
         codex=kind == "codex",
         managed=False,
         cloud=None,

@@ -111,7 +111,8 @@ def profile(db, slot):
         "budget": 0,
         "fallback": "",
     }
-    return ops.setting(db, "model_" + slot, default)
+    defaults = {"locked": True, "alternates": []} if slot != "M01" else {}
+    return defaults | ops.setting(db, "model_" + slot, default)
 
 
 def validate(db, slot, p):
@@ -141,6 +142,26 @@ def validate(db, slot, p):
         and 0 <= p["budget"] <= 100,
         "Invalid role, retry or usage limit.",
     )
+    if slot != "M01":
+        alternatives = p["alternates"]
+        require(
+            type(p["locked"]) is bool
+            and isinstance(alternatives, list)
+            and len(alternatives) <= 8
+            and all(isinstance(v, str) for v in alternatives)
+            and len(set(alternatives)) == len(alternatives)
+            and p["model"] not in alternatives,
+            "Supply up to eight distinct alternative model IDs.",
+        )
+        require(
+            not alternatives or p["provider"] == "codex",
+            "Ordered alternatives require local Codex.",
+        )
+        for candidate in alternatives:
+            require(
+                supported(catalog(db).get(candidate), p),
+                "Fallback model does not support requested settings.",
+            )
     model = p["model"]
     if kind == "manual" or (kind == "ssh" and model not in catalog(db)):
         providers.validate_model(model)
@@ -197,7 +218,9 @@ def preset(db, name, action):
             event(db, "preset." + action)
         return
     if name in custom:
-        return save(db, custom[name])
+        return save(
+            db, {slot: profile(db, slot) | p for slot, p in custom[name].items()}
+        )
     require(
         name in PRESETS and (name == "Fully offline") == policy.local(config(db)),
         "Preset incompatible with this project.",
@@ -257,24 +280,52 @@ def bound(db, task):
     return db.execute("SELECT * FROM assignments WHERE task=?", (task,)).fetchone()
 
 
+def supported(caps, p):
+    return bool(
+        caps
+        and p["effort"] in caps["efforts"]
+        and (p["speed"] == "default" or caps["fast"])
+    )
+
+
+def effective(db, p):
+    if p["provider"] != "codex":
+        return p["model"]
+    inventory = catalog(db)
+    candidates = [p["model"]]
+    if not p.get("locked", True):
+        candidates.extend(p.get("alternates", []))
+    for model in candidates:
+        if supported(inventory.get(model), p):
+            return model
+    return None
+
+
 def guard(db, t, slot, kind, model):
     row = bound(db, t["id"])
     if not row:
         return
     p = json.loads(row["profile"])
     require(
-        row["slot"] == slot and p["model"] == model and p["provider"] == kind,
+        row["slot"] == slot and effective(db, p) == model and p["provider"] == kind,
         "Use approved worker and provider.",
     )
     live = snapshot(db, slot)
     require(
         all(
-            live[k] == p[k]
-            for k in ("identity", "account", "permission", "threshold", "digest")
+            live[k] == p[k] for k in ("identity", "account", "permission", "threshold")
         ),
         "Account, policy or model changed. Review again.",
     )
     require(live["enabled"], "Worker disabled.")
+    if kind == "ollama":
+        require(
+            catalog(db).get(model, {}).get("digest") == p["digest"],
+            "Approved local model changed.",
+        )
+    if model != p["model"]:
+        require(not live.get("locked", True), "Model lock prevents substitution.")
+
     check_budget(db, slot, p)
     require(t["attempt"] <= p["retry"], "Approved retry limit reached.")
     return p

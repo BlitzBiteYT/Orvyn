@@ -362,7 +362,7 @@ def plan_text(db, t):
     return r["goal"] + "\n" + r["draft"]
 
 
-def brief(db, t):
+def brief(db, t, *, references=None):
     t = current(db, t["id"])
     require(
         t["state"] not in ("draft", "offered", *scheduler.FINISHED),
@@ -397,7 +397,7 @@ def brief(db, t):
     feedback = (
         ("Review feedback: " + t["review"] + "\n") if t["verdict"] == "CHANGES" else ""
     )
-    handoff += shared_files(db, t)
+    handoff += shared_files(db, t) if references is None else references
     scope = (
         f"Only implement {t['name']}. Paths: {t['paths']}\nAcceptance: {t['acceptance']}\n"
         if t["name"]
@@ -415,7 +415,16 @@ def shared_files(db, t):
     from . import attachments, profiles
 
     row = profiles.bound(db, t["id"])
-    return attachments.excerpts(db, json.loads(row["files"])) if row else ""
+    if not row:
+        return ""
+    p = json.loads(row["profile"])
+    return (
+        "Approved role · "
+        + p["role"]
+        + "\n"
+        + attachments.excerpts(db, json.loads(row["files"]))
+        + "\n"
+    )
 
 
 def choose(db, args, worker, *, remote=False):
@@ -558,6 +567,7 @@ def start(db, args):
         or policy.local(cfg)
     ) and t["attempt"]:
         branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{run[-6:]}"
+    references = shared_files(db, t)
     launch = bool(workspace or local)
     with launch_guard(run) if launch else nullcontext():
         with commit(db, cfg, t):
@@ -569,6 +579,15 @@ def start(db, args):
                 "Use assign or handoff for a registered worker.",
             )
             unique_cloud(db, run)
+            if args.profile and args.profile["model"] != args.model:
+                event(
+                    db,
+                    "model.fallback",
+                    task_id=t["id"],
+                    worker=args.worker,
+                    model=args.model,
+                    state="primary_unavailable",
+                )
             change(
                 db,
                 t,
@@ -598,7 +617,7 @@ def start(db, args):
             )
             if ollama:
                 db.execute("INSERT INTO local_models VALUES(?,?)", (run, digest))
-            prompt = brief(db, current(db, t["id"]))
+            prompt = brief(db, current(db, t["id"]), references=references)
             reserved = current(db, t["id"])
         if launch:
             try:
