@@ -22,7 +22,7 @@ if [ "$1" = exec ]; then
     fi
 else
     printf 'TEST TERMINAL • %s\\n' "$2"
-    exec cat
+    read -r unused
 fi
 """
 
@@ -81,11 +81,55 @@ class Terminal(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=5) as r:
             return json.load(r)
 
+    def test_worker_usage_snapshot(self):
+        def worker_reading():
+            data = self.frames()
+            return next(
+                row
+                for row in data["context"]["sessions"]
+                if row["worker"] == data["task"]["worker"]
+            )
+
+        session = worker_reading()
+        self.assertIsNone(session["percent"])
+        self.p.cli(
+            "context",
+            "sample",
+            session["worker"],
+            "--session",
+            session["session"],
+            "--run",
+            self.session,
+            "--used",
+            "64000",
+            "--window",
+            "128000",
+        )
+        reading = worker_reading()
+        self.assertEqual(reading["used"], 64000)
+        self.assertEqual(reading["window"], 128000)
+        self.assertEqual(reading["percent"], 50)
+
     def test_read_only_and_codex_adapter(self):
         p = self.p
         with self.assertRaises(HTTPError) as denied:
             urllib.request.urlopen(self.base + "frames")
         self.assertEqual(403, denied.exception.code)
+        for endpoint in (
+            "activity",
+            "history?days=1",
+            "commits",
+            "health",
+            "operations",
+            "playback",
+            "blob",
+            "diff",
+            "tree",
+            "changes",
+        ):
+            with self.assertRaises(HTTPError) as denied:
+                urllib.request.urlopen(self.base + endpoint, timeout=5)
+            self.assertEqual(denied.exception.code, 403)
         with self.assertRaises(HTTPError) as denied:
             urllib.request.urlopen(self.base + "frames", data=b"test")
         self.assertEqual(501, denied.exception.code)

@@ -41,7 +41,9 @@ def connection(host, mobile=False):
             proc.stdin.write(line)
             proc.stdin.flush()
             require(
-                select.select([proc.stdout], [], [], 210)[0],
+                select.select(
+                    [proc.stdout], [], [], 10 if action in ("screen", "share") else 210
+                )[0],
                 "No reply. Check inbox before retrying.",
             )
             try:
@@ -73,6 +75,10 @@ def work(args):
     action = params.pop("action")
     host = params.pop("host")
     params.pop("command")
+    if action == "share":
+        from .live import share
+
+        return share(args)
     if action in ("cloud", "bind", "sync"):
         from . import automation, git
 

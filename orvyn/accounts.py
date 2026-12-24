@@ -325,10 +325,16 @@ def request_usage(db, slot, timeout):
 
 def save_reading(db, slot, request, rows, error):
     if rows:
-        db.execute(
+        now = int(time.time())
+        changed = db.execute(
             "UPDATE members SET request=NULL,reading=?,observed=?,error=NULL WHERE request=? AND slot=?",
-            (json.dumps(validate_windows(rows)), int(time.time()), request, slot),
+            (json.dumps(validate_windows(rows)), now, request, slot),
         )
+        if changed.rowcount:
+            db.executemany(
+                "INSERT INTO samples(stamp,slot,kind,value) VALUES(?,?,?,?)",
+                [(now, slot, w["bucket"] + " " + w["window"], w["used"]) for w in rows],
+            )
     else:
         db.execute(
             "UPDATE members SET request=NULL,error=? WHERE request=? AND slot=?",

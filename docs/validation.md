@@ -1,3 +1,44 @@
+# Living Hub validation
+
+- Linux x86_64, headless Chromium, Python 3.12 and tmux. All 106 existing tests passed across four test groups, including the local Ollama check with smollm2:135m. The additional Living Hub browser test passed separately. After UI fixes, all six tests in `python -m unittest tests.test_living tests.test_dashboard -v` passed.
+- `PYTHONPATH=. python scripts/dashboard_gallery.py /tmp/orvyn-gallery` visited 17 pages on desktop and mobile, checked intermediate widths, opened the worker inspector, checked the general mirror, and exercised emergency and recovery holds. The standard gallery uses manual workers. It does not require live Codex accounts.
+- A separate disposable Parallel project exercised the 90% context flag with a 93.75% sample, a project stop, custom nicknames and accessories, pause and resume, drag, zoom and reset. The browser test used controlled frame responses to check the progress label, sensitive frame removal, motion preferences, safe text rendering and stop priority.
+- A local test provider drove real Codex CLI sessions in tmux. The inspector showed a real CLI edit and a separately authorized checkpoint comparison with signed green and red lines. The motion demo used scripted status transitions in the dashboard, including a team hold, session replacement and Relay handoff. Its silent H.264 MP4 decoded successfully at 1280 × 800, 24 fps, 600 frames. The gallery rendered 15 images in an offline Chromium context.
+
+The animation is a visual projection. It does not authenticate a worker's activity or confirm cancellation. Physical phones, Termux, live paid accounts, new remote hardware and non-Chromium browsers were not tested for this change. Reduced and full motion were exercised. Battery savings were not measured. See the [Living Hub guide](dashboard.md#living-hub).
+
+---
+
+# Codex Live validation
+
+See [Codex Live setup](dashboard.md#codex-live). No migration or additional browser dependencies are required.
+
+- Linux x86_64, Python 3.12, tmux and headless Chromium. The full suite ran in four groups with `ORVYN_TEST_MODEL=smollm2:135m`. All 105 tests in those groups passed. An additional relay expiry and filtering test passed separately, for 106 distinct tests. The local model check used Ollama. The targeted terminal and live tests were repeated after adding the optional standalone Codex launch.
+- The local run began with an empty dashboard, then discovered a newly launched W01. Codex CLI 0.172.0-alpha.2 displayed the startup screen but did not send the assignment to the loopback provider in the shared-server trial. With `--no-daemon`, the provider received the brief instruction and the dashboard displayed its scripted response. No production account was used.
+- The Codex Live gallery used dedicated interactive Codex processes attached to four manual assignments and an optional M01 in disposable workspaces. Scripted loopback responses exercised real CLI patch operations in two directories. Both files changed and the CLI rendered red deletions and green additions. Context and usage are sample readings. Chromium exercised grid, focus, selectable split, manager pinning, Usage navigation and phone widths. The 13 PNGs were checked in an offline HTML document and the ZIP passed an integrity check.
+- A separate installed wheel and a loopback OpenSSH server exercised the restricted key, claim, live screen transfer and disappearance after disconnect. The account check was simulated. Tests also rejected another worker’s key, a revoked binding, remote recording and stale frames. The gateway suppressed a sensitive frame with embedded formatting. A manually reported Cloud job displayed status without a CLI.
+- `scripts/dashboard_gallery.py` separately exercised all 16 views and nine terminal menu groups with the general mirror, saved presets, split selection, Git colors, playback, holds, and exclusion of unrelated manual shells from Codex Live.
+
+No physical Termux phone, separate remote machine, paid provider account or actual Cloud execution was tested for this change. Process inspection needs readable Linux /proc metadata. Sensitive-content detection is heuristic and sampling can miss short-lived output. Remote senders control their devices.
+
+---
+
+# Dashboard redesign validation
+
+See the [dashboard runbook](dashboard.md) for activation, rollback and the reproducible screenshot fixture.
+
+- Tested on Linux x86_64 with Python 3.12.14, Git 2.56.1, tmux 3.5a and Chromium 156.
+- All 101 tests passed with no skips in 315.558 seconds using `ORVYN_TEST_MODEL=smollm2:135m python -m unittest discover -v`. The local inference check used Ollama with the installed smollm2:135m model. The distribution test built local wheels and exercised a test signer, upgrades, migration and rollback.
+- The targeted dashboard, terminal, status-only and private-theme checks passed again after the final viewer edits. Ruff lint and formatting, JavaScript syntax and Git whitespace checks passed. A locally built wheel contained the current viewer assets and the new Python modules.
+- A disposable schema 6 database upgraded to 7, preserving the draft task and passing SQLite integrity checks. A status-only viewer denied ungranted event history, Git blobs, trees, playback and an invalid history range. Unauthenticated requests failed on each private endpoint.
+- Tests covered filtered Git paths, symlinks, sensitive screens, encrypted frame tampering, low-space refusal, recording deletion, missing readings, interval clipping, 40-column menus, real tmux, emergency stops, scheduling conflicts, crash recovery, backup restore and team context refresh.
+- Chromium selected all 16 views at 1366 and 390 pixels, checked additional widths of 320, 768 and 1920 pixels for horizontal overflow, opened task details, restored a preset and played recorded frames. The Changes page showed signed green additions and red deletions at both capture widths. The fixture captured four real local panes, an expanded pane, a context hold, a stop and a recovery hold. A separate tmux session exercised the main menu, nine submenus and Escape navigation.
+- The gallery contains 46 PNGs. The ZIP passed integrity checks. The self-contained HTML rendered all 46 images in an offline browser context. The project, manual context samples, account windows, example checkpoint and budget are disposable fixtures.
+
+Physical Termux devices, live Business telemetry, external backup destinations and other browsers were not exercised here. Sensitive-screen detection is heuristic. Keep sign-in and secret material out of mirrored panes. Historical durations describe observed task states and can include downtime. Snapshot comparisons use explicitly authorized immutable commits. Playback uses sampled screens and cannot reconstruct missed changes.
+
+---
+
 # Six-phase audit
 
 [Scope and remaining gaps](final-audit.md) · [Master plan](../MASTER_PLAN.md) · [Reproduction](#reproduction)
@@ -192,3 +233,32 @@ The CLI demo and tests use temporary repositories, local Git remotes and separat
 | Review | Check both verdicts, stale approvals, failing evidence and target ancestry. | Compare the M01 review with human review and host branch rules. |
 
 The viewer browser checks use a local Chromium instance at 390 and 1366 pixels with real tmux output and a test CLI. They are separate from the Python test suite. Live Codex calls, physical Android testing and unattended Cloud orchestration are outside this local validation.
+
+## Phase 7 owner workspace
+
+Linux validation used disposable Git repositories and separate private state directories. The 107 existing tests passed across four groups. All 11 workspace tests passed with the large upload enabled, for 118 total. To repeat with Chromium, Playwright, tmux, the existing test dependencies and a local cloud-disabled Ollama serving smollm2:135m, run
+
+```sh
+ORVYN_LARGE_UPLOAD=1 ORVYN_TEST_MODEL=smollm2:135m python -m unittest discover -v
+ruff check .
+ruff format --check .
+```
+
+The new tests cover authenticated access, origin and CSRF checks, link reuse, logout, model flags, presets, reserve activation, short vs completed browser holds, PIN rejection, tampering, replay, stale profiles, manual dispatch and stop priority. Upload tests include 500,000,000 bytes with an independent checksum, oversize rejection, resume, corruption, unsafe paths and credential screening. Existing coverage includes migrations, upgrade rollback, restore, crash holds, schedule conflicts, team context refresh, viewer and terminal behavior.
+
+A separate offline CLI chat returned a real Ollama response with smollm2:135m. This checks connectivity and the local model path only. The connected manager and screenshot walkthrough used a scripted Codex App Server and disposable worker process. The walkthrough included an edited revision with a worker attachment, approval and dispatch. The browser gallery and ten terminal views were captured in Chromium, with tmux screens rendered through xterm.js. No live paid Codex run, remote Business account, provider billing behavior, hardware passkey, Android device or Termux installation was validated. See [owner workspace limits](owner-workspace.md).
+
+### Phase 7 audit
+
+The follow-up audit covered the owner workflow and its interactions with master plan sections 4–6, 8–10, 14–16 and 19–22. The baseline was commit `331fe3c`. The development branch remains separate from main.
+
+| Area | Findings and verification |
+|---|---|
+| Approvals | A pending browser challenge could outlive the hub lease. Confirmation now rechecks lease, authorization and expiry at commit. Tests cover restart, logout, early release, replay, changed profiles, altered proposal content, emergency holds and delayed manager replies. A draft created before this audit needs a fresh revision to include the project binding. Existing approved tasks retain their frozen profiles. |
+| Controls | Authenticated stop and sign-out remain available during request throttling. Per-worker stops, context limits and local status are available in the owner interface. New proposal and model availability events route through the existing inbox. Audit entries identify browser-originated owner decisions and retain revision digests. |
+| Planning | Added slash commands, planning depth, template insertion, evidence-limited research, brainstorming, revision comparison and file provenance. A manager reply cannot replace an intervening owner decision. Reserve selection remains explicit. |
+| Worker routing | Added ordered, opt-in alternatives for local Codex, a default lock, capability checks and fallback events. Unit tests use a controlled catalog and verify ordering, refusal and locking. Remote tier enforcement remains unverified. |
+| Files | Resume compares existing bytes, refuses mismatched contents and handles interrupted finalization. Tests cover links, corruption, unsafe archive paths and the exact 500 MB boundary. Local and SSH dispatch prepare excerpts outside the database writer so large file reads cannot monopolize that lock. |
+| Compatibility | The original 107 tests passed in four groups of 24, 14, 31 and 38. All 17 workspace tests passed with the large upload enabled. The combined result was 124 passed with no skips. The suite includes Chromium approval, live tmux, restore, update rollback, scheduling, context and offline Ollama tests. Ruff checks and JavaScript syntax validation passed. |
+
+An additional offline project using cloud-disabled Ollama and smollm2:135m ran model discovery, the offline preset, local status and a Quick chat. The model returned a short response and no work was queued. This exercises the local path only. Connected tests use the scripted Codex fixture. Live Business accounts, actual Fast billing, remote model attestation, physical mobile devices and Termux remain unverified. The browser gesture and optional PIN do not provide hardware-backed user presence. The wider roadmap for multi-project coordination, autonomous debate and full document ingestion remains open.

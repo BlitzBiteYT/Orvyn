@@ -110,7 +110,13 @@ def validate_model(model):
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model), "Invalid model name.")
 
 
-def launch(repo, session, model, brief):
+def launch(repo, session, model, brief, *, no_daemon=False, profile=None):
+    flags = []
+    if profile:
+        if profile["effort"] != "default":
+            flags.extend(["-c", 'model_reasoning_effort="' + profile["effort"] + '"'])
+        if profile["speed"] == "fast":
+            flags.extend(["-c", 'service_tier="fast"'])
     path = home() / (session + ".txt")
     path.write_text(brief, encoding="utf8")
     # Multiple tmux arguments execute the program directly, without a shell.
@@ -133,6 +139,8 @@ def launch(repo, session, model, brief):
         model,
         "--sandbox",
         "workspace-write",
+        *flags,
+        *(["--no-daemon"] if no_daemon else []),
         f"Read your Orvyn brief in {path}. Work only on that task. Do not push or merge.",
     )
 

@@ -1,4 +1,4 @@
-"""Schemas 3–6. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–8. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -125,6 +125,14 @@ def migrate(db, shared):
             db.execute("""CREATE TABLE IF NOT EXISTS local_models(
                 run TEXT PRIMARY KEY REFERENCES attempts(run), digest TEXT NOT NULL)""")
             db.execute("PRAGMA user_version=6")
+        if version < 7:
+            for statement in SCHEMA7.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=7")
+        if version < 8:
+            for statement in SCHEMA8.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=8")
         db.commit()
     except BaseException:
         db.rollback()
@@ -195,4 +203,35 @@ CREATE TABLE IF NOT EXISTS notes(plan INTEGER PRIMARY KEY,feedback TEXT);
 CREATE INDEX IF NOT EXISTS event_actions ON events(action,seq);
 INSERT OR IGNORE INTO controls(run) SELECT run FROM attempts;
 INSERT OR IGNORE INTO audit SELECT seq,'legacy','{}' FROM events;
+"""
+
+
+SCHEMA7 = """
+CREATE TABLE IF NOT EXISTS samples(
+ id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, slot TEXT NOT NULL,
+ kind TEXT NOT NULL, value REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS samples_time ON samples(stamp);
+CREATE TABLE IF NOT EXISTS intervals(
+ id INTEGER PRIMARY KEY, task INTEGER NOT NULL, worker TEXT, state TEXT NOT NULL,
+ attempt INTEGER, started INTEGER NOT NULL, ended INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS current_interval ON intervals(task) WHERE ended IS NULL;
+CREATE TABLE IF NOT EXISTS recordings(
+ id TEXT PRIMARY KEY, slot TEXT NOT NULL, started INTEGER NOT NULL);
+"""
+
+SCHEMA8 = """
+CREATE TABLE IF NOT EXISTS conversations(
+ id INTEGER PRIMARY KEY, title TEXT NOT NULL, archived INTEGER DEFAULT 0, profile TEXT);
+CREATE TABLE IF NOT EXISTS messages(
+ id INTEGER PRIMARY KEY, chat INTEGER REFERENCES conversations, role TEXT, body TEXT,
+ metadata TEXT, stamp INTEGER DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS uploads(
+ id TEXT PRIMARY KEY, name TEXT, size INTEGER, digest TEXT, stamp INTEGER DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS proposals(
+ id INTEGER PRIMARY KEY, chat INTEGER REFERENCES conversations, parent INTEGER REFERENCES proposals,
+ body TEXT NOT NULL, snapshot TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+ revision INTEGER REFERENCES revisions, stamp INTEGER DEFAULT (strftime('%s','now')));
+CREATE TABLE IF NOT EXISTS assignments(
+ task INTEGER PRIMARY KEY REFERENCES plans, proposal INTEGER REFERENCES proposals,
+ slot TEXT NOT NULL, profile TEXT NOT NULL, files TEXT NOT NULL);
 """

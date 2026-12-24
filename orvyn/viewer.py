@@ -1,96 +1,166 @@
-"""Orvyn terminal mirror. Only explicit local tmux panes are readable."""
+"""Read-only assignment screens or explicitly selected general panes."""
 
 import hmac
 import json
 import re
 import secrets
+import sqlite3
 import subprocess
+import sys
+import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
+from . import live
 from .accounts import roster
-from .store import connect, require
+from .dashboard import Dashboard
+from .store import Problem, connect, require
 from .workflow import status
 
 
 def serve_view(db, args):
-    require(
-        not (args.status_only and args.panes),
-        "Select either a status page or terminal panes.",
-    )
     require(0 <= args.port <= 65535, "Invalid port.")
-    automatic = not args.panes and not args.status_only
-    if automatic:
-        local = [
-            t
-            for t in status(db)["tasks"]
-            if t["state"] == "running" and t["pane"] and t["source"] == "tmux"
-        ]
+    terminal = bool(args.terminal or args.panes)
+    automatic = not terminal and not args.status_only
+    require(
+        not (args.status_only and terminal)
+        and (automatic or not (args.codex or args.workers or args.attach)),
+        "Choose Codex, status-only or general terminal mode.",
+    )
+    require(not terminal or args.panes, "Specify panes such as W01=%0.")
+    require(re.fullmatch(r"[A-Za-z0-9_-]+", args.socket), "Invalid socket name")
+    wanted = set(args.workers or live.SLOTS)
+    fixed = {}
+    pins = {}
+    errors = (Problem, OSError, ValueError, subprocess.SubprocessError)
+    for spec in args.panes or args.attach:
+        require(re.fullmatch(r"[A-Za-z0-9_-]{1,24}=%[0-9]+", spec), "Expected SLOT=%ID")
+        slot, pane = spec.split("=")
         require(
-            local and args.socket == "orvyn",
-            "Supply W01=%0 or start a local Codex session.",
+            slot not in fixed and len(fixed) < 6 and (terminal or slot in wanted),
+            "Invalid or duplicate slot",
         )
-        args.panes = [t["worker"] + "=" + t["pane"] for t in local]
+        ident = live.identity(args.socket, pane, codex=automatic)[0]
+        fixed[slot] = (pane, ident)
 
-    def invalid(reason):
-        require(False, reason)
+    def sources(data):
+        if terminal:
+            return {k: ("Terminal", None, p) for k, p in fixed.items()}
+        if not automatic:
+            return {}
+        result = {}
+        if "M01" in fixed:
+            result["M01"] = ("Local", "manager", fixed["M01"])
+        for t in data["tasks"]:
+            slot = t["worker"]
+            if slot not in wanted or t["state"] != "running" or t["uncertain"]:
+                continue
+            if t["source"] == "tmux" and t["pane"]:
+                result[slot] = ("Local", t["run"], t["pane"])
+            elif (
+                t["source"] == "ssh"
+                and not data["offline"]
+                and not t.get("cloud")
+                and not t.get("provider_job")
+            ):
+                result[slot] = ("Remote", t["run"], None)
+            elif (
+                t["source"] == "manual"
+                and slot in fixed
+                and manual.get(slot) == t["run"]
+            ):
+                result[slot] = ("Local", t["run"], fixed[slot])
+        return result
 
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", args.socket):
-        invalid("Invalid socket name")
+    initial = status(db)
+    manual = {
+        t["worker"]: t["run"]
+        for t in initial["tasks"]
+        if t["state"] == "running" and t["source"] == "manual"
+    }
+    require(
+        terminal or fixed.keys() <= manual.keys() | {"M01"},
+        "Attach only a manager or an active manual assignment.",
+    )
+    selected = sources(initial)
 
-    def tmux(*cmd):
-        return subprocess.check_output(
-            ["tmux", "-L", args.socket, *cmd], timeout=2, stderr=subprocess.DEVNULL
-        ).decode("utf-8", "replace")
-
-    def info(pane):
-        meta = tmux(
-            "display-message",
-            "-p",
-            "-t",
-            pane,
-            "#{pid} #{start_time} #{pane_id} #{pane_pid} #{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} #{pane_dead}",
-        ).split()
-        if len(meta) != 10 or meta[2] != pane or meta[-1] != "0":
-            raise ValueError("Pane unavailable")
-        return meta[:4], list(map(int, meta[4:9]))
-
-    selected = {}
-    for spec in args.panes:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}=%[0-9]+", spec):
-            invalid("Expected a label and pane ID such as W01=%0")
-        name, pane = spec.split("=")
-        if name in selected or len(selected) >= 6:
-            invalid("Choose up to six unique names")
+    def snapshot(reader, name, source):
+        origin, run, pane = source
+        frame = {"name": name, "source": pane[0] if terminal else origin}
         try:
-            selected[name] = (pane, info(pane)[0])
-        except (OSError, ValueError, subprocess.SubprocessError):
-            invalid(f"Cannot read {pane}. Check tmux -L {args.socket} list-panes -a")
+            if origin == "Remote":
+                data = live.receive(reader, run)
+            elif isinstance(pane, tuple):
+                data = live.capture(args.socket, *pane, codex=automatic)
+            else:
+                old = pins.get((name, run))
+                if old is None:
+                    old = pins.setdefault(
+                        (name, run), live.identity("orvyn", pane, run)[0]
+                    )
+                data = live.capture("orvyn", pane, old, run)
+            if run and name != "M01":
+                require(
+                    reader.execute(
+                        "SELECT 1 FROM plans WHERE run=? AND worker=? AND state='running' AND uncertain=0",
+                        (run, name),
+                    ).fetchone(),
+                    "Assignment ended",
+                )
+            if "screen" in data:
+                frame["revision"] = hmac.digest(
+                    token.encode(), json.dumps([name, run, data]).encode(), "sha256"
+                ).hex()[:24]
+            return {**frame, **data}
+        except errors:
+            return frame
 
-    if automatic:
-        from .providers import pane_alive
+    def frames(reader, data):
+        active = sources(data)
+        for key in list(pins):
+            if key[0] not in active or active[key[0]][1] != key[1]:
+                pins.pop(key, None)
+        return [snapshot(reader, k, v) for k, v in sorted(active.items())]
 
-        for task in local:
-            require(
-                pane_alive(task["pane"], task["run"]), "Session no longer available."
-            )
+    dashboard = Dashboard(db, args)
+    require(set(args.record) <= selected.keys(), "Select a dedicated pane to record.")
+    require(
+        all(selected[k][0] != "Remote" for k in args.record),
+        "Remote shares are live only.",
+    )
+    from .recording import Capture
 
-    def snapshot(name, pane, original):
-        try:
-            ident, geo = info(pane)
-            if ident != original or geo[0] * geo[1] > 100000:
-                raise ValueError()
-            screen = tmux("capture-pane", "-p", "-e", "-t", pane)
-            if info(pane)[0] != original:
-                raise ValueError()
-            # Only printable cells, line breaks and SGR color/style sequences.
-            clean = "".join(
-                re.findall(r"\x1b\[[0-9:;]*m|[^\x00-\x09\x0b-\x1f\x7f-\x9f]+", screen)
-            )
-            return {"name": name, "source": pane, "geo": geo, "screen": clean}
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return {"name": name, "source": pane}
+    captures = {}
+
+    class Server(ThreadingHTTPServer):
+        last = 0
+
+        def service_actions(self):
+            if not captures or time.monotonic() - self.last < 0.8:
+                return
+            self.last = time.monotonic()
+            for slot, cap in list(captures.items()):
+                try:
+                    require(
+                        sources(status(db)).get(slot) == selected[slot],
+                        "Assignment changed",
+                    )
+                    data = snapshot(db, slot, selected[slot])
+                    if data.get("paused"):
+                        dashboard.warnings[slot] = "Recording paused · sensitive screen"
+                        cap.last = None
+                        continue
+                    require(data.get("geo"), "Disconnected")
+                    cap.append(data)
+                    dashboard.warnings.pop(slot, None)
+                except (Problem, OSError, ValueError, sqlite3.Error):
+                    captures.pop(slot, None)
+                    dashboard.warnings[slot] = (
+                        "Recording stopped · check pane and free space"
+                    )
+                    print(slot, dashboard.warnings[slot], file=sys.stderr, flush=True)
 
     root = Path(__file__).resolve().parent / "web"
     files = {
@@ -98,6 +168,10 @@ def serve_view(db, args):
         "/xterm.css": ("xterm.css", "text/css"),
         "/style.css": ("style.css", "text/css"),
         "/xterm.js": ("xterm.js", "text/javascript"),
+        "/pages.js": ("pages.js", "text/javascript"),
+        "/avatars.js": ("avatars.js", "text/javascript"),
+        "/living.js": ("living.js", "text/javascript"),
+        "/living.css": ("living.css", "text/css"),
         "/view.js": ("view.js", "text/javascript"),
     }
     token = secrets.token_urlsafe(32)
@@ -110,7 +184,19 @@ def serve_view(db, args):
             if self.path in files:
                 path, kind = files[self.path]
                 body = (root / path).read_bytes()
-            elif self.path == "/frames":
+            elif self.path.split("?")[0] in (
+                "/frames",
+                "/history",
+                "/activity",
+                "/operations",
+                "/health",
+                "/commits",
+                "/tree",
+                "/blob",
+                "/changes",
+                "/diff",
+                "/playback",
+            ):
                 if not hmac.compare_digest(
                     self.headers.get("Authorization", "").encode(),
                     ("Bearer " + token).encode(),
@@ -119,13 +205,80 @@ def serve_view(db, args):
                     return
                 kind = "application/json"
                 with closing(connect()) as reader:
+                    reader.execute("PRAGMA query_only=ON")
+                    if self.path != "/frames":
+                        try:
+                            url = urlsplit(self.path)
+                            data = dashboard.read(
+                                reader,
+                                url.path,
+                                dict(parse_qsl(url.query, max_num_fields=6)),
+                            )
+                            body = json.dumps(data).encode()
+                        except (
+                            Problem,
+                            ValueError,
+                            KeyError,
+                            OSError,
+                            sqlite3.Error,
+                            ImportError,
+                            subprocess.SubprocessError,
+                        ):
+                            self.send_error(403)
+                            return
+                        self.reply(kind, body)
+                        return
                     reader.execute("BEGIN")
                     data = status(reader)
+                    for row in data["tasks"]:
+                        approved = reader.execute(
+                            "SELECT profile FROM assignments WHERE task=?", (row["id"],)
+                        ).fetchone()
+                        if approved:
+                            profile = json.loads(approved[0])
+                            row["requested"] = " · ".join(
+                                [
+                                    profile["model"],
+                                    profile["effort"],
+                                    profile["speed"],
+                                    "requested",
+                                ]
+                            )
+                        row["cloud_status"] = bool(row.get("cloud"))
+                        proof = (
+                            reader.execute(
+                                "SELECT passed FROM checks WHERE id=? AND plan=?",
+                                (row["result"], row["id"]),
+                            ).fetchone()
+                            if row.get("result")
+                            else None
+                        )
+                        row["tests"] = bool(proof[0]) if proof else None
+                        row["approval_state"] = (
+                            "Plan pending"
+                            if row["state"] == "draft"
+                            else "Decision pending"
+                            if row.get("decision")
+                            else "Merge pending"
+                            if row["state"] == "reviewed"
+                            else "Merge approved"
+                            if row["state"] in ("authorized", "done")
+                            else "Closed"
+                            if row["state"] in ("rejected", "closed")
+                            else "Plan approved"
+                        )
                     members = roster(reader)
                     from .reporting import inbox, palette
 
-                    theme = palette(reader)
+                    theme = palette(reader, terminal=True)
                     notices = inbox(reader, "dashboard")
+                    reader.rollback()
+                    visible = frames(reader, data)
+                    seen = set(self.headers.get("X-Orvyn-Seen", "")[:160].split(","))
+                    for frame in visible:
+                        if frame.get("revision") in seen:
+                            del frame["screen"]
+                            frame["unchanged"] = True
                 t = data["task"] or {}
                 summary = {
                     k: t.get(k)
@@ -139,6 +292,7 @@ def serve_view(db, args):
                         "attempt",
                         "group",
                         "provider_job",
+                        "cloud_status",
                     )
                 }
                 # Never expose prompts, worktrees, evidence, tickets or provider references.
@@ -155,6 +309,9 @@ def serve_view(db, args):
                             "reason",
                             "uncertain",
                             "candidate",
+                            "tests",
+                            "approval_state",
+                            "requested",
                         )
                     }
                     for r in data["tasks"]
@@ -166,6 +323,9 @@ def serve_view(db, args):
                 )
                 body = json.dumps(
                     {
+                        "project": Path(data["repo"]).name,
+                        "recording": list(captures),
+                        "alerts": dashboard.warnings.copy(),
                         "task": summary,
                         "tasks": queue,
                         "mode": data["mode"],
@@ -174,12 +334,22 @@ def serve_view(db, args):
                         "theme": theme,
                         "inbox": notices,
                         "operations": data["operations"],
-                        "frames": [snapshot(n, *v) for n, v in selected.items()],
+                        "frames": visible,
+                        "view": "terminal"
+                        if terminal
+                        else "codex"
+                        if automatic
+                        else "status",
+                        "slots": sorted(wanted),
+                        "landing": args.codex,
                     }
                 ).encode()
             else:
                 self.send_error(404)
                 return
+            self.reply(kind, body)
+
+        def reply(self, kind, body):
             self.send_response(200)
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -196,7 +366,10 @@ def serve_view(db, args):
             except (BrokenPipeError, ConnectionResetError):
                 return
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Viewer) as server:
+    with Server(("127.0.0.1", args.port), Viewer) as server:
+        for slot in dict.fromkeys(args.record):
+            captures[slot] = Capture(db, slot)
+            print("Recording", slot, captures[slot].rid, file=sys.stderr, flush=True)
         print("Read-only link. Keep private. Stop with Ctrl+C.", flush=True)
         print(f"http://127.0.0.1:{server.server_port}/#{token}", flush=True)
         try:

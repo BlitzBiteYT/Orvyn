@@ -362,7 +362,7 @@ def plan_text(db, t):
     return r["goal"] + "\n" + r["draft"]
 
 
-def brief(db, t):
+def brief(db, t, *, references=None):
     t = current(db, t["id"])
     require(
         t["state"] not in ("draft", "offered", *scheduler.FINISHED),
@@ -397,6 +397,7 @@ def brief(db, t):
     feedback = (
         ("Review feedback: " + t["review"] + "\n") if t["verdict"] == "CHANGES" else ""
     )
+    handoff += shared_files(db, t) if references is None else references
     scope = (
         f"Only implement {t['name']}. Paths: {t['paths']}\nAcceptance: {t['acceptance']}\n"
         if t["name"]
@@ -410,7 +411,23 @@ def brief(db, t):
     )
 
 
-def choose(db, args, worker):
+def shared_files(db, t):
+    from . import attachments, profiles
+
+    row = profiles.bound(db, t["id"])
+    if not row:
+        return ""
+    p = json.loads(row["profile"])
+    return (
+        "Approved role · "
+        + p["role"]
+        + "\n"
+        + attachments.excerpts(db, json.loads(row["files"]))
+        + "\n"
+    )
+
+
+def choose(db, args, worker, *, remote=False):
     if config(db)["mode"] == "relay":
         # Called under the writer. A new manager cannot pass its own
         # transaction until the worker reservation is visible.
@@ -424,6 +441,22 @@ def choose(db, args, worker):
     ops.check_stop(db, worker)
     t = current(db, scheduler.eligible(db, requested, worker))
     ops.gate(db, worker, t["id"])
+    from .profiles import guard
+
+    kind = (
+        "ssh"
+        if remote
+        else "codex"
+        if getattr(args, "codex", False)
+        else "ollama"
+        if getattr(args, "ollama", False)
+        else "managed"
+        if getattr(args, "managed", False)
+        else "cloud"
+        if getattr(args, "cloud", None) is not None
+        else "manual"
+    )
+    args.profile = guard(db, t, worker, kind, args.model)
     windows.validate_launch(db, args, t)
     return t
 
@@ -461,6 +494,8 @@ def launch_guard(run):
 
 
 def start(db, args):
+    no_daemon = getattr(args, "no_daemon", False)
+    require(not no_daemon or args.codex, "Use --no-daemon with --codex.")
     with write(db):
         cfg = config(db)
         t = choose(db, args, args.worker)
@@ -481,6 +516,8 @@ def start(db, args):
         from .local import model_digest
 
         digest = model_digest(args.model)
+    if ollama and args.profile:
+        require(args.profile["digest"] == digest, "Model changed.")
     local = args.codex
     source = (
         "managed"
@@ -508,7 +545,7 @@ def start(db, args):
             shutil.which("tmux") and shutil.which("codex"),
             "Install tmux and Codex CLI.",
         )
-        if not parallel(cfg):
+        if not parallel(cfg) and not args.profile:
             git.clean_at(cfg["repo"], start_sha)
             require(
                 git.git(cfg["repo"], "branch", "--show-current") == t["branch"],
@@ -516,14 +553,21 @@ def start(db, args):
             )
     workspace = (
         str(home() / ("work-" + run))
-        if (parallel(cfg) and source != "cloud") or args.managed or policy.local(cfg)
+        if ((parallel(cfg) or args.profile) and source != "cloud")
+        or args.managed
+        or policy.local(cfg)
         else None
     )
     branch = t["branch"]
-    if (parallel(cfg) or args.managed or args.cloud == "" or policy.local(cfg)) and t[
-        "attempt"
-    ]:
+    if (
+        parallel(cfg)
+        or args.profile
+        or args.managed
+        or args.cloud == ""
+        or policy.local(cfg)
+    ) and t["attempt"]:
         branch = f"orvyn/t{t['id']}-a{t['attempt'] + 1}-{run[-6:]}"
+    references = shared_files(db, t)
     launch = bool(workspace or local)
     with launch_guard(run) if launch else nullcontext():
         with commit(db, cfg, t):
@@ -535,6 +579,15 @@ def start(db, args):
                 "Use assign or handoff for a registered worker.",
             )
             unique_cloud(db, run)
+            if args.profile and args.profile["model"] != args.model:
+                event(
+                    db,
+                    "model.fallback",
+                    task_id=t["id"],
+                    worker=args.worker,
+                    model=args.model,
+                    state="primary_unavailable",
+                )
             change(
                 db,
                 t,
@@ -564,7 +617,7 @@ def start(db, args):
             )
             if ollama:
                 db.execute("INSERT INTO local_models VALUES(?,?)", (run, digest))
-            prompt = brief(db, current(db, t["id"]))
+            prompt = brief(db, current(db, t["id"]), references=references)
             reserved = current(db, t["id"])
         if launch:
             try:
@@ -583,7 +636,14 @@ def start(db, args):
                     require(not context.held(db), "Context hold.")
                     require(reserved["state"] == "launching", "Launch cancelled.")
                 pane = (
-                    providers.launch(workspace or cfg["repo"], run, args.model, prompt)
+                    providers.launch(
+                        workspace or cfg["repo"],
+                        run,
+                        args.model,
+                        prompt,
+                        no_daemon=no_daemon,
+                        **({"profile": args.profile} if args.profile else {}),
+                    )
                     if local
                     else None
                 )
@@ -603,7 +663,7 @@ def start(db, args):
     if hasattr(args, "occurrence"):
         return run
     if local:
-        return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch {args.worker}={pane}"
+        return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch --workers {args.worker}"
     return f"Registered {source} attempt {run}. Operator manages execution.\nWorkspace: {workspace or 'operator'}\n{prompt}"
 
 

@@ -36,6 +36,15 @@ def main():
                 return 0
             try:
                 message = json.loads(line, object_pairs_hook=unique_fields)
+                if (
+                    not mobile
+                    and isinstance(message, dict)
+                    and message.get("action") == "share"
+                ):
+                    from .live import serve
+
+                    serve(db, sys.argv[2], message)
+                    return 0
                 if mobile:
                     from .access import control
 

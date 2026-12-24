@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 6
+        db.execute("PRAGMA user_version").fetchone()[0] == 8
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -126,6 +126,8 @@ def export(db, path):
         # Keep seat and workflow history, revoke all logins and outstanding capabilities.
         copy.executescript("""
           UPDATE hub SET lease=NULL;
+          DELETE FROM recordings;
+          DELETE FROM samples;
           DELETE FROM devices;
           DELETE FROM plugins;
           DELETE FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%';
@@ -331,12 +333,16 @@ def restore(a):
         with closing(sqlite3.connect(path, isolation_level=None)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
-            if header == LEGACY:
+            if header == LEGACY or db.execute("PRAGMA user_version").fetchone()[0] in (
+                6,
+                7,
+            ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
-                    db.execute("PRAGMA user_version").fetchone()[0] == 5,
+                    db.execute("PRAGMA user_version").fetchone()[0]
+                    in ((5,) if header == LEGACY else (6, 7)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)

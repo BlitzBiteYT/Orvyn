@@ -4,6 +4,10 @@
 
 This branch builds Orvyn 0.6.0.dev0. No package has been published by this work. Do not assume that the name on a package index identifies this project. Verify the source commit or artifact digest through an independent trusted channel. Keep the installer, tools directory, code and public key under owner control, outside worker checkouts.
 
+## Dashboard review branch
+
+See [installation, migration and rollback](dashboard.md) for schema 8. Encrypted playback and recording require the backup extra. All viewer assets ship in the package. The browser needs no build step.
+
 ## Choose an installation
 
 Use Python 3.10+ with venv and pip, Git 2.38+ and a POSIX filesystem. The Python core has no required third-party packages. For a source build, provision setuptools 77.0.3+ and wheel in advance. Install cryptography 42+ for encrypted backups and update verification. Install zone data for schedules, tmux for mirroring, OpenSSH for paired devices and the relevant CLIs for optional integrations.
@@ -59,8 +63,8 @@ Duplicate JSON keys are rejected. The JSON envelope has exactly `signed` and `si
     "project": "BlitzBiteYT/Orvyn",
     "version": "0.6.1",
     "python": "3.10",
-    "from_schema": 6,
-    "to_schema": 6,
+    "from_schema": 7,
+    "to_schema": 7,
     "notes": "Describe changes, risks and recovery.",
     "sha256": "<64 lowercase hexadecimal digits of the wheel digest>"
   },

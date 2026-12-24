@@ -1,0 +1,708 @@
+#living {
+  --ink: #0b0b0c;
+  --fg: #f8f8f8;
+  --edge: #2a2a2b;
+  background: var(--ink);
+  color: var(--fg);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  overflow: hidden;
+  margin: 22px 0;
+  container-type: inline-size;
+}
+#living:fullscreen,
+#living.expanded {
+  margin: 0;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  border-radius: 0;
+  overflow: auto;
+}
+#living button,
+#living select,
+#living input {
+  background: #161617;
+  color: #eee;
+  border: 1px solid #363637;
+  min-width: 0;
+}
+#living button:hover {
+  background: #262628;
+}
+#living button:focus-visible {
+  outline: 2px solid white;
+}
+.lhTools,
+#lhFoot,
+.lhZoom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lhTools,
+#lhFoot {
+  padding: 14px 20px;
+  flex-wrap: wrap;
+}
+.lhTools {
+  border-bottom: 1px solid var(--edge);
+}
+#lhTitle {
+  font-size: 17px;
+  letter-spacing: -0.4px;
+}
+#lhOnline {
+  margin-right: auto;
+  color: #ccc;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+#lhOnline:before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 9px #fffa;
+}
+#lhFoot {
+  border-top: 1px solid var(--edge);
+  color: #bcbcbc;
+  font: 12px monospace;
+  gap: 14px;
+}
+#lhFoot progress {
+  width: 130px;
+  height: 6px;
+  accent-color: white;
+}
+#lhSync {
+  margin-left: auto;
+}
+#lhField {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  touch-action: pan-y;
+  user-select: none;
+  height: clamp(625px, 69vh, 940px);
+  background:
+    radial-gradient(ellipse at center, #ffffff09, transparent 70%),
+    radial-gradient(#ffffff10 0.85px, transparent 1px) center/19px 19px,
+    #080809;
+}
+#living:is(:fullscreen, .expanded) #lhField {
+  height: calc(100dvh - 110px);
+  min-height: 530px;
+}
+#lhWorld,
+#lhWires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#lhWires {
+  pointer-events: none;
+  stroke: #4c4c50;
+}
+#lhWires .lhTube {
+  stroke: #080809;
+  stroke-width: 9;
+}
+#lhWires .lhLine {
+  stroke-width: 2.5;
+}
+#lhWires .broken .lhLine {
+  stroke-dasharray: 4 8;
+}
+#lhWires .flow .lhLine {
+  stroke: #939395;
+}
+#lhWires .pulse .lhLine {
+  stroke: white;
+}
+#lhWires circle {
+  stroke: none;
+  fill: white;
+  filter: drop-shadow(0 0 4px white);
+}
+#lhCore,
+.lhBot {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  text-align: center;
+}
+#lhCore {
+  top: 47.5%;
+  left: 50%;
+  width: clamp(128px, 14cqw, 175px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(#222, #0e0e0f 70%);
+  border: 1px solid #777;
+  box-shadow:
+    0 0 45px #ffffff19,
+    inset 0 0 25px #ffffff09;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+#lhCore svg {
+  width: 30%;
+  height: 30%;
+  filter: drop-shadow(0 0 10px #fff6);
+  animation: lhBeat calc(3s / var(--speed)) ease-in-out infinite;
+}
+#lhCore b {
+  letter-spacing: 0.19em;
+  font-size: 16px;
+  padding-left: 0.19em;
+}
+#lhMode {
+  font: 10px monospace;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  color: #aaa;
+}
+.lhOrbit {
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+  background: conic-gradient(
+    #fff 0deg 38deg,
+    #ffffff27 38deg 80deg,
+    transparent 80deg 90deg,
+    #aaa 90deg 108deg,
+    #ffffff24 108deg 244deg,
+    transparent 244deg 254deg,
+    #fff 254deg 265deg,
+    #ffffff29 265deg
+  );
+  mask: radial-gradient(
+    closest-side,
+    transparent calc(100% - 3px),
+    black calc(100% - 2px)
+  );
+  animation: lhTurn calc(15s / var(--speed)) linear infinite;
+}
+.lhOrbit.inner {
+  inset: -19px;
+  background: repeating-conic-gradient(
+    #ffffff65 0deg 1deg,
+    transparent 1deg 5deg
+  );
+  animation-duration: calc(40s / var(--speed));
+  animation-direction: reverse;
+}
+#living.simple .lhOrbit {
+  display: none;
+}
+#living .lhBot,
+#living .lhBot:hover {
+  width: clamp(105px, 11cqw, 141px);
+  height: clamp(105px, 11cqw, 141px);
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  touch-action: none;
+  display: block;
+  overflow: visible;
+}
+#living .lhBot:active {
+  cursor: grabbing;
+  z-index: 3;
+}
+.lhFace,
+.lhDrawing,
+.lhArt {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.lhFace {
+  position: relative;
+  transition: transform 0.24s;
+}
+.lhBot:hover .lhFace {
+  transform: translateY(-4px) scale(1.05);
+}
+.lhArt {
+  stroke: #080809;
+  stroke-width: 3;
+  overflow: visible;
+}
+.lhHead,
+.lhEyes,
+.lhFloat,
+.lhHand,
+.lhLens {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.lhHead {
+  animation: lhTilt calc(7s / var(--speed)) ease-in-out var(--delay) infinite;
+}
+.lhFloat {
+  animation: lhFloat calc(3.8s / var(--speed)) ease-in-out var(--delay) infinite;
+}
+.lhEyes {
+  animation: lhBlink calc(5s / var(--speed)) var(--delay) infinite;
+}
+.lhLook {
+  animation: lhLook calc(6s / var(--speed)) var(--delay) infinite;
+}
+.lhBot[data-slot="W03"] .lhHead {
+  animation-direction: reverse;
+}
+.lhMark {
+  position: absolute;
+  top: 8%;
+  right: -10%;
+  font: bold 17px monospace;
+  letter-spacing: 2px;
+  text-shadow: 0 0 5px black;
+  animation: lhFloat calc(2s / var(--speed)) var(--delay) infinite;
+}
+.lhBot.busy .lhMark {
+  animation: lhDots calc(1.7s / var(--speed)) var(--delay) infinite;
+}
+.lhSleep,
+.lhError,
+.lhLens,
+.lhKeys,
+.lhScan,
+.lhBot[data-state="Reserve"] .lhEyes,
+.lhBot[data-state="Failed"] :is(.lhEyes, .lhMouth) {
+  display: none;
+}
+.lhBot[data-state="Reserve"] .lhSleep,
+.lhBot[data-state="Failed"] .lhError,
+.lhBot[data-state="Coding"] .lhKeys,
+.lhBot[data-state="Reviewing"] .lhLens,
+.lhBot[data-state="Reading"] .lhScan {
+  display: block;
+}
+.lhBot[data-state="Reserve"] .lhDrawing,
+.lhBot[data-state="Disconnected"] .lhDrawing,
+.lhBot.locked .lhDrawing {
+  opacity: 0.6;
+}
+.lhBot.busy .lhHand {
+  animation: lhType calc(0.9s / var(--speed)) ease-in-out infinite alternate;
+}
+.lhBot.busy .second {
+  animation-direction: alternate-reverse;
+}
+.lhBot[data-state="Coding"] .lhHand {
+  animation-duration: calc(0.19s / var(--speed));
+}
+.lhBot[data-state="Reading"] .lhScan {
+  animation: lhScan 1s ease-in-out infinite alternate;
+}
+.lhBot[data-state="Reviewing"] .lhLens {
+  animation: lhLook 2s ease-in-out infinite;
+}
+.lhBot[data-state="Failed"] .lhHead {
+  animation: lhShake 3s infinite;
+}
+.lhBot.success .lhFloat {
+  animation: lhBounce 0.6s ease-in-out 2;
+}
+.lhBot.flag .lhFace:before,
+.lhBot.refresh .lhFace:before,
+.lhBot[data-state="Testing"] .lhFace:before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 1px solid white;
+  animation: lhPulse 2s ease-out infinite;
+}
+.lhBot.refresh .lhFace:before,
+.lhBot[data-state="Testing"] .lhFace:before {
+  border: 3px solid #444;
+  border-top-color: white;
+  animation: lhTurn 1.2s linear infinite;
+}
+.lhBot .lhLabel,
+.lhTask,
+.lhMeters {
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  width: max-content;
+  max-width: 28cqw;
+  background: #0a0a0b;
+  border-radius: 7px;
+}
+.lhLabel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 3px 6px;
+}
+.lhLabel b,
+.lhTask,
+.lhMeters {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lhLabel b {
+  font-size: 15px;
+  letter-spacing: -0.25px;
+}
+.lhLabel span {
+  padding: 3px 7px;
+  border: 1px solid #454545;
+  border-radius: 30px;
+  font: 11px Arial;
+  color: #ccc;
+}
+.lhBot.busy .lhLabel span {
+  background: #eee;
+  color: #121212;
+  border-color: #eee;
+}
+.lhTask {
+  color: #c0c0c0;
+  font-size: 13px;
+  padding: 1px 5px;
+}
+.lhMeters {
+  font: 11px monospace;
+  color: #999;
+  padding: 4px 5px;
+}
+.lhMeters:empty {
+  display: none;
+}
+.lhZoom {
+  position: absolute;
+  bottom: 12px;
+  right: 13px;
+  gap: 3px;
+}
+.lhZoom button {
+  padding: 6px 10px;
+  font: 13px monospace;
+}
+#lhDialog {
+  margin: auto;
+  max-height: 90dvh;
+  width: min(610px, 94vw);
+  background: #101011;
+  border-color: #3a3a3a;
+  color: white;
+  overscroll-behavior: contain;
+}
+#lhDialog p,
+#lhDialog small,
+#lhDialog code {
+  color: #bbb;
+}
+#lhClose {
+  float: right;
+}
+#lhDetails h2 {
+  margin-right: 74px;
+}
+#lhDetails button,
+#lhDetails small {
+  margin: 5px;
+}
+#lhDetails .line {
+  justify-content: space-between;
+}
+#lhDetails input {
+  padding: 9px;
+  border-radius: 7px;
+  width: 52%;
+}
+#lhSample {
+  height: 115px;
+  width: 115px;
+  margin: auto;
+}
+#lhScreen {
+  max-height: 38vh;
+  overflow: auto;
+}
+#lhScreen .xterm {
+  width: max-content;
+}
+#living.still *,
+#living.still *:before,
+.lhBot.locked * {
+  animation-play-state: paused !important;
+  transition: none;
+}
+#living.still #lhWires circle,
+#living.battery .lhOrbit.inner {
+  display: none;
+}
+#living.battery .lhArt * {
+  animation-timing-function: steps(8);
+}
+#lhField.panning {
+  touch-action: none;
+  cursor: move;
+}
+@keyframes lhBeat {
+  50% {
+    transform: scale(1.11);
+    opacity: 0.83;
+  }
+}
+@keyframes lhTurn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes lhFloat {
+  50% {
+    transform: translateY(-6px);
+  }
+}
+@keyframes lhTilt {
+  25% {
+    transform: rotate(-5deg);
+  }
+  60% {
+    transform: rotate(4deg);
+  }
+}
+@keyframes lhBlink {
+  0%,
+  43%,
+  47%,
+  100% {
+    transform: scaleY(1);
+  }
+  45% {
+    transform: scaleY(0.07);
+  }
+}
+@keyframes lhLook {
+  0%,
+  30%,
+  100% {
+    transform: translateX(0);
+  }
+  40%,
+  60% {
+    transform: translateX(4px);
+  }
+  72%,
+  90% {
+    transform: translateX(-4px);
+  }
+}
+@keyframes lhType {
+  to {
+    transform: translateY(5px) rotate(12deg);
+  }
+}
+@keyframes lhScan {
+  from {
+    transform: translateY(-12px);
+  }
+  to {
+    transform: translateY(12px);
+  }
+}
+@keyframes lhDots {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-5px);
+  }
+}
+@keyframes lhShake {
+  5%,
+  15% {
+    transform: rotate(-9deg);
+  }
+  10%,
+  20% {
+    transform: rotate(9deg);
+  }
+  0%,
+  25%,
+  100% {
+    transform: none;
+  }
+}
+@keyframes lhBounce {
+  50% {
+    transform: translateY(-17px) scale(1.09);
+  }
+}
+@keyframes lhPulse {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+@container (max-width:680px) {
+  #lhField,
+  #living:fullscreen #lhField {
+    height: 740px;
+  }
+  #living .lhBot {
+    width: 87px;
+    height: 87px;
+  }
+  #lhCore {
+    width: 108px;
+  }
+  #lhCore b {
+    font-size: 13px;
+  }
+  .lhBot .lhLabel,
+  .lhTask,
+  .lhMeters {
+    max-width: 41cqw;
+  }
+  .lhLabel {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .lhLabel b {
+    font-size: 13px;
+  }
+  .lhTask {
+    font-size: 11px;
+  }
+  .lhMeters {
+    font-size: 10px;
+  }
+  .lhTools,
+  #lhFoot {
+    padding: 10px;
+    gap: 6px;
+  }
+  .lhTools button {
+    padding: 7px;
+  }
+  #lhOnline {
+    font-size: 11px;
+  }
+  #lhSync {
+    margin: 0;
+    width: 100%;
+  }
+  .lhZoom {
+    bottom: 6px;
+    right: 6px;
+  }
+  .lhZoom button {
+    padding: 6px;
+  }
+  #lhTitle {
+    font-size: 14px;
+  }
+}
+#lhDetails .patch:empty {
+  display: none;
+}
+#lhDetails .patch {
+  max-height: 33vh;
+  overflow: auto;
+}
+#lhDialog .line {
+  padding: 7px 0;
+}
+#lhDialog h3 {
+  margin: 14px 0 4px;
+}
+#lhDialog #lhSample {
+  height: 90px;
+  width: 90px;
+}
+#lhField:has(.lhBot:active) {
+  touch-action: none;
+}
+.lhBot[data-state="Waiting for team"] .lhLook,
+.lhBot[data-state="Waiting"] .lhLook {
+  animation: none;
+  transform: translateX(5px);
+}
+.lhBot:is([data-slot="W02"], [data-slot="W04"]):is(
+    [data-state="Waiting for team"],
+    [data-state="Waiting"]
+  )
+  .lhLook {
+  transform: translateX(-5px);
+}
+.lhBot[data-state="Completed"] .lhMouth {
+  transform: scaleY(1.6);
+  transform-box: fill-box;
+  transform-origin: top;
+}
+#lhWires .flow .lhLine {
+  stroke-dasharray: 16 2;
+  animation: lhStream calc(5s / var(--speed)) linear infinite;
+}
+@keyframes lhStream {
+  to {
+    stroke-dashoffset: -90;
+  }
+}
+@container (max-width:680px) {
+  .lhBot .lhMeters {
+    font-size: 0;
+    padding: 1px 3px;
+  }
+  .lhBot .lhMeters:after {
+    content: attr(data-short);
+    font: 11px monospace;
+  }
+  #lhField {
+    touch-action: none;
+  }
+  #lhDialog .line {
+    font-size: 12px;
+  }
+  #lhDialog select {
+    max-width: 57%;
+  }
+}
+#living.overview #lhField:not(.panning) {
+  touch-action: pan-y;
+}
+.lhBot[data-state="Reserve"] .lhDrawing,
+.lhBot[data-state="Disconnected"] .lhDrawing,
+.lhBot.locked .lhDrawing {
+  background: radial-gradient(circle, #090909 0 47%, transparent 48%);
+  opacity: 1;
+  filter: brightness(0.66);
+}
+#lhDialog {
+  max-width: 94vw;
+}
+#lhDialog:has(#lhScreen .xterm) {
+  width: min(750px, 94vw);
+}
+#living .lhBot {
+  outline-offset: 4px;
+}
+#lhDialog #lhClose {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}

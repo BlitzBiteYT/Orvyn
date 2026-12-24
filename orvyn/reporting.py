@@ -15,6 +15,8 @@ TOPICS = ("approval", "blocked", "failure", "exhausted", "refresh", "completion"
 CHANNELS = ("terminal", "dashboard", "android", "discord", "telegram")
 ROUTING = {
     "draft": "approval",
+    "proposal.created": "approval",
+    "model.unavailable": "blocked",
     "change.requested": "approval",
     "submitted": "approval",
     "reviewed": "approval",
@@ -148,6 +150,9 @@ def log(db, seq, action, task, details):
         action.startswith(
             (
                 "stop.",
+                "approval.",
+                "proposal.",
+                "model.",
                 "permission.",
                 "plugin.",
                 "update.",
@@ -183,6 +188,10 @@ def log(db, seq, action, task, details):
             "plugin",
             "attempt",
             "revision",
+            "number",
+            "digest",
+            "effort",
+            "speed",
             "schedule",
             "priority",
             "decision",
@@ -242,7 +251,7 @@ def log(db, seq, action, task, details):
     if action != "draft":
         # Keep distinct approvals and stop scopes visible within the grouping interval.
         ref += " · " + action
-        for key in ("worker", "schedule", "decision"):
+        for key in ("worker", "schedule", "decision", "number"):
             value = details.get(key)
             if type(value) == int or (
                 isinstance(value, str) and re.fullmatch(r"(?:all|[WRM][0-9]{2})", value)

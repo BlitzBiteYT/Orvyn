@@ -149,11 +149,14 @@ def offer(db, args):
             cancel(db, args.task)
             return "Offer cancelled."
         cfg = config(db)
-        t = workflow.choose(db, args, args.slot)
+        t = workflow.choose(db, args, args.slot, remote=True)
         recipient = member(db, args.slot)
     start = workflow.verify_start(cfg, t)
     with workflow.commit(db, cfg, t):
-        require(workflow.choose(db, args, args.slot)["id"] == t["id"], "Queue changed.")
+        require(
+            workflow.choose(db, args, args.slot, remote=True)["id"] == t["id"],
+            "Queue changed.",
+        )
         m = member(db, args.slot)
         require(m["binding"] == recipient["binding"], "Recipient changed.")
         require(
@@ -206,7 +209,7 @@ def offer(db, args):
     )
 
 
-def handoff_context(db, t):
+def handoff_context(db, t, references):
     check = db.execute(
         "SELECT passed,source,command FROM checks WHERE plan=? AND sha=? ORDER BY id DESC LIMIT 1",
         (t["id"], t["checkpoint"]),
@@ -219,7 +222,7 @@ def handoff_context(db, t):
         "acceptance": t["acceptance"],
         "revision": t["revision"],
         "target_sha": t["target_sha"],
-        "plan": workflow.plan_text(db, t),
+        "plan": workflow.plan_text(db, t) + "\n" + references,
         "base": t["base"],
         "checkpoint": t["checkpoint"],
         "previous_branch": t["branch"],
@@ -264,7 +267,10 @@ def claim(db, t, m, msg):
             json.loads(row["context"])["expires"] > time.time(), "Offer window expired."
         )
     require(not t["stale"] and not t["decision"], "Task blocked.")
-    context = handoff_context(db, t)
+    from .profiles import guard
+
+    guard(db, t, slot, "ssh", row["model"])
+    context = handoff_context(db, t, msg["_references"])
     run = "relay-" + uuid.uuid4().hex
     db.execute(
         "UPDATE offers SET state='claimed',run=?,context=? WHERE ticket=?",
@@ -305,7 +311,22 @@ def claim(db, t, m, msg):
 
 def active_brief(db, t, m):
     row = shared_attempt(db, t, m, t["run"])
+    from .profiles import bound
+
+    assignment = bound(db, t["id"])
+    requested = {}
+    if assignment:
+        p = json.loads(assignment["profile"])
+        requested = {
+            "requested": {
+                "model": p["model"],
+                "effort": p["effort"],
+                "speed": p["speed"],
+                "verified": False,
+            }
+        }
     return {
+        **requested,
         "task": t["id"],
         "state": t["state"],
         "worker": m["slot"],
@@ -559,6 +580,7 @@ def _dispatch(db, binding, msg):
         require(
             workflow.verify_start(cfg, t) == offer["start_sha"], "Checkpoint changed."
         )
+        msg["_references"] = workflow.shared_files(db, t)
     elif action == "checkpoint":
         sha = git.checkpoint(cfg, t, offer["branch"], field(msg, "sha"))
         msg["_paths"] = git.audit_paths(db, cfg, t, sha)

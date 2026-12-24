@@ -2,11 +2,11 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 6 · Extensions, offline projects and distribution · Python 3.10+ · MIT**
+**Phase 7 · Manager chat, worker profiles and owner approval · Python 3.10+ · MIT**
 
-[Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
+[Dashboard installation, screenshots and menus](docs/dashboard.md) · [Six-phase audit and open requirements](docs/final-audit.md) · [Planning files and templates](docs/planning.md)
 
-In an interactive terminal, run `orvyn`. The black-and-white menu fits 40 columns. In the live hub, scroll with j and k. Use `orvyn theme use --preset mono` to restore black and white after selecting another theme. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings.
+In an interactive terminal, run `orvyn`. The black-and-white menu fits 40 columns. In the live hub, scroll with j and k. Use `orvyn theme use --preset mono` to restore black and white after selecting another theme. Select a shortcut with the arrow keys and Enter, type a command, or search with `?checkpoint`. Esc backs out of the selector. Q leaves an independently running hub online. The dashboard offers a read-only dependency view, CI and build status and optional browser-local layout settings. Worker usage shows context tokens and the latest account limits for each known worker, including idle accounts. Run `orvyn usage --all` in the hub to request fresh account readings. Missing readings are unknown.
 
 [Offline projects, plugins and simulation](docs/extensions.md) · [Installation and signed updates](docs/distribution.md)
 
@@ -15,6 +15,16 @@ For a local project, provision Git and your tools first. Run `orvyn doctor` to c
 Use `orvyn simulate --config examples/scenario.json` from this checkout to try failure, virtual time and Context Mode in a temporary project. Protocol 1 plugins require explicit approval of each manifest. No plugins are enabled by default.
 
 [Operations runbook](docs/operations.md) · [Provider runbook](docs/provider-automation.md) · [Full master plan](MASTER_PLAN.md) · [Parallel runbook](docs/parallel.md) · [Validation](docs/validation.md)
+
+## Phase 7 owner workspace
+
+[Install and use the owner workspace](docs/owner-workspace.md). After upgrading and initializing a project, run `orvyn hub` in one terminal and `orvyn workspace --pin` in another. Open the one-time loopback link. Refresh models, configure the team and use **Manager Chat → Plan**. Review assignments and hold to approve the exact revision. Start each eligible worker from **Approvals**. Merge authorization remains separate. Use `orvyn watch` for read-only access.
+
+## Dashboard and menus
+
+Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private status page, or run `orvyn watch --status-only` directly. [Living Hub](docs/dashboard.md#living-hub) shows the team as six animated robots on Overview and in a dedicated view. Select a robot for its assignment, usage, authorized CLI and checkpoint details. Choose **4 → 1** or run `orvyn watch --codex` for live, read-only Codex CLI screens. Local assignments appear automatically. Paired workers opt in over SSH. Cloud jobs without a CLI show status. Use `orvyn watch --workers W01 W03` to limit the screens on Overview. Authorize Git snapshots, event history and encrypted playback separately. Changes uses green additions and red deletions with explicit signs. See the [dashboard guide](docs/dashboard.md) for the 17 views, SSH forwarding, capture safety, usage charts and named layouts.
+
+This branch migrates to **schema 8**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
 ## Operations
 
@@ -102,7 +112,7 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 
 1. Enter your **target checkout** and run `orvyn init --target main`. Leave `orvyn hub` running in this terminal.
 2. In another terminal run `orvyn plan "Add a --version switch and test it"`. Read the proposed plan. Use `orvyn approve plan 1` for revision 1 or `orvyn reject 1 --reason "Keep the existing greeting"` and request a new draft.
-3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, [provider automation](docs/provider-automation.md), an operator-managed Cloud run or manual execution. Run `orvyn watch` for a launched local pane or `orvyn watch --status-only` for task state alone.
+3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, [provider automation](docs/provider-automation.md), an operator-managed Cloud run or manual execution. Run `orvyn watch` for Overview with Codex Live or `orvyn watch --status-only` for task state alone.
 4. Push your task commit to the assigned branch. Use `orvyn checkpoint`, `orvyn check`, `orvyn submit` and `orvyn review`. Approval requires the exact reviewed commit and target. Keep the source branch intact. Verify completion immediately after the approved fast-forward or exact two-parent merge, before any further target updates.
 
 **[Complete pilot runbook](docs/pilot.md)** covers branch commands, recovery after a crash, a second terminal, phone access and operating without Codex. Run `orvyn` for the interactive menu or `orvyn --help` for all subcommands.

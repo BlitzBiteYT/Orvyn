@@ -57,6 +57,7 @@ Orvyn coordinates software projects from Termux or another terminal. You describ
 | 4 · Provider automation | **Implemented for local validation.** Authorized Codex App Server turns, capability-checked experimental Cloud CLI dispatch, result retrieval, cancellation and recovery, on-demand limits, persistent handoffs, team Context Mode and dashboard status. [Validation](docs/validation.md) separates client inspection and simulated jobs from the outstanding live Business pilot. |
 | 5 · Operations | **Implemented and audited locally.** Schema 5, one-time and recurring windows, persistent global and worker stops, encrypted multi-destination snapshots and recovery, scoped grants, audit levels, budgets, health reports, themes, notification routes and restricted mobile SSH controls. See the [operations runbook](docs/operations.md) and [validation evidence](docs/validation.md). |
 | 6 · Extensions | **Implemented and audited on phase-6 for local validation.** Schema 6, [permissioned plugin protocol 1, local Ollama projects, Git recovery and isolated simulation](docs/extensions.md), [Python distributions, GitHub installer, Linux executable, diagnostics and signed updates with rollback](docs/distribution.md). See [validation and open release gates](docs/validation.md). |
+| 7 · Owner workspace | [Implemented for local validation](docs/owner-workspace.md) and [audited](docs/validation.md#phase-7-audit) on phase-7. Schema 8, persistent manager conversations, model and effort controls, team presets, resumable files, revision-bound owner approval and guarded dispatch. [Validation and limitations](docs/validation.md#phase-7-owner-workspace) cover the Codex fixture and local Ollama run. |
 
 **Six-phase audit on phase-6.** [Findings, tests and remaining release gates](docs/final-audit.md) distinguish locally exercised milestones from the wider proposed roadmap. The branch adds exact Relay completion, stricter approval and snapshot checks, [private revision files](docs/planning.md), early context preparation and search, a narrow-terminal selector and a read-only dependency map. One project per hub and whole-team refresh remain deliberate operating limits.
 
@@ -153,13 +154,12 @@ Choose a guided wizard, manual configuration or an import. Preview the host, pro
 Running `orvyn` in an interactive terminal opens the menu. Direct subcommands remain available for scripts and SSH. Keep the menu usable at 40 columns with number keys, arrows, Enter and Back.
 
 ```text
-ORVYN                Hub · Parallel
- 1  New project       6  Accounts
- 2  Resume project    7  Workers & roles
- 3  Planning Mode     8  Context Mode
- 4  Open hub          9  Dashboard
- 5  Priority queue    S  Settings
- Q  Quit menu
+ORVYN                   Workspace
+ 1  Project             6  Usage & Context
+ 2  Tasks & Planning    7  Git & Recovery
+ 3  Live Hub            8  Operations
+ 4  Dashboard           9  Settings & Tools
+ 5  Workers & Accounts  Q  Quit menu
 ```
 
 Quitting the menu leaves an independently running hub alone. Show whether the hub is running before the user exits. The hub view includes messages, approval requests and blocked builds.
@@ -391,9 +391,11 @@ Bind the viewer to loopback and use SSH forwarding for private phone and compute
 
 **Dependencies.** Offer an interactive map and an accessible list of prerequisites, blocked tasks and affected milestones. Selecting a node opens its details. Detect cycles before scheduling.
 
-**Terminal implementation.** The companion viewer uses tmux capture-pane and xterm.js to display the visible screen of selected local panes. It sends snapshots, so very fast changes may be missed. For separate devices and OS users, the planned connector publishes only selected screens over an authenticated channel. Do not share tmux sockets across accounts. Serve sanitized status events separately. Mask sensitive data at the source and exclude all sign-in screens. Pause recording when secrets may appear. Encrypt recordings, restrict reads, and when storage is full stop recording and notify the owner instead of silently deleting files. Deletion must remove the recording and its indexes and account for backup copies.
+**Terminal implementation.** The companion viewer uses tmux capture-pane and xterm.js to display the visible screen of selected local panes. It sends snapshots, so very fast changes may be missed. For separate devices and OS users, the paired worker can explicitly share a dedicated Codex CLI over the restricted SSH relay. The hub checks the active claim and expires the volatile frame after four seconds without a heartbeat. Remote recording is disabled. Do not share tmux sockets across accounts. Serve sanitized status events separately. Mask sensitive data at the source and exclude all sign-in screens. Pause recording when secrets may appear. Encrypt recordings, restrict reads, and when storage is full stop recording and notify the owner instead of silently deleting files. Deletion must remove the recording and its indexes and account for backup copies.
 
-The current viewer captures snapshots roughly every 800 ms while visible. Its visible text is not redacted. Use dedicated non-sensitive panes only. Production recording and redaction remain separate development tasks.
+**Dashboard redesign implementation.** [The dashboard guide](docs/dashboard.md) describes the 17 views, guided terminal groups, legacy shortcuts and schema 7. [Living Hub](docs/dashboard.md#living-hub) shows the team as six animated robots on Overview and in a dedicated view. Select a robot for its assignment, usage, authorized CLI and checkpoint details. Codex Live follows local interactive assignments and opted-in paired workers, with two-worker split comparison, an optional M01 attachment and status for jobs without a CLI. Explicit general terminal mirroring remains available. The browser shows actual screen snapshots, task details, linked prerequisites, individual account and context readings, measured history, operational status, Git comparisons and authorized encrypted playback. Git access is pinned to explicitly selected commits. The Changes page uses green additions and red deletions with signs. Desktop layouts support rearrangement, pinning, vertical resize and named presets. Mobile layouts support stacked views and header swipes.
+
+**Boundaries.** Capture samples visible screens roughly every 800 ms and can miss fast changes. Common sensitive patterns suppress the frame at the source. Use only dedicated non-sensitive panes. Recognition cannot guarantee redaction. Recording is opt-in per pane and viewer lifetime. Portable hub backups exclude recording files and indexes. Independently made copies require separate deletion. Automatic live Git ref tracking and provider-native session replay remain outside this implementation. The owner must explicitly enable audit sharing. No browser endpoint dispatches commands.
 
 ## 15. Security and emergency stops
 
@@ -559,6 +561,7 @@ Ship built-in integrations alongside a plugin system. Show requested permissions
 | 4 · Automation | Add provider integration only for documented capabilities verified in the workspace | Test launch, status, cancellation, result retrieval and uncertain network responses. Never retry an ambiguous launch blindly. |
 | 5 · Operations | Scheduling, backups, permissions, audit history, reports and mobile controls | Test restoration, emergency stops and authorization boundaries. |
 | 6 · Extensions | Plugins, local models, fully offline projects and distribution | Run a real local project without network access and verify package upgrades and rollback. |
+| 7 · Owner workspace | Planning chat, reusable worker profiles, private attachments, versioned proposals and explicit approval before queueing | Verify exact-revision holds, rejection and edits, stop priority, resume integrity, worker routing and the read-only viewer. |
 
 Build simulation fixtures alongside each milestone. Expand dashboard features as their underlying event sources become available. Release gates depend on evidence, with no assumed calendar dates.
 

@@ -51,6 +51,13 @@ def options(add):
     p.add_argument("host", help="Trusted SSH alias in ~/.ssh/config")
     sub = p.add_subparsers(dest="action", required=True)
     automation.worker_options(sub)
+    share = sub.add_parser(
+        "share", help="Consent to share one dedicated Codex CLI session"
+    )
+    share.add_argument("--workspace", required=True)
+    share.add_argument("--run", required=True)
+    share.add_argument("--pane")
+    share.add_argument("--socket", default="orvyn")
     for name in ("pair", "listen", "claim"):
         q = sub.add_parser(name)
         q.add_argument("--workspace", required=True)

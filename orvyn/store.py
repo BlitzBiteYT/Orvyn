@@ -114,8 +114,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 6, "This database requires a newer Orvyn.")
-    if version < 6:
+    require(version <= 8, "This database requires a newer Orvyn.")
+    if version < 8:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -226,7 +226,12 @@ def write(db, *, admin=False, recover=False, lease=None):
                 not lease or lease == cfg["lease"],
                 "Hub restarted during operation. Inspect status.",
             )
+        before = db.total_changes
         yield
+        if not admin and db.total_changes != before:
+            from .metrics import observe
+
+            observe(db)
         db.commit()
     except BaseException:
         db.rollback()

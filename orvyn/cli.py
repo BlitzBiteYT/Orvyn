@@ -175,6 +175,11 @@ def parser():
     )
     p.add_argument("--worker", choices=["W01", "W02", "W03", "W04"], default="W01")
     p.add_argument("--model", required=True)
+    p.add_argument(
+        "--no-daemon",
+        action="store_true",
+        help="Start an interactive Codex CLI without its shared server (requires CLI support)",
+    )
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument(
         "--managed", action="store_true", help="Reserve an isolated App Server worktree"
@@ -199,10 +204,24 @@ def parser():
     group.add_argument(
         "--manual", action="store_true", help="Register an operator-managed local run"
     )
-    p = add("watch", "Mirror selected panes read-only on localhost")
+    p = add("watch", "Follow live Codex assignments read-only on localhost")
+    from .live import SLOTS
+
     p.add_argument(
-        "panes", nargs="*", help="W01=%%0 etc. Defaults to current local Codex pane."
+        "--codex", action="store_true", help="Follow interactive Codex sessions"
     )
+    p.add_argument(
+        "--terminal", action="store_true", help="Mirror explicit general tmux panes"
+    )
+    p.add_argument("--workers", nargs="+", choices=SLOTS)
+    p.add_argument(
+        "--attach",
+        action="append",
+        default=[],
+        metavar="SLOT=%ID",
+        help="Select a dedicated Codex pane for M01 or an active manual worker",
+    )
+    p.add_argument("panes", nargs="*", help="General mirror only, e.g. W01=%%0")
     p.add_argument(
         "--status-only",
         action="store_true",
@@ -210,6 +229,36 @@ def parser():
     )
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--socket", default="orvyn")
+    p.add_argument(
+        "--files",
+        action="append",
+        default=[],
+        metavar="COMMIT",
+        help="Expose filtered source files from this trusted commit (repeat to compare)",
+    )
+    p.add_argument(
+        "--record",
+        action="append",
+        default=[],
+        metavar="SLOT",
+        help="Consent to encrypted recording of this dedicated non-sensitive pane",
+    )
+    p.add_argument(
+        "--playback",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="Share a selected recording",
+    )
+    p.add_argument(
+        "--share-audit",
+        action="store_true",
+        help="Share event names, task IDs and timestamps",
+    )
+    p = add("inspect", "Local project history and Git summaries")
+    p.add_argument("view", choices=["changes", "branches", "history"])
+    p = add("recordings", "List recordings or permanently delete by ID")
+    p.add_argument("--delete", metavar="ID")
     p = target(add("checkpoint", "Verify an already-pushed task commit"))
     p.add_argument("sha")
     p.add_argument("--next", dest="next_step", required=True)
@@ -239,6 +288,39 @@ def parser():
     target(add("complete", "Verify the approved commit was merged on origin"))
     add("demo", "Exercise the pilot with a temporary Git origin and scripted operator")
     shared_cli.options(add)
+    p = add("workspace", "Serve private owner workspace on loopback")
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--pin", action="store_true")
+    for name in ("models", "presets", "approvals"):
+        p = add(name, "Manage " + name + " in the owner workspace")
+        p.add_argument(
+            "action",
+            nargs="?",
+            default="list",
+            choices={
+                "models": ["list", "refresh", "set", "show"],
+                "presets": ["list", "save", "apply", "delete"],
+                "approvals": ["list", "review", "approve", "dispatch", "reject"],
+            }[name],
+        )
+        p.add_argument("item", nargs="?")
+        if name == "models":
+            p.add_argument("--alternates", nargs="*")
+            p.add_argument(
+                "--locked", action=argparse.BooleanOptionalAction, default=None
+            )
+            p.add_argument("--budget", type=int)
+            p.add_argument("--retry", type=int)
+            for opt in ("model", "effort", "speed", "provider", "role"):
+                p.add_argument("--" + opt)
+    p = add("chat", "Discuss or plan with M01")
+    p.add_argument(
+        "--depth", choices=["Quick", "Standard", "Detailed"], default="Standard"
+    )
+    p.add_argument("--resume", type=int)
+    p.add_argument("--attach", action="append", type=Path, default=[])
+    p.add_argument("--plan", action="store_true")
+    p.add_argument("message", nargs="*")
     return root
 
 
@@ -405,6 +487,10 @@ def execute(a):
 def dispatch(db, a):
     policy.guard(a)
     name = a.command
+    if name in ("workspace", "models", "presets", "approvals", "chat"):
+        from .owner import command
+
+        return command(db, a)
     if name == "local":
         return local.command(db, a)
     if name == "plugin":
@@ -472,6 +558,27 @@ def dispatch(db, a):
         return wf.brief(db, wf.current(db, a.task))
     if name == "start":
         return wf.start(db, a)
+    if name == "inspect":
+        if a.view == "history":
+            from .metrics import history
+
+            return json.dumps(history(db, 7), indent=2)
+        from .git import git
+        from .store import config as read_config
+
+        args = (
+            ["branch", "--list", "--no-color"]
+            if a.view == "branches"
+            else ["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"]
+        )
+        return (
+            display(git(read_config(db)["repo"], *args, local_only=True))
+            or "No changes."
+        )
+    if name == "recordings":
+        from .recording import delete, listing
+
+        return delete(db, a.delete) if a.delete else json.dumps(listing(db), indent=2)
     if name == "watch":
         from .viewer import serve_view
 
@@ -505,6 +612,14 @@ def display(value):
 
 def command(argv):
     try:
+        if argv in (["remote", "share", "--help"], ["remote", "share", "-h"]):
+            argv = ["remote", "HOST", "share", "--help"]
+        # Keep the original host-first syntax even for an alias named
+        # "share". Only the sharing action accepts a named run argument.
+        if argv[:2] == ["remote", "share"] and any(
+            arg == "--run" or arg.startswith("--run=") for arg in argv[3:]
+        ):
+            argv = ["remote", argv[2], "share", *argv[3:]]
         args = parser().parse_args(argv)
         result = execute(args)
         if args.command in (
@@ -582,13 +697,60 @@ def main():
         }
         from . import menu
 
+        section = None
+        legacy = os.getenv("ORVYN_MENU") == "legacy"
+
+        def pause_menu():
+            if not legacy and sys.stdout.isatty() and os.getenv("TERM") != "dumb":
+                action = input("Enter returns · ! Stop all › ").strip()
+                if action in ("!", "!1", "!2", "!3", "!4"):
+                    command(shlex.split(shortcuts[action]))
+
         while True:
-            choice = menu.choice(shortcuts)
+            choice = menu.choice(shortcuts, section)
+            if not legacy and not choice:
+                section = None
+                continue
+            if not legacy and choice in tuple("123456789"):
+                n = int(choice) - 1
+                if not section:
+                    section = list(menu.SECTIONS)[n]
+                    continue
+                if n >= len(menu.SECTIONS[section]):
+                    continue
+                choice = menu.action(menu.SECTIONS[section][n][1])
+                if not choice:
+                    pause_menu()
+                    continue
+                if choice.endswith("+"):
+                    stem = choice[:-1]
+                    try:
+                        topic = (
+                            stem.split() if stem == "remote share" else stem.split()[:1]
+                        )
+                        command([*topic, "--help"])
+                    except SystemExit:
+                        pass
+                    more = input(
+                        "Arguments · Enter cancels · . runs defaults\n orvyn "
+                        + stem
+                        + " › "
+                    ).strip()
+                    if not more:
+                        continue
+                    choice = (
+                        more
+                        if more in ("!", "!1", "!2", "!3", "!4")
+                        else stem + (" " + more if more != "." else "")
+                    )
+                if choice == "hub" and "ONLINE" in menu.workspace():
+                    choice = "status"
             if choice.startswith("?") and len(choice) > 1:
                 query = choice[1:].strip().casefold()
                 for name, summary in parser().command_index.items():
                     if query in (name + " " + summary).casefold():
                         print(name + " · " + summary)
+                pause_menu()
                 continue
             choice = choice.lower() if len(choice) == 1 else choice
             if choice == "w":
@@ -605,5 +767,6 @@ def main():
             except (ValueError, SystemExit) as exc:
                 if isinstance(exc, ValueError):
                     print(display(exc))
+            pause_menu()
     except (KeyboardInterrupt, EOFError):
         return 130

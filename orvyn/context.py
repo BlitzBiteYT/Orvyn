@@ -117,6 +117,10 @@ def sample(db, run, sid, used, window, signal, observed=None):
             sid,
         ),
     )
+    db.execute(
+        "INSERT INTO samples(stamp,slot,kind,value) VALUES(?,?,?,?)",
+        (observed, s["worker"], "Context", 100 * used / window),
+    )
     limit = threshold(db, s["worker"])
     record_reading(
         db,
@@ -270,6 +274,8 @@ def snapshot(db):
                 **monitor(db, s, limit),
                 "threshold_source": "hub" if origin == "*" else "worker",
                 "percent": pct,
+                "used": s["used"],
+                "window": s["window"],
                 "flagged": bool(s["flagged"]),
                 "signal": s["signal"],
                 "observed": s["observed"],
