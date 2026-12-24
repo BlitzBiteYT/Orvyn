@@ -194,14 +194,15 @@ SECTIONS = {
         ("Refresh status", "context status"),
     ],
     "Dashboard": [
-        ("Live dashboard", "watch"),
-        ("Status only", "watch --status-only"),
-        ("Choose panes", "watch+"),
+        ("Open Codex Live", "watch --codex"),
+        ("Status dashboard", "watch --status-only"),
+        ("Select workers", "watch --workers+"),
+        ("Remote sharing", "remote share+"),
+        ("Terminal mirror", "watch --terminal+"),
+        ("Manage recordings", "recordings+"),
+        ("Playback", "watch --status-only --playback+"),
         ("Private access", "@access"),
-        ("Record / replay", "watch+"),
-        ("Recordings", "recordings"),
-        ("Delete recording", "recordings --delete+"),
-        ("Share snapshots", "watch+"),
+        ("Dashboard preferences", "@preferences"),
     ],
     "Workers & Accounts": [
         ("Accounts", "accounts"),
@@ -293,6 +294,7 @@ def guided(width, height, index, section, items, project):
                     "@home": "Choose state directory",
                     "@density": "Toggle compact mode",
                     "@access": "SSH instructions",
+                    "@preferences": "Browser options",
                 }.get(cmd, cmd.rstrip("+") + (" …" if cmd.endswith("+") else ""))
                 label = bar(label, hint + "  ", width)
             rows.append(("inverse" if i == index else "body", label))
@@ -339,6 +341,10 @@ def action(cmd):
     elif cmd == "@access":
         print(
             "On the client run ssh -N -L 8765:127.0.0.1:8765 user@host\nOpen the private link from watch. Keep sign-in screens separate."
+        )
+    elif cmd == "@preferences":
+        print(
+            "Open Preferences in the dashboard for display settings. Use Codex Live → Layout for named presets."
         )
     elif cmd == "@density":
         os.environ["ORVYN_COMPACT"] = "0" if os.getenv("ORVYN_COMPACT") == "1" else "1"

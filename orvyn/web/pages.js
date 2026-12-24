@@ -87,7 +87,7 @@ function initPages() {
     document.body.classList.toggle("fold");
     arrange();
   };
-  for (const n of ["Overview", "Tasks", "Workers", "More"]) {
+  for (const n of ["Overview", "Tasks", "Terminals", "More"]) {
     const b = button(n, () => (n === "More" ? get("#toggle").click() : go(n)));
     b.dataset.page = n;
     get("#dock").append(b);
@@ -155,12 +155,18 @@ function inspectTask(id) {
   })) {
     d.append(line(E("small", name), E("code", val ?? "—")));
   }
-  if (panes.has(t.worker))
+  if (
+    panes.has(t.worker) &&
+    (current.view === "terminal" || t.state === "running")
+  )
     d.append(
-      button("Focus terminal", () => {
-        focused = t.worker;
-        go("Terminals");
-      }),
+      button(
+        current.view === "terminal" ? "Focus terminal" : "View Codex CLI",
+        () => {
+          focused = t.worker;
+          go("Terminals");
+        },
+      ),
     );
   if (!get("dialog").open) get("dialog").showModal();
 }
@@ -177,10 +183,22 @@ async function api(route, params = {}) {
   return res.json();
 }
 function updatePages(data) {
+  if (!current && data.landing) page = "Terminals";
+  const liveTitle = data.view === "terminal" ? "Terminals" : "Codex Live";
+  document
+    .querySelectorAll('[data-page="Terminals"]')
+    .forEach((b) => (b.lastChild.nodeValue = liveTitle));
+  get("#terminals h2").textContent =
+    data.view === "terminal"
+      ? "Live terminals"
+      : page === "Overview"
+        ? "Codex Live"
+        : "Worker screens";
+  get("#all").textContent = data.view === "terminal" ? "All panes" : "Grid";
   current = data;
   const { tasks, task, members, context, inbox, operations } = data;
   get(".subtitle").textContent = data.project;
-  get("h1").textContent = page;
+  get("h1").textContent = page === "Terminals" ? liveTitle : page;
   const home = page === "Overview";
   get("#metrics").hidden = !home && page !== "Tasks";
   get(".columns").hidden = !home;
@@ -194,6 +212,7 @@ function updatePages(data) {
   if (get("dialog").open) inspectTask(activeTask);
   const sig = JSON.stringify([
     page,
+    data.frames.map((f) => f.name),
     tasks,
     members,
     context,
@@ -218,23 +237,60 @@ function updatePages(data) {
   const show = async () => {
     switch (page) {
       case "Overview":
-        return write();
+        if (data.frames.length || data.view !== "codex") return write();
+        return write(
+          panel(
+            "Codex Live",
+            button("View session status", () => go("Terminals")),
+          ),
+        );
       case "Terminals":
         return write(
-          ...(data.frames.length
-            ? []
-            : [
+          ...(!data.frames.length &&
+          (data.view === "status" ||
+            !tasks.some(
+              (t) =>
+                t.worker &&
+                data.slots.includes(t.worker) &&
+                (t.provider_job || t.cloud_status || t.source === "cloud"),
+            ))
+            ? [
                 panel(
-                  "Status only",
+                  data.view === "status"
+                    ? "Status only"
+                    : "Waiting for interactive Codex",
                   E(
                     "p",
-                    "Run orvyn watch with selected tmux panes to see live screens.",
+                    data.view === "status"
+                      ? "Screen capture is disabled for this viewer."
+                      : "Start a local Codex worker or ask a paired worker to share their assigned CLI.",
                   ),
                 ),
-              ]),
+              ]
+            : []),
           ...tasks
-            .filter((t) => t.provider_job || t.source === "cloud")
-            .map((t) => panel(taskName(t), E("p", providerLabel(t)))),
+            .filter(
+              (t) =>
+                t.worker &&
+                data.slots.includes(t.worker) &&
+                !panes.has(t.worker) &&
+                (t.provider_job ||
+                  t.cloud_status ||
+                  t.source === "cloud" ||
+                  ["reserved", "active", "uncertain"].includes(t.group)),
+            )
+            .map((t) =>
+              panel(
+                t.worker + " · " + taskName(t),
+                E(
+                  "p",
+                  [providerLabel(t), category(t), t.model, "Status only"]
+                    .filter(Boolean)
+                    .join(" · "),
+                ),
+                button("Task details", () => inspectTask(t.id)),
+              ),
+            ),
         );
       case "Tasks": {
         const board = E("div", "", listMode ? "" : "lanes");
@@ -327,14 +383,17 @@ function updatePages(data) {
                 card.append(E("small", "Session · " + session.session));
               if (t)
                 card.append(line(button(taskName(t), () => inspectTask(t.id))));
-              if (panes.has(id))
-                card.append(
-                  button("View terminal", () => {
+            }
+            if (panes.has(id))
+              card.append(
+                button(
+                  data.view === "terminal" ? "View terminal" : "View Codex CLI",
+                  () => {
                     focused = id;
                     go("Terminals");
-                  }),
-                );
-            }
+                  },
+                ),
+              );
             return [id, card];
           },
         );
@@ -538,9 +597,11 @@ function updatePages(data) {
             "Terminal layouts",
             E(
               "p",
-              "Use Layout in Terminals to save or restore a named arrangement.",
+              "Use Layout in " +
+                liveTitle +
+                " to save or restore a named arrangement.",
             ),
-            button("Open terminals", () => go("Terminals")),
+            button("Open " + liveTitle, () => go("Terminals")),
           ),
         );
       }
@@ -952,6 +1013,7 @@ function layouts() {
       presets.set(input.value.trim(), {
         actual,
         stacked,
+        pair: pair.map((id) => [...panes.keys()].indexOf(id)),
         focus: [...panes.keys()].indexOf(focused),
         tiles: [...get("#grid").children].map((t) => [
           list().indexOf(t),
@@ -966,6 +1028,7 @@ function layouts() {
     button("Restore preset", () => {
       const preset = presets.get(sel.value);
       if (!preset) return;
+      pair = (preset.pair || []).map((i) => [...panes.keys()][i]);
       actual = !!preset.actual;
       stacked = !!preset.stacked;
       focused = [...panes.keys()][preset.focus] || "";

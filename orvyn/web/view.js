@@ -6,11 +6,31 @@ const get = (s) => document.querySelector(s),
 let focused = "",
   actual = window.innerWidth < 550;
 if (actual) get("#zoom").textContent = "Fit width";
+let pair = [];
+const pickers = [...document.querySelectorAll("#pair select")];
+get("#split").onclick = () => {
+  pair = pair.length
+    ? []
+    : [...new Set([focused, ...panes.keys()].filter(Boolean))].slice(0, 2);
+  focused = "";
+  stacked = false;
+  arrange();
+};
+pickers.forEach(
+  (select, i) =>
+    (select.onchange = () => {
+      if (select.value === pair[1 - i]) pair.reverse();
+      else pair[i] = select.value;
+      arrange();
+    }),
+);
 let stacked = false,
   restored = false;
 const preference = "orvyn.layout.v1";
 const feedback = get("#layout span");
 get("#stack").onclick = () => {
+  pair = [];
+  focused = "";
   stacked = !stacked;
   arrange();
 };
@@ -59,15 +79,36 @@ function restoreLayout() {
   }
 }
 function arrange() {
+  if (!panes.has(focused)) focused = "";
+  if (focused || pair.some((id) => !panes.has(id))) pair = [];
+  get("#split").hidden = panes.size < 2;
+  get("#split").classList.toggle("selected", !!pair.length);
+  get("#pair").hidden = !pair.length;
+  if (pair.length)
+    pickers.forEach((select, i) => {
+      const ids = [...panes.keys()];
+      if (select.dataset.ids !== ids.join(",")) {
+        select.replaceChildren(...ids.map((id) => new Option(id, id)));
+        select.dataset.ids = ids.join(",");
+      }
+      select.value = pair[i];
+    });
   get("#stack").textContent = stacked ? "Auto grid" : "Stack panes";
   get("#grid").classList.toggle(
     "single",
     stacked || !!focused || panes.size === 1,
   );
-  get("#all").classList.toggle("selected", !focused);
-  get("#count").textContent = focused || panes.size + " panes";
+  get("#all").classList.toggle("selected", !focused && !pair.length);
+  get("#count").textContent =
+    focused ||
+    pair.join(" + ") ||
+    panes.size + (panes.size === 1 ? " screen" : " screens");
   for (const [name, p] of panes) {
-    p.tile.hidden = !!focused && focused !== name;
+    p.tile.hidden = pair.length
+      ? !pair.includes(name)
+      : !!focused && focused !== name;
+    p.tile.style.order = pair.length ? pair.indexOf(name) : "";
+    p.tile.style.gridColumn = pair.length ? "auto" : "";
     p.button.classList.toggle("selected", focused === name);
     p.focus.textContent = focused ? "Show all" : "Focus";
     if (p.tile.hidden || !p.term) continue;
@@ -80,6 +121,8 @@ function arrange() {
   }
 }
 get("#all").onclick = () => {
+  pair = [];
+  stacked = false;
   focused = "";
   arrange();
 };
@@ -89,13 +132,13 @@ get("#zoom").onclick = () => {
   arrange();
 };
 window.onresize = arrange;
-function create(name, source) {
+function create(name) {
   let tile = document.createElement("div");
   tile.className = "tile";
   tile.innerHTML =
     '<summary><strong></strong><span></span><button>Focus</button></summary><div class="window"><div class="screen"></div></div><footer></footer>';
   tile.querySelector("strong").textContent = name;
-  tile.querySelector("span").textContent = "tmux " + source;
+
   get("#grid").append(tile);
   const button = document.createElement("button");
   button.textContent = "›_  " + name;
@@ -121,12 +164,46 @@ function create(name, source) {
   panes.set(name, p);
   return p;
 }
-function draw(data) {
-  const p = panes.get(data.name) || create(data.name, data.source);
+function clearScreen(p) {
+  p.term?.dispose();
+  p.screen.replaceChildren();
+  p.term = p.last = p.revision = null;
+}
+function prune(data) {
+  for (const [id, p] of panes)
+    if (!data.some((f) => f.name === id)) {
+      clearScreen(p);
+      p.tile.remove();
+      p.button.remove();
+      panes.delete(id);
+    }
+}
+function draw(data, result) {
+  const p = panes.get(data.name) || create(data.name);
+  const general = result.view === "terminal";
+  const task = result.tasks.find(
+    (t) => t.worker === data.name && t.group === "active",
+  );
+  const session = result.context.sessions.find((s) => s.worker === data.name);
+  p.tile.querySelector("span").textContent = general
+    ? "tmux " + data.source
+    : [
+        data.source,
+        data.name === "M01" ? "Manager" : task && taskName(task),
+        task && category(task),
+        task?.model !== "manual" && task?.model,
+      ]
+        .filter(Boolean)
+        .join(" · ");
   if (!data.geo) {
+    clearScreen(p);
     p.info.textContent = data.paused
       ? "Paused · sensitive screen"
-      : "DISCONNECTED · Restart mirror to select another pane";
+      : general
+        ? "Disconnected · Restart mirror to select another pane"
+        : data.source === "Remote"
+          ? "Waiting for worker to share Codex CLI"
+          : "Codex CLI unavailable · Check the assigned session";
     p.info.className = "offline";
     p.wrap.hidden = true;
     return;
@@ -148,13 +225,19 @@ function draw(data) {
   }
   const t = p.term;
   if (t.cols !== cols || t.rows !== rows) t.resize(cols, rows);
-  p.info.textContent =
-    "TMUX  /  " +
-    cols +
-    " × " +
-    rows +
-    "   ·   " +
-    new Date().toLocaleTimeString();
+  if (p.revision !== data.revision) p.changed = Date.now();
+  p.revision = data.revision;
+  const age = Math.floor((Date.now() - p.changed) / 1000);
+  p.info.textContent = [
+    result.recording.includes(data.name) && "● REC",
+    general ? "TMUX" : "Codex CLI",
+    cols + " × " + rows,
+    age ? "Unchanged " + age + "s" : "Updated now",
+    session?.percent != null && session.percent + "% context",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (data.unchanged) return;
   const lines = data.screen.split("\n").slice(0, rows);
   const esc = "\x1b[";
   const frame =
@@ -242,7 +325,11 @@ function showMembers(members, tasks) {
     const pane = panes.get(m.slot);
     if (pane && !pane.wrap.hidden && m.windows.length) {
       pane.info.textContent +=
-        " · " + usageLabel(m.windows[0]) + " · " + stamp.textContent;
+        " · " +
+        m.windows.map(usageLabel).join(" · ") +
+        (m.stale ? " · Stale" : "") +
+        " · Read " +
+        new Date(m.observed * 1000).toLocaleTimeString();
     }
     return card;
   });
@@ -251,7 +338,7 @@ function showMembers(members, tasks) {
 function providerLabel(task) {
   const job = task.provider_job;
   if (!job) {
-    if (task.source === "cloud")
+    if (task.source === "cloud" || task.cloud_status)
       return task.group === "reserved"
         ? "Cloud reservation"
         : "Cloud · operator reported";
@@ -487,10 +574,17 @@ function dependencies(tasks) {
 async function poll() {
   try {
     const response = await fetch("/frames", {
-      headers: { Authorization: "Bearer " + key },
+      headers: {
+        Authorization: "Bearer " + key,
+        "X-Orvyn-Seen": [...panes.values()]
+          .map((p) => p.revision)
+          .filter(Boolean)
+          .join(","),
+      },
       signal: AbortSignal.timeout(8000),
     });
     if (response.status === 403) {
+      prune([]);
       revoke();
       get("#grid").replaceChildren();
       get("#summary").replaceChildren();
@@ -660,28 +754,35 @@ async function poll() {
     filterQueue();
     if (highlighted)
       document.getElementById(highlighted)?.focus({ preventScroll: true });
+    prune(data);
     get("#terminals").hidden = !data.length;
     if (!data.length) {
       get("#health").textContent = "Status only";
       get("#notice").textContent =
         "Status only · Provider observations and terminal screens are separate.";
     } else {
-      data.forEach(draw);
+      data.forEach((d) => draw(d, result));
       get("#layout").hidden = false;
       restoreLayout();
       arrange();
       get("#health").textContent =
         data.filter((x) => x.geo).length + "/" + data.length + " connected";
       get("#notice").textContent =
-        "Read-only terminal snapshots · Use the hub CLI for commands. Select Focus or Actual size to inspect a pane.";
+        result.view === "terminal"
+          ? "Read-only terminal snapshots · Use the hub CLI for commands."
+          : "Read only · Live Codex CLI screens. Use the assigned session for input.";
     }
     showMembers(members, tasks);
+    for (const frame of data) delete frame.screen;
     updatePages(result);
   } catch {
+    prune([]);
+    if (current) current.frames = [];
+    get("#terminals").hidden = true;
     get("#summary").textContent = "Disconnected · Last known state";
     get("#health").textContent = "Offline";
     get("#notice").textContent =
-      "Connection interrupted. Visible frames are stale. Reconnecting…";
+      "Connection interrupted. Screens cleared. Reconnecting…";
   }
   setTimeout(poll, document.hidden ? 4000 : 800);
 }

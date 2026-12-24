@@ -77,7 +77,7 @@ Repeat for W02 with its own key. On an expired invitation, revocation or key rep
 
 ## 4. Request usage
 
-The worker runs this optional connection in a separate terminal.
+For independent, live-only screen sharing after claiming a job, see [paired Codex Live](dashboard.md#paired-worker-sharing). The worker runs this optional usage connection in a separate terminal.
 
 ```sh
 orvyn remote orvyn-hub listen --workspace Studio

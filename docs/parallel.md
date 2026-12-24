@@ -65,7 +65,7 @@ orvyn status
 orvyn watch --status-only
 ```
 
-Use each printed worktree and branch. Never switch branches under another process. Use `--codex --model "$MODEL"` in place of the manual flags to open local tmux sessions. `orvyn watch` selects the active local panes at startup. Explicit selection and SSH forwarding work as in the [pilot](pilot.md#4-open-the-private-monitor). The viewer is read-only and [sensitive-screen detection](dashboard.md) is best effort. These local labels use one trusted OS identity. A linked worktree isolates files and indexes, shares Git metadata and provides no security sandbox. Use separate authorized users for independent accounts.
+Use each printed worktree and branch. Never switch branches under another process. Use `--codex --model "$MODEL"` in place of the manual flags to open local tmux sessions. `orvyn watch` follows local Codex assignments and [opted-in remote screens](dashboard.md#paired-worker-sharing) as they change. Explicit selection and SSH forwarding work as in the [pilot](pilot.md#4-open-the-private-monitor). The viewer is read-only and [sensitive-screen detection](dashboard.md) is best effort. These local labels use one trusted OS identity. A linked worktree isolates files and indexes, shares Git metadata and provides no security sandbox. Use separate authorized users for independent accounts.
 
 **Provider automation.** See the [Phase 4 runbook](provider-automation.md) for a managed App Server worktree or an independent Cloud launch by the assigned person. Context holds also block pending claims and new launches.
 

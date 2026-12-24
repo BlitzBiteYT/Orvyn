@@ -1011,3 +1011,35 @@ pre em {
     grid-template-columns: minmax(220px, 1fr) minmax(0, 2.5fr);
   }
 }
+#pair {
+  margin: 0 0 12px;
+}
+#pair select {
+  background: var(--surface);
+  color: var(--foreground);
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.tile summary span {
+  display: block;
+  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 115px;
+  line-height: 1.5;
+}
+.tile footer {
+  line-height: 1.55;
+}
+@media (max-width: 600px) {
+  .tile summary span {
+    order: 4;
+    flex-basis: 100%;
+  }
+  .tile summary button {
+    padding: 7px 9px;
+  }
+  .tools {
+    flex-wrap: wrap;
+  }
+}

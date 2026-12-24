@@ -175,6 +175,11 @@ def parser():
     )
     p.add_argument("--worker", choices=["W01", "W02", "W03", "W04"], default="W01")
     p.add_argument("--model", required=True)
+    p.add_argument(
+        "--no-daemon",
+        action="store_true",
+        help="Start an interactive Codex CLI without its shared server (requires CLI support)",
+    )
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument(
         "--managed", action="store_true", help="Reserve an isolated App Server worktree"
@@ -199,10 +204,24 @@ def parser():
     group.add_argument(
         "--manual", action="store_true", help="Register an operator-managed local run"
     )
-    p = add("watch", "Mirror selected panes read-only on localhost")
+    p = add("watch", "Follow live Codex assignments read-only on localhost")
+    from .live import SLOTS
+
     p.add_argument(
-        "panes", nargs="*", help="W01=%%0 etc. Defaults to current local Codex pane."
+        "--codex", action="store_true", help="Follow interactive Codex sessions"
     )
+    p.add_argument(
+        "--terminal", action="store_true", help="Mirror explicit general tmux panes"
+    )
+    p.add_argument("--workers", nargs="+", choices=SLOTS)
+    p.add_argument(
+        "--attach",
+        action="append",
+        default=[],
+        metavar="SLOT=%ID",
+        help="Select a dedicated Codex pane for M01 or an active manual worker",
+    )
+    p.add_argument("panes", nargs="*", help="General mirror only, e.g. W01=%%0")
     p.add_argument(
         "--status-only",
         action="store_true",
@@ -556,6 +575,14 @@ def display(value):
 
 def command(argv):
     try:
+        if argv in (["remote", "share", "--help"], ["remote", "share", "-h"]):
+            argv = ["remote", "HOST", "share", "--help"]
+        # Keep the original host-first syntax even for an alias named
+        # "share". Only the sharing action accepts a named run argument.
+        if argv[:2] == ["remote", "share"] and any(
+            arg == "--run" or arg.startswith("--run=") for arg in argv[3:]
+        ):
+            argv = ["remote", argv[2], "share", *argv[3:]]
         args = parser().parse_args(argv)
         result = execute(args)
         if args.command in (
@@ -661,7 +688,10 @@ def main():
                 if choice.endswith("+"):
                     stem = choice[:-1]
                     try:
-                        command([stem.split()[0], "--help"])
+                        topic = (
+                            stem.split() if stem == "remote share" else stem.split()[:1]
+                        )
+                        command([*topic, "--help"])
                     except SystemExit:
                         pass
                     more = input(

@@ -17,7 +17,7 @@ The comparison starts at [767a477](https://github.com/BlitzBiteYT/Orvyn/commit/7
 
 - Use one active hub and one repository per private state directory. The hub records owner decisions and verifies Git evidence. Publishing, repository permissions and external merge actions remain under operator control.
 - The default warning at 80% prepares the handoff. A measured 90% reading or manual flag holds new assignments. Every worker in the captured batch must finish or be explicitly resolved by the owner. A checkpoint, silence, compaction or a schedule boundary cannot release a pending refresh. A stop or recovery hold still takes precedence. See [Context Mode](provider-automation.md).
-- Keep mirrored panes free of sensitive input. No sign-in pages should be mirrored. The loopback viewer has no command endpoint. Layout settings are optional browser preferences. Use the separate [authenticated SSH commands](operations.md) for control.
+- See [Codex Live](dashboard.md#codex-live) for run-bound local screens and opt-in SSH sharing. Keep mirrored panes free of sensitive input. No sign-in pages should be mirrored. The loopback viewer has no command endpoint. Layout settings are optional browser preferences. Use the separate [authenticated SSH commands](operations.md) for control.
 - Use the [planning runbook](planning.md) for private revision files, supported reference formats and manual conflicts. Generation never publishes to Git. The [dashboard update](dashboard.md) advances the hub to schema 7. Extensions to the monitor use bounded, per-worker settings and the existing session and attempt records.
 
 ## Roadmap items still open

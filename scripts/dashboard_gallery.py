@@ -365,6 +365,14 @@ with tempfile.TemporaryDirectory() as td:
             page = browser.new_page(viewport={"width": 1366, "height": 900})
             page.goto(url)
             page.wait_for_selector(".xterm")
+            page.locator("#split").click()
+            page.locator("#pair select").last.select_option("W04")
+            assert page.locator(".tile:visible strong").all_text_contents() == [
+                "W01",
+                "W04",
+            ]
+            page.locator("#all").click()
+            assert page.locator(".tile:visible").count() == 4
             page.locator(".tile button").first.click()
             page.wait_for_timeout(350)
             shot(page, "expanded-terminal")
@@ -398,6 +406,14 @@ with tempfile.TemporaryDirectory() as td:
             page.locator("#summary", has_text="Recovery hold").wait_for()
             shot(page, "recovery-hold")
             p.boot()
+            # A manual assignment and its unrelated shell are not Codex.
+            watch.terminate()
+            watch.wait()
+            panes = []
+            page.goto(start("--codex"))
+            page.locator("h1", has_text="Codex Live").wait_for(timeout=6000)
+            assert not page.locator(".xterm").count()
+            assert "Status only" in page.locator("#extra").inner_text()
             assert not errors, errors
             browser.close()
         gallery()

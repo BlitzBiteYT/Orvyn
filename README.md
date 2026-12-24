@@ -18,7 +18,7 @@ Use `orvyn simulate --config examples/scenario.json` from this checkout to try f
 
 ## Dashboard and menus
 
-Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private status page, or run `orvyn watch --status-only` directly. Use `orvyn watch` to mirror current local tmux workers. Authorize Git snapshots, event history and encrypted playback separately. Changes uses green additions and red deletions with explicit signs. See the [dashboard guide](docs/dashboard.md) for the 16 views, SSH forwarding, capture safety, usage charts and named layouts.
+Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private status page, or run `orvyn watch --status-only` directly. Choose **4 → 1** or run `orvyn watch --codex` for live, read-only Codex CLI screens. Local assignments appear automatically. Paired workers opt in over SSH. Cloud jobs without a CLI show status. Use `orvyn watch --workers W01 W03` to limit the screens on Overview. Authorize Git snapshots, event history and encrypted playback separately. Changes uses green additions and red deletions with explicit signs. See the [dashboard guide](docs/dashboard.md) for the 16 views, SSH forwarding, capture safety, usage charts and named layouts.
 
 This branch migrates to **schema 7**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
@@ -108,7 +108,7 @@ Choose a **trusted**, clean, disposable Git checkout with an existing origin and
 
 1. Enter your **target checkout** and run `orvyn init --target main`. Leave `orvyn hub` running in this terminal.
 2. In another terminal run `orvyn plan "Add a --version switch and test it"`. Read the proposed plan. Use `orvyn approve plan 1` for revision 1 or `orvyn reject 1 --reason "Keep the existing greeting"` and request a new draft.
-3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, [provider automation](docs/provider-automation.md), an operator-managed Cloud run or manual execution. Run `orvyn watch` for a launched local pane or `orvyn watch --status-only` for task state alone.
+3. Run `orvyn brief`. Use its branch and exact start commit. Choose a local Codex TUI, [provider automation](docs/provider-automation.md), an operator-managed Cloud run or manual execution. Run `orvyn watch` for Overview with Codex Live or `orvyn watch --status-only` for task state alone.
 4. Push your task commit to the assigned branch. Use `orvyn checkpoint`, `orvyn check`, `orvyn submit` and `orvyn review`. Approval requires the exact reviewed commit and target. Keep the source branch intact. Verify completion immediately after the approved fast-forward or exact two-parent merge, before any further target updates.
 
 **[Complete pilot runbook](docs/pilot.md)** covers branch commands, recovery after a crash, a second terminal, phone access and operating without Codex. Run `orvyn` for the interactive menu or `orvyn --help` for all subcommands.

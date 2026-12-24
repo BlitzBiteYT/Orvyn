@@ -83,7 +83,8 @@
         <div class="flex tools">
           <h2>Live terminals</h2>
           <span id="count"></span>
-          <button id="zoom">Actual size</button>
+          <button id="split">Split</button
+          ><button id="zoom">Actual size</button>
           <details id="layout">
             <summary>Layout</summary>
             <div class="popover">
@@ -98,6 +99,11 @@
           <button id="all">All panes</button>
           <nav class="flex"></nav>
         </aside>
+        <div id="pair" hidden>
+          <select aria-label="First worker"></select>
+          +
+          <select aria-label="Second worker"></select>
+        </div>
         <div id="grid"></div>
       </section>
       <section id="members" hidden>
@@ -108,7 +114,7 @@
         </p>
         <div id="roster"></div>
       </section>
-      <p id="notice">Connecting to the local terminal mirror…</p>
+      <p id="notice">Connecting to the local dashboard…</p>
     </main>
     <script src="/xterm.js"></script>
     <script src="/pages.js"></script>

@@ -461,6 +461,8 @@ def launch_guard(run):
 
 
 def start(db, args):
+    no_daemon = getattr(args, "no_daemon", False)
+    require(not no_daemon or args.codex, "Use --no-daemon with --codex.")
     with write(db):
         cfg = config(db)
         t = choose(db, args, args.worker)
@@ -583,7 +585,13 @@ def start(db, args):
                     require(not context.held(db), "Context hold.")
                     require(reserved["state"] == "launching", "Launch cancelled.")
                 pane = (
-                    providers.launch(workspace or cfg["repo"], run, args.model, prompt)
+                    providers.launch(
+                        workspace or cfg["repo"],
+                        run,
+                        args.model,
+                        prompt,
+                        no_daemon=no_daemon,
+                    )
                     if local
                     else None
                 )
@@ -603,7 +611,7 @@ def start(db, args):
     if hasattr(args, "occurrence"):
         return run
     if local:
-        return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch {args.worker}={pane}"
+        return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch --workers {args.worker}"
     return f"Registered {source} attempt {run}. Operator manages execution.\nWorkspace: {workspace or 'operator'}\n{prompt}"
 
 

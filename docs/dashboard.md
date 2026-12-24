@@ -21,7 +21,7 @@ For an existing installation, follow the [upgrade procedure](parallel.md#install
 # Terminal A
 orvyn hub
 # Terminal B
-orvyn watch --status-only
+orvyn watch --codex
 ```
 
 Open the full printed link, including its private fragment. Use Ctrl+C to close the viewer. Reopen the original link to authenticate a refreshed tab. The token is held in memory. For a phone or another computer, run the following on the client and open the private link on that client.
@@ -31,6 +31,39 @@ ssh -N -L 8765:127.0.0.1:8765 user@hub-host
 ```
 
 Do not expose the viewer publicly. Anyone with the link and network access can read everything granted to that viewer. Never use a browser link for privileged approval or shell input.
+
+## Codex Live
+
+Use a dedicated tmux session. Sign in **before** sharing, away from all mirrored screens. Start interactive workers using the existing approved workflow with `orvyn start --codex --model "$MODEL"`. The viewer can start before the workers.
+
+If the CLI stays on its welcome screen, check the actual session and the worker’s local Codex configuration. On versions that list `--no-daemon` in `codex --help`, you can use `orvyn start --codex --no-daemon --model "$MODEL"` for a new approved assignment. This skips the shared Codex background server and leaves the Orvyn hub running. For a paired worker add the same option to the direct Codex invocation below. Check the existing attempt before starting another one.
+
+| Command | What the link grants |
+|---|---|
+| `orvyn watch` | Overview plus current and future interactive assignments |
+| `orvyn watch --codex --workers W01 W03` | Open Codex Live with only those screen slots. Task and usage metadata remain project-wide. |
+| `orvyn watch --attach M01=%5 --attach W02=%6` | Also include a dedicated interactive manager and the current manual W02 assignment. Replace the example pane IDs. |
+| `orvyn watch --status-only` | Dashboard metadata without live screen capture |
+| `orvyn watch --terminal W01=%0` | General local mirror for an explicitly authorized pane. Positional pane mappings still select this mode for compatibility. |
+
+Use `tmux -L orvyn list-panes -a` to find IDs. Use `--socket NAME` for explicitly chosen panes on another server. Automatically launched assignments always use Orvyn’s server. Automatic capture verifies the assigned run, pane, tmux server and process identity before and after reading. A replacement process requires a fresh selection. The host needs Linux-style access to its own process metadata in /proc and the same Codex launcher on PATH. A shell running Codex as a child is unsupported. Start the executable directly in tmux. General mirror mode can expose arbitrary shell output and bypasses Codex identification.
+
+The viewer samples visible text, cursor and colors about every 800 ms in a foreground tab. Background tabs poll less frequently. Unchanged frames reuse the last rendering. The age reports time since this tab saw the screen change. A paused or lost stream clears the image on the next check. Fast output can be missed. The dashboard cannot send keys, answer Codex prompts or start a worker. Native Codex warnings and approval prompts belong to that CLI. Cloud, App Server, Ollama and unconnected manual jobs have status cards. Noninteractive manager commands have no CLI to display.
+
+### Paired worker sharing
+
+Follow [Shared Relay](shared-relay.md) to pair and claim the task. On the worker device, in the approved checkout at the assigned branch and commit, set RUN to the claimed relay run ID, HOST to the restricted SSH alias, WORKSPACE to the paired workspace and MODEL to the assigned model.
+
+```sh
+tmux -L orvyn new-session -d -s "$RUN" codex --model "$MODEL" --sandbox workspace-write
+tmux -L orvyn attach -t "$RUN"
+# After checking the screen and entering the assigned brief, detach with Ctrl+B then D.
+orvyn remote share "$HOST" --run "$RUN" --workspace "$WORKSPACE"
+```
+
+The host-first form `orvyn remote "$HOST" share` accepts the same options. Use `--pane %3` to select a specific dedicated Codex pane within that run. Ctrl+C ends sharing without stopping work. Usage listening and screen sharing are separate. The owner runs `orvyn watch --codex`. Never expose tmux sockets or authorize general shell access to the hub.
+
+The restricted SSH gateway checks the paired key, workspace and current claim. Only the newest sanitized frame is available through a private local socket. A missing heartbeat expires it after four seconds. Revocation, recovery, disconnect and task completion invalidate the stream. Reconnect explicitly after interruption. Offline projects cannot share remotely. Remote shares are live only. A viewer can still take screenshots. The gateway authenticates the sender, who controls their own device and can misrepresent content. Never treat a screen as proof of work or approval.
 
 ## Terminal navigation
 
@@ -56,7 +89,7 @@ Use `ORVYN_MENU=legacy orvyn` for the old shortcuts, `ORVYN_COMPACT=1 orvyn` for
 
 - **Overview, Tasks and Dependencies** show counts, queue filters, a board or list, task details and linked prerequisites. Select a task for checks, checkpoint, approvals and any matching terminal. A blocked task retains its workflow stage.
 - **Workers and Usage** separate manager, workers and reserves. Context measures occupied tokens. Account limits come from the last requested provider windows. Run `orvyn usage --all` on a connected hub to refresh. Five-minute-old readings may be stale. A reset countdown does not prove a new allowance. Missing data stays unknown.
-- **Terminals** mirrors selected local tmux screens. Cloud observations stay separate. Drag pane headers to swap tiles. Resize vertically using the lower corner on desktop, pin a manager, focus one pane or expand fullscreen where supported. Swipe a header to cycle on phones. Layout can stack panes or save named presets. Presets use pane positions, so restore with the original selection order.
+- **Codex Live** follows interactive workers. Grid shows the team. Split compares two selectable workers. Open an individual screen from Tasks, Workers or Usage. Cloud observations stay separate. Drag pane headers to swap tiles. Resize vertically using the lower corner on desktop, pin a manager, focus one pane or expand fullscreen where supported. Swipe a header to cycle on phones. Layout can stack panes or save named presets. Presets use pane positions, so restore with the original selection order.
 - **Changes, Files and Checkpoints** show the selected immutable commits and the latest verified session checkpoints. Choose a base and target to compare, then select a file. Added lines have a green background and a plus sign. Deleted lines have a red background and a minus sign. Launch again with new commits to change the authorized snapshots.
 - **Analytics** offers one day, seven days, thirty days and all available history. Active and blocked time use recorded task transitions. Utilization divides active wall time by the tracked period within the selection. Average active time groups attempts by task. Retries count subsequent attempts and pass rates use recorded test events. Time is approximate across interrupted runs and gaps. Spending uses explicit readings. Charts show the last 80 points per series from up to 2,000 recent samples. No historical account data is inferred. `orvyn inspect history` prints the last seven days.
 - **Playback** shows only explicitly shared recording IDs. Seek by captured frame. Playback advances one changed screen every 800 ms, with original capture times and dimensions displayed. Fast changes can be missed and idle time is compressed.
@@ -77,14 +110,14 @@ Run in the registered checkout. Only grant reviewed full commit IDs. The viewer 
 
 ## Record and play a dedicated pane
 
-Never select login screens, credentials or private output. Common sign-in and secret patterns suppress entire frames before live display and capture. This cannot guarantee redaction. Use a dedicated non-sensitive pane even for live-only use. The example assumes the default orvyn tmux socket and pane %0. Inspect actual IDs first.
+Never select login screens, credentials or private output. Common sign-in and secret patterns suppress entire frames before live display and capture. This cannot guarantee redaction. Use a dedicated non-sensitive pane even for live-only use. The example requires an active local W01 Codex assignment. Recording stops when the selected assignment disappears or changes. Use `orvyn watch --terminal --record W01 W01=%0` for an explicitly authorized general terminal.
 
 ```sh
 tmux -L orvyn list-panes -a
 export ORVYN_BACKUP_KEY="$HOME/.orvyn-recording-key"
 # Create once if no key exists. Keep it outside Git and the state directory.
 orvyn backup keygen
-orvyn watch --record W01 W01=%0
+orvyn watch --codex --record W01
 # Stop watch with Ctrl+C, then list IDs and explicitly authorize one.
 orvyn recordings
 orvyn watch --status-only --playback "$RECORDING_ID"

@@ -1,3 +1,17 @@
+# Codex Live validation
+
+See [Codex Live setup](dashboard.md#codex-live). No migration or additional browser dependencies are required.
+
+- Linux x86_64, Python 3.12, tmux and headless Chromium. The full suite ran in four groups with `ORVYN_TEST_MODEL=smollm2:135m`. All 105 tests in those groups passed. An additional relay expiry and filtering test passed separately, for 106 distinct tests. The local model check used Ollama. The targeted terminal and live tests were repeated after adding the optional standalone Codex launch.
+- The local run began with an empty dashboard, then discovered a newly launched W01. Codex CLI 0.172.0-alpha.2 displayed the startup screen but did not send the assignment to the loopback provider in the shared-server trial. With `--no-daemon`, the provider received the brief instruction and the dashboard displayed its scripted response. No production account was used.
+- The Codex Live gallery used dedicated interactive Codex processes attached to four manual assignments and an optional M01 in disposable workspaces. Scripted loopback responses exercised real CLI patch operations in two directories. Both files changed and the CLI rendered red deletions and green additions. Context and usage are sample readings. Chromium exercised grid, focus, selectable split, manager pinning, Usage navigation and phone widths. The 13 PNGs were checked in an offline HTML document and the ZIP passed an integrity check.
+- A separate installed wheel and a loopback OpenSSH server exercised the restricted key, claim, live screen transfer and disappearance after disconnect. The account check was simulated. Tests also rejected another worker’s key, a revoked binding, remote recording and stale frames. The gateway suppressed a sensitive frame with embedded formatting. A manually reported Cloud job displayed status without a CLI.
+- `scripts/dashboard_gallery.py` separately exercised all 16 views and nine terminal menu groups with the general mirror, saved presets, split selection, Git colors, playback, holds, and exclusion of unrelated manual shells from Codex Live.
+
+No physical Termux phone, separate remote machine, paid provider account or actual Cloud execution was tested for this change. Process inspection needs readable Linux /proc metadata. Sensitive-content detection is heuristic and sampling can miss short-lived output. Remote senders control their devices.
+
+---
+
 # Dashboard redesign validation
 
 See the [dashboard runbook](dashboard.md) for activation, rollback and the reproducible screenshot fixture.

@@ -22,7 +22,7 @@ if [ "$1" = exec ]; then
     fi
 else
     printf 'TEST TERMINAL • %s\\n' "$2"
-    exec cat
+    read -r unused
 fi
 """
 

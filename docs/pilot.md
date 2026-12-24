@@ -53,11 +53,11 @@ Orvyn starts a dedicated tmux session with Codex in workspace-write mode. Attach
 
 ## 4. Open the private monitor
 
-In another terminal, run `orvyn watch` for the current local worker, or `orvyn watch --status-only` without tmux. To select panes explicitly, check their IDs first.
+In another terminal, run `orvyn watch` for Overview or `orvyn watch --codex` for [Codex Live](dashboard.md#codex-live), or `orvyn watch --status-only` without tmux. To select panes explicitly, check their IDs first.
 
 ```sh
 tmux -L orvyn list-panes -a -F '#{session_name} #{pane_id}'
-orvyn watch W01=%0 Hub=%1
+orvyn watch --terminal W01=%0 Hub=%1
 ```
 
 Use your own IDs. For the default tmux server use `--socket default`. View only panes you are authorized to observe. Never mirror the terminal printing the viewer link or a shell used for sign-in. Stop the viewer before repurposing a pane.
