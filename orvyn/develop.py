@@ -15,7 +15,16 @@ from .scheduler import contains
 from .store import Problem, config, event, home, require, write
 
 MIB = 1 << 20
-SENSITIVE = {"delete", "restore", "publish", "profile", "terminal", "import"}
+SENSITIVE = {
+    "revert",
+    "delete",
+    "restore",
+    "publish",
+    "profile",
+    "terminal",
+    "import",
+    "revoke",
+}
 FLAGS = {"inspect", "edit", "run", "preview", "terminal", "restore"}
 
 
@@ -267,41 +276,47 @@ def compare(db, a, b, extra=None):
     return result
 
 
-def check_live(repo, source, path, base):
+def check_live(repo, source, paths, base):
     # Only inspect a worktree checked out at this exact branch. Never follow links.
     for record in local(repo, "worktree", "list", "--porcelain").split("\n\n"):
         fields = dict(line.partition(" ")[::2] for line in record.splitlines())
         if not fields.get("branch") or fields["branch"] != source["ref"]:
             continue
         require(fields.get("HEAD") == source["sha"], "Checkout moved.")
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
-        fd = os.open(fields["worktree"], flags)
-        try:
-            parts = path_ok(path).split("/")
-            for part in parts[:-1]:
-                more = os.open(part, flags, dir_fd=fd)
-                os.close(fd)
-                fd = more
-            with os.fdopen(
-                os.open(
-                    parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd
-                ),
-                "rb",
-            ) as f:
-                s = os.fstat(f.fileno())
-                require(
-                    stat.S_ISREG(s.st_mode)
-                    and s.st_nlink == 1
-                    and path in base
-                    and digest(f.read(32 * MIB + 1)) == base[path][1],
-                    "Checkout changed. Review newer work.",
-                )
-        except FileNotFoundError:
-            require(path not in base, "Source file removed.")
-        except OSError:
-            raise Problem("Unsafe or inaccessible checkout path.") from None
-        finally:
+        for path in paths:
+            check_file(fields["worktree"], path, base)
+
+
+def check_file(root, path, base):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    require(os.path.isabs(root), "Unrecognized checkout.")
+    fd = os.open("/", flags)
+    try:
+        # Walk the registered root as well as the relative file, using descriptors.
+        parts = [p for p in root.split("/") if p] + path_ok(path).split("/")
+        for part in parts[:-1]:
+            more = os.open(part, flags, dir_fd=fd)
             os.close(fd)
+            fd = more
+        with os.fdopen(
+            os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd),
+            "rb",
+        ) as f:
+            s = os.fstat(f.fileno())
+            require(
+                stat.S_ISREG(s.st_mode)
+                and s.st_nlink == 1
+                and path in base
+                and bool(s.st_mode & 0o100) == (base[path][0] == "100755")
+                and digest(f.read(32 * MIB + 1)) == base[path][1],
+                "Checkout changed. Review newer work.",
+            )
+    except FileNotFoundError:
+        require(path not in base, "Source file removed.")
+    except OSError:
+        raise Problem("Unsafe or inaccessible checkout path.") from None
+    finally:
+        os.close(fd)
 
 
 def fresh(db, source):
@@ -315,6 +330,7 @@ def fresh(db, source):
         t = db.execute("SELECT * FROM plans WHERE id=?", (source["task"],)).fetchone()
         require(
             t
+            and t["state"] not in operations.ACTIVE
             and [t["checkpoint"], t["attempt"], t["version"]]
             == [source["sha"], source["attempt"], source["version"]],
             "Worker changed. Reopen its checkpoint.",
@@ -381,7 +397,15 @@ def mutate(db, d, authorize):
         source, old = revision(db, n)
         tree = old.copy()
         fresh(db, source)
-        if op == "import":
+        if op == "revert":
+            require(
+                source["ref"] or source["task"],
+                "Open the current destination branch first.",
+            )
+            _, tree = revision(db, d["target"])
+            verify(db, tree)
+            verify(db, old)
+        elif op == "import":
             for path, item in d["changes"].items():
                 path_ok(path)
                 if item is None:
@@ -423,18 +447,22 @@ def mutate(db, d, authorize):
                 raise Problem("Unknown edit.")
         validate(tree)
         base = revision(db, source["root"])[1]
-        for path in changed(old, tree):
+        touched = changed(old, tree)
+        for path in touched:
             require(
                 not source.get("paths")
                 or any(contains(p, path) for p in source["paths"]),
                 "Outside task scope.",
             )
-            check_live(repo, source, path, base)
+        if touched:
+            check_live(repo, source, touched, base)
     with write(db, lease=cfg["lease"]):
         authorize()
         guard(db, n)
-        if op != "restore":
+        if op not in ("restore", "open"):
             fresh(db, source)
+        if op == "open" and source["ref"]:
+            require(refs(repo).get(source["ref"]) == source["sha"], "Branch advanced.")
         for key, body in blobs.items():
             db.execute("INSERT OR IGNORE INTO dev_blobs VALUES(?,?)", (key, body))
         require(
@@ -451,10 +479,10 @@ def mutate(db, d, authorize):
             }
             insert(db, None, base_source, baseline, "worker base")
             verify(db, baseline)
-        if op == "restore":
+        if op in ("restore", "revert"):
             require(
                 not db.execute(
-                    "SELECT 1 FROM dev_runs WHERE state='running'"
+                    "SELECT 1 FROM dev_runs WHERE state IN ('running','revoked')"
                 ).fetchone(),
                 "A new job started.",
             )
@@ -466,7 +494,10 @@ def mutate(db, d, authorize):
         )
         verify(db, revision(db, result)[1])
         event(db, "develop." + op, number=result)
-    return {"revision": result, "recovery": recovery if op == "restore" else None}
+    return {
+        "revision": result,
+        "recovery": recovery if op in ("restore", "revert") else None,
+    }
 
 
 def publish(db, n, authorize):
@@ -482,14 +513,19 @@ def publish(db, n, authorize):
     base = revision(db, source["root"])[1]
     names = changed(base, tree)
     require(names, "No changes.")
-    for p in names:
-        check_live(repo, source, p, base)
+    check_live(repo, source, names, base)
     branch = f"refs/heads/owner/draft-{n}"
     record = db.execute(
         "SELECT * FROM dev_publications WHERE revision=?", (n,)
     ).fetchone()
     if record:
         sha = record["sha"]
+        require(
+            record["branch"] == branch
+            and snapshot(repo, sha)[0] == tree
+            and local(repo, "rev-parse", sha + "^") == source["sha"],
+            "Pending publication changed.",
+        )
     else:
         with tempfile.TemporaryDirectory(dir=home()) as tmp:
 
@@ -540,7 +576,16 @@ def publish(db, n, authorize):
         fresh(db, source)
         if refs(repo).get(branch) != sha:
             require(not record or record["state"] == "pending", "Published ref moved.")
-            local(repo, "update-ref", branch, sha, "0" * len(sha))
+            require(branch not in refs(repo), "Owner branch already exists.")
+            commands = []
+            if source["ref"]:
+                commands.append(f"verify {source['ref']} {source['sha']}")
+            commands.append(f"create {branch} {sha}")
+            plumbing(
+                repo,
+                ["update-ref", "--stdin", "--no-deref"],
+                ("\n".join(commands) + "\n").encode(),
+            )
         db.execute("UPDATE dev_publications SET state='created' WHERE revision=?", (n,))
         event(db, "develop.publish", number=n)
     return {"branch": branch, "sha": sha}
@@ -588,6 +633,8 @@ def service(db, s, d, authorize, confirmed=False):
         "Development disabled or project identity changed.",
     )
     op = d["op"]
+    if "revision" in d:
+        require(type(d["revision"]) is int and d["revision"] >= 0, "Invalid revision.")
     require(op not in SENSITIVE or confirmed, "Review and confirm this action.")
     if op == "overview":
         return overview(db)
@@ -661,20 +708,21 @@ def service(db, s, d, authorize, confirmed=False):
         "delete",
         "rename",
         "restore",
+        "revert",
         "checkpoint",
         "publish",
         "import",
     ):
         require(
-            enabled("edit") and (op != "restore" or enabled("restore")),
+            enabled("edit") and (op not in ("restore", "revert") or enabled("restore")),
             "Editing or restore disabled.",
         )
         if op == "publish":
             return publish(db, n, authorize)
-        if op == "restore":
+        if op in ("restore", "revert"):
             require(
                 not db.execute(
-                    "SELECT 1 FROM dev_runs WHERE state='running'"
+                    "SELECT 1 FROM dev_runs WHERE state IN ('running','revoked')"
                 ).fetchone(),
                 "Wait for active jobs to stop.",
             )

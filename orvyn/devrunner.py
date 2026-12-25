@@ -12,6 +12,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import unquote
 
 from . import access, operations
 from .dashboard import sensitive
@@ -102,11 +103,15 @@ def capabilities():
     supported = all(
         Path(p).exists() for p in (BWRAP, "/usr/bin/python3", "/usr/bin/prlimit")
     )
+    # System tooling is mounted read-only. Never mount a private hub home there.
+    if home().is_relative_to("/usr") or home().is_relative_to("/etc/fonts"):
+        supported = False
     if supported:
         try:
             supported = (
                 subprocess.run(
-                    ROOT + ["--disable-userns", "/bin/true"],
+                    ROOT
+                    + ["--size", str(MIB), "--tmpfs", "/work", *INNER, "/bin/true"],
                     check=False,
                     capture_output=True,
                     timeout=3,
@@ -198,6 +203,7 @@ class Job:
         self.output = ""
         self.frame = {}
         self.changes = None
+        self.pending = None
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     def stop(self, reason="cancelled"):
@@ -213,6 +219,12 @@ class Job:
             enabled("run")
             and enabled("inspect")
             and (self.kind == "test" or enabled(self.kind))
+            and (
+                self.state != "running"
+                or db.execute(
+                    "SELECT 1 FROM dev_runs WHERE id=? AND state='running'", (self.id,)
+                ).fetchone()
+            )
             and online(db)
             and cfg["lease"] == self.lease
             and not cfg["recovery"]
@@ -258,15 +270,44 @@ class Job:
                 self.changes = changes
             elif "error" in msg:
                 self.output += msg["error"]
+                self.pending = None
             elif "frame" in msg:
-                if sensitive(msg["route"]):
+                if len(msg["route"]) > 300 or sensitive(unquote(msg["route"])):
                     msg["route"] = "/[private]"
                 self.frame = msg
+                self.pending = None
             elif "element" in msg and msg["selected"] == self.frame.get("seq"):
                 element = msg["element"]
-                if element and sensitive(encode(element)):
-                    element = {"tag": element["tag"], "bounds": element["bounds"]}
-                self.frame = {**self.frame, "element": element}
+                if element:
+                    # DOM-derived values remain untrusted even inside an isolated browser.
+                    bounds = element["bounds"]
+                    require(
+                        len(bounds) == 4
+                        and all(type(x) is int and abs(x) < 1000000 for x in bounds),
+                        "Invalid element geometry.",
+                    )
+                    safe = {"bounds": bounds}
+                    for field in ("tag", "role", "selector", "label"):
+                        value = element.get(field)
+                        if (
+                            isinstance(value, str)
+                            and value.isprintable()
+                            and len(value) <= 128
+                            and not sensitive(unquote(value))
+                        ):
+                            safe[field] = value
+                    scroll = element.get("scroll", [])
+                    if len(scroll) == 2 and all(
+                        type(v) in (int, float) and abs(v) < 1000000 for v in scroll
+                    ):
+                        safe["scroll"] = scroll
+                    element = safe
+                self.frame = {
+                    **self.frame,
+                    "element": element,
+                    "selection": msg.get("selection"),
+                }
+                self.pending = None
 
     def run(self):
         code = None
@@ -315,8 +356,14 @@ class Job:
             self.state = self.reason or state
             try:
                 with closing(connect()) as db, write(db, admin=True):
+                    if db.execute(
+                        "SELECT 1 FROM dev_runs WHERE id=? AND state='revoked'",
+                        (self.id,),
+                    ).fetchone():
+                        self.state = "interrupted"
+                        self.reason = "interrupted"
                     db.execute(
-                        "UPDATE dev_runs SET state=?,elapsed=?,code=?,output=? WHERE id=? AND state='running'",
+                        "UPDATE dev_runs SET state=?,elapsed=?,code=?,output=? WHERE id=? AND state IN ('running','revoked')",
                         (
                             self.state,
                             time.monotonic() - self.started,
@@ -382,6 +429,12 @@ class Job:
             if t == "wheel":
                 data["delta"] = max(-1000, min(1000, int(msg["delta"])))
         with self.lock:
+            if self.kind == "preview":
+                require(
+                    self.pending is None and data["seq"] == self.frame.get("seq"),
+                    "Wait for the new frame.",
+                )
+                self.pending = data["seq"]
             self.proc.stdin.write((encode(data) + "\n").encode())
             self.proc.stdin.flush()
 
@@ -406,6 +459,24 @@ def reviewed(s, d):
 
 def action(db, s, d, authorize):
     op, n = d["op"], d["revision"]
+    if op == "revoke":
+        require(enabled("run"), "Execution disabled.")
+        with write(db):
+            authorize()
+            guard(db, n)
+            require(
+                db.execute(
+                    "DELETE FROM dev_profiles WHERE id=? AND digest=?",
+                    (d["profile"], d["digest"]),
+                ).rowcount,
+                "Command changed.",
+            )
+            db.execute(
+                "UPDATE dev_runs SET profile=NULL, state=CASE WHEN state='running' THEN 'revoked' ELSE state END WHERE profile=?",
+                (d["profile"],),
+            )
+            event(db, "develop.revoke", number=d["profile"])
+        return
     if op == "profile":
         require(
             enabled("run") and (d["kind"] == "test" or enabled("preview")),
@@ -425,6 +496,7 @@ def action(db, s, d, authorize):
         if op == "input":
             return job.send(d["input"])
         frame = job.frame.copy()
+        frame["busy"] = job.pending is not None
         if d.get("seq") == frame.get("seq"):
             frame.pop("frame", None)
         return dict(
@@ -476,12 +548,20 @@ def action(db, s, d, authorize):
         authorize()
         require(
             db.execute(
-                "SELECT count(*) FROM dev_runs WHERE state='running'"
+                "SELECT count(*) FROM dev_runs WHERE state IN ('running','revoked')"
             ).fetchone()[0]
             < 4,
             "Four project jobs already running.",
         )
         operations.check_stop(db, source.get("worker"))
+        if profile_id:
+            require(
+                db.execute(
+                    "SELECT 1 FROM dev_profiles WHERE id=? AND digest=?",
+                    (profile_id, d["digest"]),
+                ).fetchone(),
+                "Command revoked.",
+            )
         if op == "terminal":
             guard(db, n)
         run = db.execute(

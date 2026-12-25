@@ -16,6 +16,7 @@ let token = location.hash.slice(1),
   archived = false,
   selected = [],
   typing = "",
+  previewDraft = null,
   noticeTimer,
   streaming = false;
 history.replaceState(null, "", "/");
@@ -495,6 +496,18 @@ async function ask() {
     )
   )
     return;
+  if (previewDraft) {
+    const now = await api("develop", { op: "overview" });
+    if (
+      (now.revision !== previewDraft.revision || now.stale) &&
+      !confirm(
+        "This preview is historical. Send the original reference for R" +
+          previewDraft.revision +
+          "?",
+      )
+    )
+      return;
+  }
   await ensureChat();
   if (typing.trim() !== "/status")
     await api("conversation", {
@@ -523,6 +536,7 @@ async function ask() {
       },
     );
     typing = "";
+    previewDraft = null;
     selected = [];
     if (r.notice) notice(r.notice);
   } finally {
@@ -581,6 +595,7 @@ async function act(el) {
     token = csrf = "";
     D = null;
     typing = "";
+    previewDraft = null;
     selected = [];
     app.textContent = "Signed out. Restart orvyn workspace to reconnect.";
     return;
@@ -693,6 +708,7 @@ async function act(el) {
   if (a === "new" || a === "chat") {
     selected = [];
     typing = "";
+    previewDraft = null;
     if (a === "new") archived = false;
     return reload(id || (await api("conversation")));
   }
@@ -704,6 +720,7 @@ async function act(el) {
   if (a === "archive") {
     selected = [];
     typing = "";
+    previewDraft = null;
     await api("conversation", { id: D.chat, archived: !active().archived });
     return reload(null);
   }

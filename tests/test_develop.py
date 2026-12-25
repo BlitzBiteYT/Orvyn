@@ -6,20 +6,24 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import ExitStack
 from http.client import HTTPConnection
 from unittest.mock import patch
 
-from orvyn import backup, develop, devrunner, owner, store
+from orvyn import backup, develop, devrunner, operations, owner, profiles, store
 from orvyn.demo import Pilot
 
 
 class Develop(unittest.TestCase):
     def setUp(self):
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        self.managed = contexts.enter_context
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.enterContext(patch.dict(os.environ))
+        contexts.callback(tmp.cleanup)
+        self.managed(patch.dict(os.environ))
         self.p = Pilot(tmp.name)
-        self.addCleanup(self.p.stop)
+        contexts.callback(self.p.stop)
         (self.p.repo / "index.html").write_text(
             '<button id="buy" onclick="this.remove()">Checkout</button>'
         )
@@ -27,16 +31,17 @@ class Develop(unittest.TestCase):
         self.p.boot()
         os.environ.update(self.p.env)
         self.db = store.connect()
-        self.addCleanup(self.db.close)
+        contexts.callback(self.db.close)
         self.s = owner.Session(None)
         self.s.auth({"Authorization": "Bearer " + self.s.token}, "login")
-        self.addCleanup(self.close_jobs)
+        contexts.callback(self.close_jobs)
         self.sha = self.p.git("rev-parse", "HEAD")
         self.call("open", sha=self.sha, ref="refs/heads/main")
 
     def close_jobs(self):
         for j in list(self.s.jobs.values()):
             j.stop()
+            j.done.wait(4)
         self.wait(lambda: all(j.state != "running" for j in self.s.jobs.values()))
 
     def call(self, op, **kw):
@@ -125,10 +130,36 @@ class Develop(unittest.TestCase):
         self.assertEqual(develop.current(self.db), 1)
 
     def test_approval_and_viewer_rejection(self):
-        srv = self.enterContext(owner.server())
+        srv = self.managed(owner.server())
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
-        for op in ("save", "terminal", "test", "restore", "overview"):
+        for op in (
+            "overview",
+            "lanes",
+            "graph",
+            "open",
+            "read",
+            "create",
+            "rename",
+            "delete",
+            "save",
+            "publish",
+            "restore",
+            "revert",
+            "checkpoint",
+            "diff",
+            "import",
+            "review",
+            "output",
+            "terminal",
+            "profile",
+            "revoke",
+            "test",
+            "preview",
+            "poll",
+            "close",
+            "input",
+        ):
             conn = HTTPConnection("127.0.0.1", srv.server_port)
             conn.request(
                 "POST",
@@ -150,6 +181,9 @@ class Develop(unittest.TestCase):
         with self.assertRaises(store.Problem):
             self.call("restore", target=1)
         self.assertFalse(self.s.jobs)
+        for op in develop.SENSITIVE:
+            with self.subTest(op=op), self.assertRaises(store.Problem):
+                self.call(op)
 
     def launch(self, kind, argv, **kw):
         if not devrunner.capabilities()["preview" if kind == "preview" else "run"]:
@@ -224,9 +258,22 @@ class Develop(unittest.TestCase):
         self.approve(
             "profile", kind="test", argv=["sh", "-c", "echo 'layout failed';exit 2"]
         )
-        srv = self.enterContext(owner.server())
+        srv = self.managed(owner.server())
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
+        operations.save(
+            self.db,
+            "model_catalog",
+            {"fixture": {"efforts": ["default"], "fast": False}},
+        )
+        operations.save(
+            self.db,
+            "model_M01",
+            profiles.profile(self.db, "M01") | {"model": "fixture"},
+        )
+        provider = self.managed(
+            patch("orvyn.manager.codex", return_value="Should we adjust the layout?")
+        )
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
             page = browser.new_page()
@@ -257,9 +304,30 @@ class Develop(unittest.TestCase):
                 click("Inspect element")
                 page.locator("#screen").click(position={"x": 20, "y": 14})
                 page.fill("#comment", "Keep it visible")
+                click("Mask a region")
+                page.locator("#screen").click(position={"x": 25, "y": 35})
+                page.locator("#screen").click(position={"x": 120, "y": 70})
+                page.get_by_text("Mask applied.", exact=False).wait_for()
+                page.check("#includeShot")
+                page.once("dialog", lambda d: d.accept())
                 click("Draft in Manager Chat")
+                page.locator('[data-do="remove"]').wait_for()
                 self.assertIn("Checkout now", page.input_value("#text"))
                 self.assertEqual(page.input_value("#mode"), "Plan")
+                self.assertFalse(store.tasks(self.db))
+                self.assertEqual(provider.call_count, 0)
+                page.fill("#text", "")
+                click("Develop")
+                page.locator("#screen").wait_for()
+                click("Inspect element")
+                page.locator("#screen").click(position={"x": 20, "y": 14})
+                page.fill("#comment", "Plan a narrow layout")
+                click("Draft in Manager Chat")
+                click("Send ↑")
+                page.get_by_text("Should we adjust the layout?", exact=True).wait_for()
+                self.assertEqual(provider.call_count, 1)
+                self.assertFalse(provider.call_args.args[6])
+                self.assertIn("Plan a narrow layout", provider.call_args.args[2])
                 self.assertFalse(store.tasks(self.db))
                 click("Develop")
                 click("Stop")
@@ -294,6 +362,16 @@ class Develop(unittest.TestCase):
                     page.evaluate("document.documentElement.scrollWidth<=390")
                 )
                 self.assertFalse(errors, errors)
+                self.p.stop()
+                self.p.boot()
+                self.assertIn(
+                    "Checkout now",
+                    self.call("read", path="index.html", revision=3)["text"],
+                )
+                self.assertNotIn(
+                    "Checkout now",
+                    self.call("read", path="index.html", revision=4)["text"],
+                )
             except Exception:
                 print(page.locator("body").inner_text()[-600:], errors)
                 raise
@@ -338,7 +416,7 @@ class Develop(unittest.TestCase):
     def test_stop_and_network_boundary(self):
         import socket
 
-        listener = self.enterContext(socket.socket())
+        listener = self.managed(socket.socket())
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
@@ -391,3 +469,82 @@ class Develop(unittest.TestCase):
             self.assertEqual(
                 develop.blob(copy, tree["draft.txt"][1]), b"only in private backup"
             )
+
+    def test_revoke_and_fast_clear(self):
+        for action in ("revoke", "stop"):
+            run = self.launch("test", ["sh", "-c", "echo start; sleep 60"])
+            job = self.s.jobs[run]
+            self.wait(lambda job=job: job.output)
+            if action == "stop":
+                operations.emergency(self.db, "all")
+                operations.emergency(self.db, "all", clear=True)
+            else:
+                p = self.call("overview")["profiles"][0]
+                self.approve("revoke", profile=p["id"], digest=p["digest"])
+                with self.assertRaises(store.Problem):
+                    self.call("test", profile=p["id"], digest=p["digest"])
+            self.assertTrue(job.done.wait(4))
+            self.assertEqual(self.call("output", run=run)["state"], "interrupted")
+
+    def test_preview_navigation_and_authority(self):
+        if not devrunner.capabilities()["preview"]:
+            self.skipTest("Preview unavailable")
+        srv = self.managed(owner.server())
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        # A real rendered page attempts an owner request and then changes location.
+        self.call(
+            "create", path="second.html", text="<button id='second'>After</button>"
+        )
+        self.call(
+            "create",
+            path="probe.html",
+            text=f"""<button id='before'>Before</button>
+        <script>
+        fetch('http://127.0.0.1:{srv.server_port}/api/stop',{{method:'POST',mode:'no-cors',body:'{{"all":true}}'}}).catch(()=>{{}});
+        setTimeout(()=>location.replace('/second.html'),1500);
+        </script>""",
+        )
+        run = self.launch(
+            "preview",
+            ["python3", "-m", "http.server", "8000"],
+            route="/probe.html",
+            width=390,
+            height=844,
+        )
+        job = self.s.jobs[run]
+        self.wait(lambda: job.frame)
+        self.assertEqual(job.frame["route"], "/probe.html")
+        time.sleep(1.8)
+        self.call(
+            "input", run=run, input={"seq": 1, "type": "inspect", "x": 20, "y": 15}
+        )
+        self.wait(lambda: job.frame["seq"] == 2)
+        self.assertTrue(job.frame["stale"])
+        self.assertNotIn("element", job.frame)
+        self.assertFalse(operations.stopped(self.db))
+        with patch.dict(os.environ, ORVYN_DEV_DISABLE="preview"):
+            self.assertTrue(job.done.wait(4))
+            self.assertEqual(job.state, "interrupted")
+            self.assertIn("index.html", self.call("overview")["files"])
+
+    def test_shared_revert_keeps_current_parent(self):
+        old = self.p.git("rev-parse", "HEAD^")
+        ref = next(r for r in self.call("graph") if r["sha"] == old)["refs"]
+        self.call("open", sha=old, ref=ref[0] if ref else "")
+        self.call("open", sha=self.sha, ref="refs/heads/main")
+        self.call("create", path="notes.txt", text="current draft")
+        with self.assertRaises(store.Problem):
+            self.call("revert", target=2)
+        result = self.approve("revert", target=2)
+        self.assertEqual(
+            self.call("read", revision=result["recovery"], path="notes.txt")["text"],
+            "current draft",
+        )
+        published = self.approve("publish")
+        self.assertEqual(self.p.git("rev-parse", published["sha"] + "^"), self.sha)
+        self.assertEqual(
+            self.p.git("rev-parse", published["sha"] + "^{tree}"),
+            self.p.git("rev-parse", old + "^{tree}"),
+        )
+        self.assertEqual(self.p.git("rev-parse", "HEAD"), self.sha)

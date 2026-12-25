@@ -160,7 +160,9 @@ def export(db, path, *, private=False):
                 "dev_publications",
             ):
                 copy.execute(f"DELETE FROM {table}")
-        copy.execute("UPDATE dev_runs SET state='interrupted' WHERE state='running'")
+        copy.execute(
+            "UPDATE dev_runs SET state='interrupted' WHERE state IN ('running','revoked')"
+        )
         # Keep seat and workflow history, revoke all logins and outstanding capabilities.
         copy.executescript("""
           UPDATE hub SET lease=NULL;

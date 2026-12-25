@@ -58,8 +58,14 @@ async function main() {
   if (!ready) throw Error("readiness");
   await page.evaluate(() => document.fonts.ready.then(() => true));
   await sleep(150);
-  let seq = 0;
-  async function frame() {
+  let seq = 0,
+    selection = 0,
+    last,
+    lastUrl,
+    nav = 0,
+    lastNav;
+  page.on("framenavigated", () => nav++);
+  async function shot() {
     if (new URL(page.url()).origin !== origin) throw Error("origin");
     const image = await page.screenshot({
       type: "png",
@@ -68,7 +74,21 @@ async function main() {
       timeout: 4000,
     });
     if (image.length > 4194304) throw Error("limit");
+    return image;
+  }
+  async function frame(stale = false) {
+    const current = nav,
+      url = page.url();
+    const image = await shot();
+    if (current !== nav || url !== page.url())
+      throw Error("navigation during capture");
+    last = image;
+    lastUrl = url;
+    lastNav = nav;
     emit({
+      stale,
+      browser: browser.version(),
+      captured: new Date().toISOString(),
       frame: image.toString("base64"),
       seq: ++seq,
       route: new URL(page.url()).pathname,
@@ -87,10 +107,18 @@ async function main() {
       emit({ error: "Frame changed. Retry." });
       continue;
     }
+    if (["click", "inspect"].includes(a.type)) {
+      const latest = await shot();
+      if (lastNav !== nav || lastUrl !== page.url() || !latest.equals(last)) {
+        await frame(true);
+        continue;
+      }
+    }
     if (a.type === "inspect") {
       const element = await page.evaluate(
         ([x, y]) => {
-          const el = document.elementFromPoint(x, y);
+          let el = document.elementFromPoint(x, y);
+          if (el) el = el.closest("button,a,[role],label") || el;
           if (!el) return null;
           const { x: left, y: top, width, height } = el.getBoundingClientRect();
           return {
@@ -106,13 +134,13 @@ async function main() {
         },
         [a.x, a.y],
       );
-      emit({ element, selected: seq });
+      emit({ element, selected: seq, selection: ++selection });
       continue;
     }
     if (a.type === "click") await page.mouse.click(a.x, a.y);
     if (a.type === "wheel") await page.mouse.wheel(0, a.delta);
     if (a.type === "key") await page.keyboard.press(a.key);
-    await sleep(70);
+    await sleep(25);
     await frame();
   }
 }

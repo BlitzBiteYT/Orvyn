@@ -167,6 +167,13 @@ def emergency(db, scope, clear=False):
             db.execute(
                 "INSERT OR IGNORE INTO stops VALUES(?,?)", (scope, int(time.time()))
             )
+            # Revocation survives a fast clear between supervisor heartbeats.
+            db.execute(
+                """UPDATE dev_runs SET state='revoked' WHERE state='running'
+                       AND (?='all' OR revision IN (SELECT id FROM dev_revisions
+                       WHERE CASE WHEN json_valid(source) THEN json_extract(source,'$.worker')=? ELSE 1 END))""",
+                (scope, scope),
+            )
             event(db, "stop.requested", worker=scope)
             for o in db.execute(
                 "SELECT * FROM offers WHERE state='pending'"

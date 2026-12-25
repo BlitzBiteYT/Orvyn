@@ -15,6 +15,8 @@ let model,
   file,
   offset = 0,
   filter = "",
+  folder = "",
+  page = 0,
   cycle = 0,
   term,
   pair,
@@ -61,6 +63,10 @@ async function refresh(next) {
   model = result;
   if (!model.revision) next = "History";
   baseline = baseline || model.source.baseline || model.source.root;
+  if (!model.files.some((x) => x.startsWith(folder))) {
+    folder = "";
+    page = 0;
+  }
   await show(next || pane);
 }
 export async function mount() {
@@ -111,28 +117,62 @@ async function historyView(tick) {
     call("lanes", { offset }),
   ]);
   if (tick !== cycle) return;
-  view.innerHTML = `<div class="dev-grid"><aside class="panel stack"><h3>Saved revisions</h3><small>Every save is recoverable.</small>${model.history.map((r) => `<div><strong>R${r.id} · ${esc(r.kind)}</strong><br><small>${esc(r.created)} UTC · ${short(r.sha)}${r.parent ? " ← R" + r.parent : ""}</small>${button("compare", "Compare", r.id)}${button("restore", "Restore…", r.id)}</div>`).join("")}</aside>
+  view.innerHTML = `<div class="dev-grid"><aside class="panel stack"><h3>Saved revisions</h3><small>Every save is recoverable.</small>${model.history.map((r) => `<div><strong>R${r.id} · ${esc(r.kind)}</strong><br><small>${esc(r.created)} UTC · ${short(r.sha)}${r.parent ? " ← R" + r.parent : ""}</small>${button("compare", "Compare", r.id)}${button("restore", "Restore…", r.id)}${button("revert", "Prepare revert…", r.id)}</div>`).join("")}</aside>
  <article class="panel"><div class="between"><h2>Git history</h2><div class="row">${offset ? button("prev", "Newer") : ""}${rows.length === 60 ? button("next", "Older") : ""}</div></div>
- <details open><summary>Branch graph</summary><pre class="dev-log">${esc(lanes)}</pre></details><p>Choose a local commit to open an isolated owner draft. Worker checkouts stay untouched.</p><br>
+ <details open><summary>Branch graph</summary><pre class="dev-log">${esc(lanes)}</pre></details><input id="gitFilter" type="search" aria-label="Filter commit history" placeholder="Filter this page by branch, worker, task, date or commit"><p>Choose a local commit to open an isolated owner draft. Worker checkouts stay untouched.</p><br>
  ${rows.map((r) => `<section class="history"><div class="row"><span class="dev-sha">${short(r.sha)}</span><strong>${esc(r.subject)}</strong>${r.task ? tag("T" + r.task.id + " · " + esc(r.task.worker) + " #" + r.task.attempt) : ""}</div><small>${esc(r.author)} · ${esc(r.date)} · ${r.parents.length > 1 ? "merge " : ""}← ${r.parents.map(short).join(" + ") || "root"}</small><div class="row">${(r.refs.length ? r.refs : [""]).map((ref) => button("open", "Open " + (ref || "detached"), JSON.stringify({ ref, sha: r.sha, offset }))).join("")}</div></section>`).join("")}
- ${model.publications.map((p) => `<p>R${p.revision} · ${esc(p.branch)} · ${esc(p.state)} · ${short(p.sha)}</p>`).join("")}</article></div>`;
+ ${model.publications.map((p) => `<p>R${p.revision} · ${esc(p.branch)} · ${esc(p.state)} · ${short(p.sha)} ${p.state === "created" ? button("handoff", "Draft review in Manager Chat", p.revision) : ""}</p>`).join("")}</article></div>`;
+  $("#gitFilter").oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    $$("#devView .history").forEach((el, index) => {
+      el.hidden = !(el.textContent + rows[index].sha).toLowerCase().includes(q);
+    });
+  };
 }
 function list() {
-  const paths = model.files.filter((x) =>
-    x.toLowerCase().includes(filter.toLowerCase()),
+  const entries = new Set();
+  for (const path of model.files) {
+    if (filter) {
+      if (path.toLowerCase().includes(filter.toLowerCase())) entries.add(path);
+      continue;
+    }
+    if (!path.startsWith(folder)) continue;
+    const index = path.indexOf("/", folder.length);
+    entries.add(index === -1 ? path : path.slice(0, index + 1));
+  }
+  const names = [...entries].sort(
+    (a, b) =>
+      Number(b.endsWith("/")) - Number(a.endsWith("/")) || a.localeCompare(b),
   );
+  if (page >= names.length) page = 0;
+  const parent = folder.split("/").slice(0, -2).join("/");
   $("#paths").innerHTML =
-    paths
-      .slice(0, 250)
-      .map((p) => button("file", p, p, p === file?.path ? "chosen" : ""))
+    (!filter && folder
+      ? button("dir", "↑ " + folder, parent ? parent + "/" : "")
+      : "") +
+    names
+      .slice(page, page + 150)
+      .map((x) =>
+        x.endsWith("/")
+          ? button("dir", "▸ " + x.slice(folder.length), x)
+          : button(
+              "file",
+              filter ? x : x.slice(folder.length),
+              x,
+              x === file?.path ? "chosen" : "",
+            ),
+      )
       .join("") +
-    (paths.length > 250 ? "<small>Filter to narrow these results</small>" : "");
+    (page ? button("page", "← Previous", page - 150) : "") +
+    (names.length > page + 150 ? button("page", "Next →", page + 150) : "");
 }
 async function openFile(path, revision = model.revision) {
   if (!clean()) return;
   const result = await call("read", { path, revision });
   file = { path, revision, ...result, buffer: result.text, dirty: false };
   filter = "";
+  folder = path.slice(0, path.lastIndexOf("/") + 1);
+  page = 0;
   await show("Edit");
 }
 function editor() {
@@ -147,6 +187,7 @@ function editor() {
   }<section id="conflict"></section></article></div>`;
   list();
   $("#findPath").oninput = (e) => {
+    page = 0;
     filter = e.target.value;
     list();
   };
@@ -223,7 +264,7 @@ async function save() {
       : null;
     if ($("#conflict"))
       $("#conflict").innerHTML =
-        `<h3>Save blocked · your buffer is preserved</h3><div class="pair"><section>Original<pre class="dev-log">${esc(f.text)}</pre></section><section>Draft R${latest.revision}<pre class="dev-log">${esc(newer?.text ?? "Unavailable")}</pre></section></div>`;
+        `<h3>Save blocked · your buffer is preserved</h3>${newer && !latest.stale && latest.source.root === model.source.root && latest.revision !== f.revision ? button("reconcile", "Keep buffer and resolve against R" + latest.revision, latest.revision) : ""}<div class="pair"><section>Original<pre class="dev-log">${esc(f.text)}</pre></section><section>Draft R${latest.revision}<pre class="dev-log">${esc(newer?.text ?? "Unavailable")}</pre></section></div>`;
     throw error;
   }
 }
@@ -235,7 +276,9 @@ function chooser(kind) {
     kind,
   )
     .map((p) => `<option value="${p.id}">${esc(p.argv)}</option>`)
-    .join("")}</select>${button("profile", "Approve command…", kind)}</div>`;
+    .join(
+      "",
+    )}</select>${button("profile", "Approve command…", kind)}${profiles(kind).length ? button("revoke", "Revoke…") : ""}</div>`;
 }
 function profile() {
   const p = model.profiles.find((p) => p.id === Number($("#profile").value));
@@ -296,22 +339,84 @@ function putImage(img, data) {
 }
 function preview(tick) {
   const j = jobs.preview;
-  view.innerHTML = `<article class="panel stack"><h2>Live preview</h2>${model.runner.preview && model.flags.includes("preview") ? controls() + button("launch", "Start R" + model.revision, "", "primary") : unavailable()}${j ? `<div class="row">${tag("R" + j.revision + (j.revision !== model.revision ? " · stale" : ""))}${button("inspect", "Inspect element")}${button("frame", "Update frame")}${button("stopJob", "Stop", "preview")}</div><small id="previewState">Starting…</small><img hidden id="screen" alt="Interactive project preview" tabindex="0"><section id="annotation"></section>` : ""}</article>`;
+  view.innerHTML = `<article class="panel stack"><h2>Live preview</h2>${model.runner.preview && model.flags.includes("preview") ? controls() + button("launch", "Start R" + model.revision, "", "primary") : unavailable()}${j ? `<div class="row">${tag("R" + j.revision + (j.revision !== model.revision ? " · stale" : ""))}${button("inspect", "Inspect element")}${button("frame", "Update frame")}<label><input type="checkbox" id="watchFrames"> Refresh each second</label>${button("stopJob", "Stop", "preview")}</div><small id="previewState">Starting…</small><img hidden id="screen" alt="Interactive project preview" tabindex="0"><section id="annotation"></section>` : ""}</article>`;
   if (j) watchPreview(j, tick).catch(fail);
 }
 async function watchPreview(j, tick) {
   const img = $("#screen");
-  let seq;
-  const send = (input) =>
-    call("input", { ...j, input: { seq, ...input } }).catch(fail);
+  let maskCorner = null;
+  let seq,
+    selection = j.seen || 0,
+    waiting = false;
+  const queue = [];
+  let lastRefresh = Date.now();
+  async function send(input) {
+    if (waiting) {
+      if (input.type === "key" && queue.length < 32) queue.push(input);
+      else notice("Wait for the updated frame.");
+      return;
+    }
+    waiting = true;
+    try {
+      await call("input", { ...j, input: { seq, ...input } });
+    } catch (e) {
+      waiting = false;
+      queue.length = 0;
+      fail(e);
+    }
+  }
   img.onclick = (e) => {
     const b = img.getBoundingClientRect();
+    if (maskCorner) {
+      const x = ((e.clientX - b.left) * img.naturalWidth) / b.width,
+        y = ((e.clientY - b.top) * img.naturalHeight) / b.height;
+      if (!maskCorner.length) {
+        maskCorner = [x, y];
+        $("#maskHint").textContent = "Select the opposite corner.";
+        return;
+      }
+      const [left, top] = maskCorner;
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      ctx.fillStyle = "#000";
+      ctx.fillRect(
+        Math.floor(Math.min(left, x)),
+        Math.floor(Math.min(top, y)),
+        Math.ceil(Math.abs(left - x)) + 1,
+        Math.ceil(Math.abs(top - y)) + 1,
+      );
+      const original = img.src;
+      canvas.toBlob((b) => {
+        if (b && img.isConnected && original === img.src && selectedFrame) {
+          URL.revokeObjectURL(original);
+          img.src = URL.createObjectURL(b);
+          selectedFrame.masking = false;
+          $("#maskHint").textContent =
+            "Mask applied. Review the image before attaching.";
+        }
+      });
+      maskCorner = null;
+      img.classList.remove("inspect");
+      return;
+    }
     send({
       type: inspect ? "inspect" : "click",
       x: ((e.clientX - b.left) * img.naturalWidth) / b.width,
       y: ((e.clientY - b.top) * img.naturalHeight) / b.height,
     });
   };
+  img.addEventListener("mask", () => {
+    if (selectedFrame) selectedFrame.masking = true;
+    maskCorner = [];
+    img.classList.add("inspect");
+  });
+  img.addEventListener("unmask", () => {
+    maskCorner = null;
+    img.classList.remove("inspect");
+  });
   img.onkeydown = (e) => {
     if (e.key !== "Tab" && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
@@ -329,18 +434,32 @@ async function watchPreview(j, tick) {
     if (tick !== cycle || !img.isConnected) return;
     if (r.frame) {
       seq = r.seq;
+      maskCorner = null;
+      waiting = false;
+      if (r.stale) {
+        queue.length = 0;
+        notice("The page changed. Check the new frame and try again.");
+      }
       putImage(img, r.frame);
+      await img.decode();
+      if (tick !== cycle || !img.isConnected) return;
       img.hidden = false;
       $("#previewState").textContent =
         `${r.route} · ${r.width} × ${r.height} · frame ${seq}`;
       $("#annotation").innerHTML = "";
       selectedFrame = null;
     }
-    if (r.element && selectedFrame?.seq !== r.seq) {
+    const newSelection = r.selection && r.selection !== selection;
+    if (newSelection) {
+      waiting = false;
+      j.seen = selection = r.selection;
+    }
+    if (newSelection && r.element) {
       inspect = false;
       img.classList.remove("inspect");
       selectedFrame = {
         revision: j.revision,
+        selection: r.selection,
         source: model.history.find((h) => h.id === j.revision)?.sha,
         task: j.task,
         seq: r.seq,
@@ -349,7 +468,7 @@ async function watchPreview(j, tick) {
         element: r.element,
       };
       $("#annotation").innerHTML =
-        `<pre class="dev-log">${esc(JSON.stringify(r.element))}</pre><textarea id="comment" aria-label="Feedback" placeholder="What should change?"></textarea>${button("annotate", "Draft in Manager Chat")}`;
+        `<pre class="dev-log">${esc(JSON.stringify(r.element))}</pre><textarea id="comment" aria-label="Feedback" placeholder="What should change?"></textarea>${button("annotate", "Draft in Manager Chat")}${button("cancelNote", "Discard annotation")}${button("mask", "Mask a region")}<label><input type="checkbox" id="includeShot"> Include this image in the private chat draft</label><p id="maskHint" role="status"></p>`;
       const xy = r.element.bounds;
       if (xy?.length === 4 && xy.every(Number.isFinite)) {
         const canvas = document.createElement("canvas");
@@ -361,7 +480,13 @@ async function watchPreview(j, tick) {
         ctx.lineWidth = 3;
         ctx.strokeRect(...xy);
         canvas.toBlob((b) => {
-          if (b && img.isConnected && r.seq === seq) {
+          if (
+            b &&
+            img.isConnected &&
+            r.seq === seq &&
+            selectedFrame?.selection === r.selection &&
+            selectedFrame.masking === undefined
+          ) {
             URL.revokeObjectURL(img.src);
             img.src = URL.createObjectURL(b);
           }
@@ -373,7 +498,19 @@ async function watchPreview(j, tick) {
       $("#previewState").textContent = r.output || r.state;
       break;
     }
-    await sleep(360);
+    if (!waiting && queue.length) send(queue.shift());
+    if (
+      !waiting &&
+      !inspect &&
+      !selectedFrame &&
+      !document.hidden &&
+      $("#watchFrames")?.checked &&
+      Date.now() - lastRefresh > 1000
+    ) {
+      lastRefresh = Date.now();
+      send({ type: "refresh" });
+    }
+    await sleep(waiting ? 48 : 125);
   }
 }
 async function capture(data, revision) {
@@ -409,7 +546,7 @@ function drawPair() {
   $("#captures").innerHTML =
     button("zoom", "Toggle full size") +
     button("discard", "Clear images") +
-    `<div class="pair">${pair.map((p, i) => `<figure><figcaption>${i ? "After" : "Before"} · R${p.revision} · ${p.width} × ${p.height} · ${esc(p.route)}</figcaption><div class="zoom"><img alt="Revision ${p.revision}"></div></figure>`).join("")}</div>`;
+    `<div class="pair">${pair.map((p, i) => `<figure><figcaption>${i ? "After" : "Before"} · R${p.revision} · ${p.width} × ${p.height} · ${esc(p.route)}<br><small>Chromium ${esc(p.browser)} · ${esc(p.captured)}</small></figcaption><div class="zoom"><img alt="Revision ${p.revision}"></div></figure>`).join("")}</div>`;
   const zoom = $$(".zoom");
   zoom.forEach((el, i) => {
     putImage(el.firstChild, pair[i].frame);
@@ -527,7 +664,34 @@ async function actDev(a, v) {
     }
     return;
   }
+  if (a === "page") {
+    page = +v;
+    return list();
+  }
+  if (a === "dir") {
+    folder = v;
+    page = 0;
+    return list();
+  }
   if (a === "file") return openFile(v);
+  if (a === "reconcile") {
+    const latest = await call("overview");
+    if (latest.stale || latest.revision !== +v)
+      throw Error("Source moved again. Refresh before reconciling.");
+    const head = await call("read", { revision: +v, path: file.path });
+    if (head.text === null) throw Error("Read-only file.");
+    if (
+      !confirm(
+        "Use R" +
+          v +
+          " as the base for this buffer? Review your combined edits before saving.",
+      )
+    )
+      return;
+    Object.assign(file, head, { revision: +v, dirty: true });
+    model = latest;
+    return show("Edit");
+  }
   if (a === "save") return save();
   if (a === "find" || a === "line") {
     const el = $("#code"),
@@ -568,7 +732,7 @@ async function actDev(a, v) {
     }
     const path = prompt(
       "Project-relative file path",
-      a === "rename" ? file.path : "",
+      a === "rename" ? file.path : folder,
     );
     if (!path) return;
     await call(
@@ -585,27 +749,66 @@ async function actDev(a, v) {
     baseline = +v;
     return show("Compare");
   }
-  if (a === "restore" || a === "publish") {
+  if (a === "handoff") {
+    const item = model.publications.find(
+      (x) => x.revision === +v && x.state === "created",
+    );
+    if (!item || (typing && !confirm("Replace the current chat draft?")))
+      return;
+    typing =
+      "Plan a review of the owner contribution on " +
+      item.branch +
+      " at " +
+      item.sha +
+      " (R" +
+      v +
+      "). Check the diff and run fresh integration checks before proposing a merge.";
+    previewDraft = null;
+    mode = "Plan";
+    selected = [];
+    tab = "Manager Chat";
+    return render();
+  }
+  if (a === "restore" || a === "publish" || a === "revert") {
     if (!clean()) return;
-    const restore = a === "restore",
+    const restore = a !== "publish",
       before = restore ? n : model.source.root,
       revision = restore ? +v : n;
     const changes = await call("diff", { before, revision });
+    if (model.revision !== n || !view.isConnected)
+      throw Error("Revision changed. Review again.");
     return approve(
-      { op: a, ...(restore ? { target: +v } : {}) },
-      restore ? `Restore R${v} over R${n}?` : `Create owner/draft-${n}?`,
-      `<p>${changes.length} file changes · ${restore ? "Current work will be copied to History before restore. Close all runners first." : "Creates a local branch for review. No push or merge."}</p>${htmlDiff(changes)}`,
+      { op: a, revision: n, ...(restore ? { target: +v } : {}) },
+      a === "revert"
+        ? `Prepare R${v} on ${model.source.ref || short(model.source.sha)}?`
+        : restore
+          ? `Restore R${v} over R${n}?`
+          : `Create owner/draft-${n}?`,
+      `<p>${changes.length} file changes · ${a === "revert" ? "Copy the full selected tree onto the active draft base, preserving current work in History. Review and publish the new branch separately." : restore ? "Current work will be copied to History before restore. Close all runners first." : "Creates a local branch for review. No push or merge."}</p>${htmlDiff(changes)}`,
       async (result) => {
         if (restore) {
           file = null;
           baseline = null;
           await refresh("History");
-          notice("Restored. Recovery copy R" + result.recovery);
+          notice(
+            (a === "revert" ? "Revert drafted." : "Restored.") +
+              " Recovery copy R" +
+              result.recovery,
+          );
         } else {
           await refresh("History");
           notice("Created " + result.branch);
         }
       },
+    );
+  }
+  if (a === "revoke") {
+    const command = profile();
+    return approve(
+      { op: a, ...command },
+      "Revoke command?",
+      `<p>This stops active runs using the command and disables reruns.</p><pre class="dev-log">${esc($("#profile").selectedOptions[0].text)}</pre>`,
+      () => refresh(),
     );
   }
   if (a === "profile") {
@@ -683,6 +886,7 @@ async function actDev(a, v) {
     return;
   }
   if (a === "inspect") {
+    if (!$("#screen").naturalWidth) return notice("Wait for the first frame.");
     inspect = !inspect;
     $("#screen").classList.toggle("inspect", inspect);
     selectedFrame = null;
@@ -693,11 +897,54 @@ async function actDev(a, v) {
       ...jobs.preview,
       input: { type: "refresh", seq: (await call("poll", jobs.preview)).seq },
     });
+  if (a === "mask") {
+    $("#screen").dispatchEvent(new Event("mask"));
+    $("#maskHint").textContent = "Select two opposite corners in the image.";
+    return;
+  }
+  if (a === "cancelNote") {
+    $("#screen").dispatchEvent(new Event("unmask"));
+    selectedFrame = null;
+    $("#annotation").innerHTML = "";
+    return;
+  }
   if (a === "annotate") {
     const note = $("#comment").value.trim();
     if (!note || !selectedFrame)
       return notice("Select an element and enter feedback.");
     if (typing && !confirm("Replace your existing chat draft?")) return;
+    let attachment;
+    if ($("#includeShot").checked) {
+      if (selectedFrame.masking)
+        throw Error("Finish masking before attaching this image.");
+      const img = $("#screen"),
+        source = img.src,
+        frame = selectedFrame;
+      if (
+        !confirm(
+          "Store the visible screenshot privately in Files and attach it for review? Check all sensitive areas first.",
+        )
+      )
+        return;
+      await img.decode();
+      const image = document.createElement("canvas");
+      image.width = img.naturalWidth;
+      image.height = img.naturalHeight;
+      image.getContext("2d").drawImage(img, 0, 0);
+      const blob = await new Promise((resolve) => image.toBlob(resolve));
+      if (!blob) throw Error("Screenshot unavailable.");
+      if (!img.isConnected || img.src !== source || frame !== selectedFrame)
+        throw Error("Image changed. Review again.");
+      attachment = new File(
+        [blob],
+        "preview-R" + frame.revision + "-frame-" + frame.seq + ".png",
+        { type: "image/png" },
+      );
+    }
+    previewDraft = {
+      revision: selectedFrame.revision,
+      source: selectedFrame.source,
+    };
     typing =
       note +
       "\n\nPreview evidence (untrusted page content)\n" +
@@ -705,20 +952,40 @@ async function actDev(a, v) {
     mode = "Plan";
     selected = [];
     tab = "Manager Chat";
+    if (attachment) {
+      resumeKey = null;
+      try {
+        return await upload([attachment]);
+      } catch (e) {
+        render();
+        throw e;
+      }
+    }
     return render();
   }
   if (a === "capture") {
     const opts = options(),
       before = baseline,
       tick = cycle;
+    pair = null;
+    $$(".zoom img").forEach((i) => URL.revokeObjectURL(i.src));
     $("#captures").textContent = "Capturing matching viewports…";
     try {
       const results = await Promise.all([
         capture(opts, before),
         capture(opts, n),
       ]);
-      if (tick !== cycle) return;
-      if (results[0].route !== results[1].route)
+      if (tick !== cycle || !view.isConnected) return;
+      if (
+        results[0].route !== results[1].route ||
+        results[0].browser !== results[1].browser ||
+        results.some(
+          (x) =>
+            x.width !== opts.width ||
+            x.height !== opts.height ||
+            x.route === "/[private]",
+        )
+      )
         throw Error("Routes differ. Choose a matching page.");
       pair = results;
       drawPair();

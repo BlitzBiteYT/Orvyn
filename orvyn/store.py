@@ -262,7 +262,9 @@ def serve(db):
             )
             if hold:
                 hold_recovery(db)
-            db.execute("UPDATE dev_runs SET state='interrupted' WHERE state='running'")
+            db.execute(
+                "UPDATE dev_runs SET state='interrupted' WHERE state IN ('running','revoked')"
+            )
             db.execute("UPDATE notices SET state='unknown' WHERE state='sending'")
             from .knowledge import reconcile
 
