@@ -326,6 +326,8 @@ def parser():
         "action",
         choices=[
             "overview",
+            "disable-application",
+            "enable-application",
             "disable-resolutions",
             "enable-resolutions",
             "specialist",
@@ -344,6 +346,7 @@ def parser():
             "forget",
             "issue",
             "revoke-inbox",
+            "revoke-memory",
             "inspect",
             "overlap",
             "propose",

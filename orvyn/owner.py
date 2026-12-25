@@ -529,7 +529,16 @@ def command(db, a):
     )
     if a.action == "reject":
         return planning.reject(db, n, input("Reason: "), False)
+    from .collaboration import service
+
     print(json.dumps(r, indent=2))
+    if any(t.get("memory") for t in r["body"]["tasks"]):
+        print(
+            json.dumps(
+                service(db, {"op": "preview-context", "id": n, "digest": r["digest"]}),
+                indent=2,
+            )
+        )
     phrase = f"APPROVE {n} {r['digest'][:8]}"
     require(input("Type " + phrase + " to queue: ") == phrase, "Cancelled.")
     return "Approved P" + str(planning.approve(db, n, r["digest"]))

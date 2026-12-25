@@ -344,6 +344,9 @@ def active_brief(db, t, m):
         "next": t["next_step"],
         "cloud": row["cloud"],
         "handoff": json.loads(row["context"]),
+        "specialist": json.loads(assignment["profile"]).get("specialist")
+        if assignment
+        else None,
         "recovery_hold": bool(config(db)["recovery"]),
         "pause_requested": db.execute(
             "SELECT pause FROM controls WHERE run=?", (t["run"],)

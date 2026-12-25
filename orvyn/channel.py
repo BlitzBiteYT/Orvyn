@@ -37,6 +37,17 @@ def issue(db, task):
 def worker(db, t, d):
     require(t["state"] == "running" and not t["uncertain"], "Inactive worker.")
     operations.gate(db, t["worker"], t["id"], reserved=True, run=t["run"])
+    from .profiles import bound, snapshot
+
+    a = bound(db, t["id"])
+    if a:
+        live = snapshot(db, t["worker"])
+        require(
+            a["slot"] == t["worker"]
+            and live["enabled"]
+            and live["identity"] == json.loads(a["profile"])["identity"],
+            "Assignment revoked.",
+        )
     if d["op"] == "context":
         return knowledge.task_context(db, t["id"])
     return threads.handle(db, d, t)

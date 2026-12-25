@@ -123,6 +123,10 @@ def verify(db):
 def export(db, path):
     with closing(sqlite3.connect(path)) as copy:
         db.backup(copy, pages=128)
+        from .knowledge import reconcile
+
+        reconcile(copy)
+        copy.commit()
         copy.execute("PRAGMA secure_delete=ON")
         # Keep seat and workflow history, revoke all logins and outstanding capabilities.
         copy.executescript("""

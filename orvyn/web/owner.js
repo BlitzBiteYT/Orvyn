@@ -349,8 +349,34 @@ function draftBody() {
     }),
   };
 }
-function confirmation() {
+async function confirmation() {
   const r = reviewed();
+  const context = r.body.tasks.some(
+    (t) => t.memory?.length || r.snapshot.workers[t.worker].specialist,
+  )
+    ? await co("preview-context", { id: r.id, digest: r.digest })
+    : [];
+  if (D == null || reviewed()?.digest !== r.digest) return;
+  const sharing = context
+    .filter((x) => x.memory.length || x.instructions)
+    .map(
+      (x) =>
+        "<h3>" +
+        esc(x.task + " · " + x.worker + " · " + x.provider) +
+        "</h3>" +
+        (x.instructions ? pretty(x.instructions) : "") +
+        x.memory
+          .map(
+            (body) =>
+              "<p>" +
+              esc(body) +
+              "</p><small>" +
+              new TextEncoder().encode(body).length +
+              " bytes shared with this worker</small>",
+          )
+          .join(""),
+    )
+    .join("");
   popup(
     "Approve plan #" + r.id + "?",
     `<p>${esc(r.body.objective)}</p><div class="stack">${r.body.tasks.map((t) => `<div class="row task">${avatar(t.worker)}<div class="grow"><h3>${name(t.worker)} · ${esc(t.name)}</h3><small>${esc(describe(r.snapshot.workers[t.worker]))}</small><p>${esc((t.memory || []).map((m) => "Share memory " + m.id + " v" + m.version).join(", "))} ${esc(t.files.map((k) => "Share · " + r.snapshot.files[k].name).join(", "))}</p></div></div>`).join("")}</div>
@@ -359,7 +385,7 @@ function confirmation() {
      .filter(([, p]) => !p.locked && p.alternates?.length)
      .map(([s, p]) => s + " · allow " + p.alternates.join(" → "))
      .join("\n"),
- )}</p><p class="muted">Approval queues this exact revision. Start eligible workers individually after approval. Merge remains a separate owner decision.</p><small>Digest · ${r.digest.slice(0, 24)}</small>
+ )}</p>${sharing}<p class="muted">Approval queues this exact revision. Start eligible workers individually after approval. Merge remains a separate owner decision.</p><small>Digest · ${r.digest.slice(0, 24)}</small>
  ${pin ? field("pin", "Approval PIN", "", "password") : ""}
  <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to approve</button></div><small>Hold with your pointer, Space or Enter. Release early to cancel.</small>`,
   );
@@ -902,26 +928,42 @@ function advice(r, t, p) {
   return (
     (p.specialist ? pretty(p.specialist) : "") +
     (a
-      ? `<details><summary>Suggested · ${esc(a.options[0]?.slot || "None")} · Compare workers</summary>${a.options.map((x) => `<p>${esc(x.slot)} · ${esc(x.wait || "Available for scheduling")} · ${esc(x.matches.join(", ") || "No preferred tags")} · ${x.success}/${x.samples} completed ${x.use_history ? "" : "(history excluded)"}</p>`).join("")}${pretty(a.excluded)}<p>Edit as revision to override.</p></details>`
+      ? `<details><summary>Suggested · ${esc(a.options[0]?.slot || "None")} · Compare workers</summary>${a.options.map((x) => `<p>${esc(x.slot)} · ${esc(x.wait || "Available for scheduling")} · ${esc(x.matches.join(", ") || "No preferred tags")} · ${x.success}/${x.samples} first-pass completions ${x.use_history ? "" : "(history excluded)"}</p>`).join("")}${pretty(a.excluded)}<p>Edit as revision to override.</p></details>`
       : "") +
     (t.memory || [])
       .map((m) =>
         btn(
           "co-source",
           "Memory · " + m.id.slice(0, 8) + " v" + m.version,
-          m.id,
+          m.id + ":" + m.version,
         ),
       )
       .join("")
   );
 }
+function bBlock(q) {
+  const overdue = Date.now() / 1000 - q.created > 86400;
+  return btn(
+    "co-thread",
+    "T" +
+      q.task +
+      " · Q" +
+      q.id +
+      " · " +
+      q.state +
+      " · " +
+      q.recipient +
+      (overdue ? " · overdue" : ""),
+    q.task,
+  );
+}
 function collaboration() {
   const c = D.collaboration;
-  return `<div class="split"><aside class="stack"><div class="panel stack"><h2>Task threads</h2>${c.tasks.map((t) => btn("co-thread", "T" + t.id + " · " + (t.name || t.state), t.id)).join("") || "Approve a plan to open threads."}</div>
- <div class="panel stack"><h2>Resolutions</h2>${c.resolutions.map((r) => btn("co-resolution", "T" + r.task + " · v" + r.version + " · " + r.state, r.id)).join("") || "Inspect a submitted task for conflicts."}</div></aside>
+  return `<div class="split"><aside class="stack"><div class="panel stack"><h2>Task threads</h2>${c.blocking.map((q) => bBlock(q)).join("")}${c.tasks.map((t) => btn("co-thread", "T" + t.id + " · " + (t.name || t.state), t.id)).join("") || "Approve a plan to open threads."}</div>
+ <div class="panel stack"><h2>Resolutions</h2>${btn(c.resolutions_disabled ? "co-enable-resolutions" : "co-disable-resolutions", c.resolutions_disabled ? "Enable resolutions" : "Pause resolutions")}${btn(c.application_enabled ? "co-disable-application" : "co-enable-application", c.application_enabled ? "Disable candidate staging" : "Enable candidate staging")}${c.resolutions.map((r) => btn("co-resolution", "T" + r.task + " · v" + r.version + " · " + r.state, r.id)).join("") || "Inspect a submitted task for conflicts."}</div></aside>
  <article class="stack"><div class="between"><h2>Whiteboard</h2><div class="row">${btn("co-memory", "Project memory")}${btn("co-entry", "New entry", "", "primary")}</div></div>
  ${field("filterBoard", "Filter decisions and discoveries")}
- ${c.board.map((b) => `<section class="panel stack" data-entry><div class="row">${tag(b.category)}${tag(b.state)}<small>#${b.id} · v${b.version} · ${esc(b.author)}</small></div><p>${esc(b.body)}</p><div class="row">${btn("co-entry", "Edit", b.id)}${btn("co-history", "History", b.id)}${b.source ? btn("co-post", "Source #" + b.source, b.source) : ""}${b.state === "confirmed" ? btn("co-promote", "Promote", b.id) : ""}</div></section>`).join("") || "<p>Record a decision here or cite an answer from a task thread.</p>"}</article></div>`;
+ ${c.board.map((b) => `<section class="panel stack" data-entry><div class="row">${tag(b.category)}${tag(b.state)}${b.checkpoint ? tag("T" + b.checkpoint.task + " @ " + b.checkpoint.sha.slice(0, 10)) : ""}<small>#${b.id} · v${b.version} · ${esc(b.author)}</small></div><p>${esc(b.body)}</p><div class="row">${btn("co-entry", "Edit", b.id)}${btn("co-history", "History", b.id)}${b.source ? btn("co-post", "Source #" + b.source, b.source) : ""}${b.state === "confirmed" ? btn("co-promote", "Promote", b.id) : ""}</div></section>`).join("") || "<p>Record a decision here or cite an answer from a task thread.</p>"}</article></div>`;
 }
 document.addEventListener("input", (e) => {
   if (e.target.id === "filterBoard")
@@ -947,6 +989,20 @@ async function collaborate(action, v) {
       .split(",")
       .map((x) => x.trim())
       .filter(Boolean);
+  if (
+    [
+      "disable-application",
+      "enable-application",
+      "disable-resolutions",
+      "enable-resolutions",
+      "revoke-memory",
+      "revoke-inbox",
+    ].includes(action)
+  ) {
+    if (!confirm(action.replaceAll("-", " ") + "?")) return;
+    await co(action, { task: id });
+    return finish();
+  }
   if (action === "specialist") {
     const p = c.specialists[v] || {},
       preset = p.preset || "Developer",
@@ -959,6 +1015,14 @@ async function collaborate(action, v) {
         area("instructions", "Role instructions", p.instructions || inst) +
         field("comm", "Communication", p.communication) +
         "<small>Changing this profile requires fresh approval for affected work. Permissions remain unchanged.</small>" +
+        "<details><summary>Current settings and affected plans</summary>" +
+        pretty(p) +
+        pretty(
+          D.plans
+            .filter((r) => r.snapshot.workers[v] && r.state === "pending")
+            .map((r) => r.id),
+        ) +
+        "</details>" +
         save("saveSpec"),
     );
     $("#specialty").onchange = () => {
@@ -991,11 +1055,11 @@ async function collaborate(action, v) {
       );
     return popup(
       "T" + task + " · Assistance",
-      `<div class="row">${b("ask", "Ask a teammate", task)}${b("inspect", "Inspect overlaps", task)}</div>` +
+      `<div class="row">${b("ask", "Ask a teammate", task)}${b("inspect", "Inspect overlaps", task)}${b("revoke-memory", "Revoke memory", task)}${b("revoke-inbox", "Revoke inbox", task)}</div>` +
         rows
           .map(
             (p) =>
-              `<div class="panel stack"><small>#${p.id} · ${esc(p.actor)} → ${esc(p.recipient)} · ${esc(p.action)} · ${esc(p.state)} · Q${p.question}${p.blocking ? " · blocking" : ""} · ${esc(new Date(p.stamp * 1000).toLocaleString())}</small><p>${esc(p.body)}</p><div class="row">${b("cite", "Cite", p.id)}${["resolved", "cancelled"].includes(p.state) ? "" : b("answer", "Respond", p.question + ":" + p.version)}</div></div>`,
+              `<div class="panel stack"><small>#${p.id} · ${esc(p.actor)} → ${esc(p.recipient)} · ${esc(p.action)} · ${esc(p.state)} · Q${p.question}${p.blocking ? " · blocking" : ""}${p.overdue ? " · overdue" : ""}${p.acknowledged ? " · seen" : ""} · ${esc(new Date(p.stamp * 1000).toLocaleString())}</small><p>${esc(p.body)}</p><div class="row">${b("cite", "Cite", p.id)}${["resolved", "cancelled"].includes(p.state) ? "" : b("answer", "Respond", p.question + ":" + p.version)}</div></div>`,
           )
           .join("") +
         (rows.length === 10
@@ -1056,6 +1120,22 @@ async function collaborate(action, v) {
           r?.source || (action === "cite" ? id : ""),
           "number",
         ) +
+        select(
+          "checkpoint",
+          "Additional source · verified checkpoint",
+          [
+            "",
+            ...new Set([
+              ...(r?.checkpoint
+                ? ["T" + r.checkpoint.task + " " + r.checkpoint.sha]
+                : []),
+              ...c.tasks
+                .filter((t) => t.checkpoint)
+                .map((t) => "T" + t.id + " " + t.checkpoint),
+            ]),
+          ],
+          r?.checkpoint ? "T" + r.checkpoint.task + " " + r.checkpoint.sha : "",
+        ) +
         text(r?.body) +
         save("saveEntry", r?.id || ""),
     );
@@ -1066,20 +1146,39 @@ async function collaborate(action, v) {
       category: val("category"),
       state: val("entryState"),
       source: +val("source") || null,
+      checkpoint: val("checkpoint")
+        ? {
+            task: Number(val("checkpoint").split(" ")[0].slice(1)),
+            sha: val("checkpoint").split(" ")[1],
+          }
+        : null,
       body: val("coText"),
     });
   else if (action === "history")
     return popup("Revision history", pretty(await co("history", { id })));
-  else if (action === "memory" || action === "search" || action === "source") {
-    D.memory = await co("memory", {
-      query: action === "search" ? val("query") : "",
-    });
+  else if (action === "source") {
+    const [key, version] = v.split(":");
+    const m = await co("lesson", { id: key, version: +version });
+    return popup(
+      "Exact memory excerpt",
+      pretty(m) + b("history", "Source #" + m.entry, m.entry),
+    );
+  } else if (
+    action === "memory" ||
+    action === "search" ||
+    action === "nextMemory"
+  ) {
+    const query = action === "memory" ? "" : val("query");
+    const offset = action === "nextMemory" ? id : 0;
+    D.memory = await co("memory", { query, offset });
     return popup(
       "Private project memory",
-      field("query", "Search") +
+      field("query", "Search", query) +
         b("search", "Search") +
+        (D.memory.length === 100
+          ? b("nextMemory", "Next page", offset + 100)
+          : "") +
         D.memory
-          .filter((m) => action !== "source" || m.id === v)
           .map(
             (m) =>
               `<div class="panel stack"><small>${esc(m.kind)} · v${m.version} ${m.pinned ? "· pinned" : ""} ${m.stale ? "· source changed" : ""}</small><p>${esc(m.body)}</p><div class="row">${b("history", "Source #" + m.entry, m.entry)}${b("editMemory", "Edit", m.id)}${b("forget", "Delete", m.id)}</div></div>`,
@@ -1126,6 +1225,7 @@ async function collaborate(action, v) {
   } else if (action === "inspect") {
     const info = await co("inspect", { task: id });
     D.inspected = [info.target.source, info.target.target];
+    D.paths = Object.keys(info.target.files);
     return popup(
       "Checkpoint overlaps",
       pretty(info) +
@@ -1134,11 +1234,33 @@ async function collaborate(action, v) {
               "reviewer",
               "Independent AI reviewer",
               ids.filter((x) => x !== "M01"),
-            ) + b("propose", "Send conflicting files to M01 for a proposal")
+            ) +
+            b("propose", "Send conflicting files to M01 for a proposal") +
+            "<details><summary>Write a resolution locally</summary>" +
+            D.paths
+              .map((path, i) =>
+                area(
+                  "resolutionFile" + i,
+                  path,
+                  info.target.files[path].target,
+                ),
+              )
+              .join("") +
+            field("rationale", "Why this resolves the conflict") +
+            b("manualProposal", "Preview my changes") +
+            "</details>"
           : "No unresolved target conflict."),
     );
-  } else if (action === "propose") {
+  } else if (action === "propose" || action === "manualProposal") {
     const r = await co("propose", {
+      ...(action === "manualProposal"
+        ? {
+            files: Object.fromEntries(
+              D.paths.map((path, i) => [path, $("#resolutionFile" + i).value]),
+            ),
+            rationale: val("rationale"),
+          }
+        : {}),
       task: id,
       reviewer: val("reviewer"),
       heads: D.inspected,
@@ -1149,13 +1271,38 @@ async function collaborate(action, v) {
     const r = await co("resolution", { id });
     popup(
       "Resolution #" + id + " · " + r.state,
-      pretty(r.inputs) +
+      "<p>" +
+        esc(r.preview.rationale) +
+        "</p>" +
+        pretty({
+          tests: r.preview.tests,
+          reviewer: r.inputs.reviewer,
+          model: r.inputs.binding.model,
+          digest: r.digest,
+        }) +
+        "<details><summary>Revision and reviewer binding</summary>" +
+        pretty(r.inputs) +
+        "</details>" +
         "<details><summary>Original files and merge base</summary>" +
         pretty({ base: r.preview.base, files: r.preview.files }) +
         "</details>" +
         (r.candidate ? pretty({ candidate: r.candidate }) : "") +
         "<pre>" +
-        esc(r.preview.diff) +
+        r.preview.diff
+          .split("\n")
+          .map(
+            (line) =>
+              '<span class="' +
+              (line.startsWith("+")
+                ? "added"
+                : line.startsWith("-")
+                  ? "removed"
+                  : "context") +
+              '">' +
+              esc(line) +
+              "</span>",
+          )
+          .join("\n") +
         "</pre>" +
         pretty(r.findings) +
         (r.state === "proposed"
@@ -1164,7 +1311,9 @@ async function collaborate(action, v) {
         (["rejected", "applied"].includes(r.state)
           ? ""
           : b("reject-resolution", "Reject", id + ":" + r.digest)) +
-        (["reviewed", "applying"].includes(r.state)
+        (c.application_enabled &&
+        !c.resolutions_disabled &&
+        ["reviewed", "applying"].includes(r.state)
           ? (pin ? field("pin", "Approval PIN", "", "password") : "") +
             '<button id="hold">Hold 2 seconds to accept findings and stage candidate</button>'
           : ""),

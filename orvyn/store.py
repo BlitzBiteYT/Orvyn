@@ -258,6 +258,9 @@ def serve(db):
             if hold:
                 hold_recovery(db)
             db.execute("UPDATE notices SET state='unknown' WHERE state='sending'")
+            from .knowledge import reconcile
+
+            reconcile(db)
             db.execute("DELETE FROM inbox_keys")
             db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)

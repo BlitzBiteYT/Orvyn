@@ -95,6 +95,12 @@ class Collaboration(unittest.TestCase):
             channel.send(helper, dict(ask, task=2, related=1, recipient="W02"))
         self.assertIn("assistance", scheduler.board(self.db)[0]["reason"])
         self.assertEqual(channel.send(helper, {"op": "thread"})[0]["question"], n)
+        channel.send(helper, {"op": "ack", "post": 1})
+        self.assertTrue(self.call("thread")[0]["acknowledged"])
+        with self.assertRaises(store.Problem):
+            channel.send(helper, dict(ask, recipient="W02", task=2, related=None))
+        self.db.execute("UPDATE questions SET created=1")
+        self.assertTrue(self.call("thread")[0]["overdue"])
         channel.send(
             helper, {"op": "reply", "id": n, "version": 1, "body": "Always []"}
         )
@@ -163,6 +169,74 @@ class Collaboration(unittest.TestCase):
         with self.assertRaisesRegex(store.Problem, "quarantined"):
             self.call("memory")
 
+    def test_grant_preview_and_revocation(self):
+        entry = self.call("board", category="Decision", state="confirmed", body="API")
+        n = self.call(
+            "remember", entry=entry, revision=1, kind="Lesson", body="Contract excerpt"
+        )
+        body = deepcopy(PLAN)
+        body["tasks"][0]["memory"] = [{"id": n, "version": 1}]
+        number = planning.propose(self.db, self.chat, body)
+        digest = planning.get(self.db, number)["digest"]
+        context = self.call("preview-context", id=number, digest=digest)
+        self.assertEqual(context[0]["memory"], ["Contract excerpt"])
+        self.assertFalse(context[1]["memory"])
+        planning.approve(self.db, number, digest)
+        planning.launch(self.db, 1)
+        key = Path(self.call("issue", task=1))
+        self.assertEqual(
+            channel.send(key, {"op": "context"})["memory"], ["Contract excerpt"]
+        )
+        self.call("revoke-memory", task=1)
+        # A pre-revocation snapshot lacks this setting. The independent ledger must still prevail.
+        self.db.execute("DELETE FROM settings WHERE name='memory_revoked_1'")
+        self.assertFalse(channel.send(key, {"op": "context"})["memory"])
+        self.assertEqual(self.call("memory")[0]["body"], "Contract excerpt")
+        self.assertEqual(planning.get(self.db, number)["digest"], digest)
+
+    def test_ledger_replays_after_interrupted_deletion(self):
+        entry = self.call("board", category="Discovery", state="confirmed", body="Rule")
+        n = self.call(
+            "remember", entry=entry, revision=1, kind="Preference", body="Old data"
+        )
+        knowledge.ledger(self.db).write_text(n + "\n")
+        self.p.stop()
+        self.p.boot()
+        self.assertIsNone(
+            self.db.execute("SELECT * FROM lessons WHERE id=?", (n,)).fetchone()
+        )
+        self.assertEqual(self.call("memory"), [])
+
+    def test_late_review_and_context_hold(self):
+        _, path = self.conflict()
+        params = {"task": 1, "reviewer": "W01", "files": {path: "combined\n"}}
+        r = self.call("propose", **params)
+
+        def late(*args):
+            self.call("reject-resolution", id=r["id"], digest=r["digest"])
+            return '{"verdict":"pass","findings":[]}'
+
+        with (
+            patch("orvyn.manager.codex", side_effect=late),
+            self.assertRaises(store.Problem),
+        ):
+            self.call("review-resolution", id=r["id"], digest=r["digest"])
+        self.assertEqual(self.call("resolution", id=r["id"])["state"], "rejected")
+        fresh = self.call("propose", **params)
+
+        def usage(db, p, prompt, emit, check, meta, files):
+            meta["usage"] = (91, 100)
+            return '{"verdict":"pass","findings":[]}'
+
+        with patch("orvyn.manager.codex", side_effect=usage):
+            self.call("review-resolution", id=fresh["id"], digest=fresh["digest"])
+        self.assertTrue(
+            self.db.execute(
+                "SELECT 1 FROM events WHERE action='context.flagged'"
+            ).fetchone()
+        )
+        self.assertFalse(workflow.current(self.db, 1)["approval"])
+
     def conflict(self):
         self.plan()
         planning.launch(self.db, 1)
@@ -195,6 +269,22 @@ class Collaboration(unittest.TestCase):
 
     def test_resolution(self):
         work, path = self.conflict()
+        checkpoint = {"task": 1, "sha": workflow.current(self.db, 1)["checkpoint"]}
+        entry = self.call(
+            "board",
+            category="Discovery",
+            state="confirmed",
+            checkpoint=checkpoint,
+            body="Overlapping changes",
+        )
+        self.assertEqual(self.call("history", id=entry)[0]["checkpoint"], checkpoint)
+        with self.assertRaisesRegex(store.Problem, "stale checkpoint"):
+            self.call(
+                "board",
+                category="Discovery",
+                checkpoint=dict(checkpoint, sha="0" * 40),
+                body="Wrong revision",
+            )
         params = {"task": 1, "reviewer": "W01", "files": {path: "both\n"}}
         r = self.call("propose", **params)
         self.assertIn("+both", r["preview"]["diff"])
@@ -205,7 +295,7 @@ class Collaboration(unittest.TestCase):
         with patch(
             "orvyn.manager.codex", return_value='{"verdict":"pass","findings":[]}'
         ):
-            self.call("review-resolution", **request(r))
+            r.update(self.call("review-resolution", **request(r)))
             self.call("reject-resolution", **request(r))
             self.assertEqual((work / path).read_text(), "source\n")
             self.assertEqual((self.p.repo / path).read_text(), "target\n")
@@ -214,10 +304,44 @@ class Collaboration(unittest.TestCase):
                 resolutions.perform(
                     self.db, dict(op="apply-resolution", **request(r)), lambda: None
                 )
-            self.call("review-resolution", **request(fresh))
+            review = self.call("review-resolution", **request(fresh))
+            with self.assertRaisesRegex(store.Problem, "Stale"):
+                resolutions.perform(
+                    self.db, dict(op="apply-resolution", **request(fresh)), lambda: None
+                )
+            fresh.update(review)
         apply = dict(op="apply-resolution", **request(fresh))
+        evidence = self.call("resolution", id=fresh["id"])["findings"]
+        self.db.execute(
+            "UPDATE resolutions SET findings=? WHERE id=?",
+            (
+                json.dumps(
+                    {
+                        "verdict": "pass",
+                        "findings": [
+                            {
+                                "severity": "advisory",
+                                "path": path,
+                                "evidence": "changed",
+                                "fix": "repeat",
+                            }
+                        ],
+                    }
+                ),
+                fresh["id"],
+            ),
+        )
+        with self.assertRaisesRegex(store.Problem, "Stale"):
+            resolutions.perform(self.db, apply, lambda: None)
+        self.db.execute(
+            "UPDATE resolutions SET findings=? WHERE id=?",
+            (json.dumps(evidence), fresh["id"]),
+        )
         with self.assertRaises(store.Problem):
             resolutions.perform(self.db, apply)
+        with self.assertRaisesRegex(store.Problem, "staging disabled"):
+            resolutions.perform(self.db, apply, lambda: None)
+        self.call("enable-application")
         with patch("orvyn.resolutions.git.git", wraps=resolutions.git.git) as g:
             original = g._mock_wraps
 
@@ -232,6 +356,17 @@ class Collaboration(unittest.TestCase):
                 resolutions.perform(self.db, apply, lambda: None)
         self.p.stop()
         self.p.boot()
+        self.call("disable-application")
+        with self.assertRaisesRegex(store.Problem, "staging disabled"):
+            resolutions.perform(self.db, apply, lambda: None)
+        self.call("enable-application")
+        pending = self.call("resolution", id=fresh["id"])
+        ref = "refs/orvyn/candidates/" + pending["candidate"]
+        self.p.git("update-ref", ref, fresh["inputs"]["source"])
+        with self.assertRaisesRegex(store.Problem, "Unexpected candidate"):
+            resolutions.perform(self.db, apply, lambda: None)
+        self.assertEqual(self.p.git("rev-parse", ref), fresh["inputs"]["source"])
+        self.p.git("update-ref", ref, pending["candidate"])
         candidate = resolutions.perform(self.db, apply, lambda: None)
         self.assertEqual(self.p.git("show", candidate + ":" + path), "both")
         self.assertEqual(
@@ -259,6 +394,11 @@ class Collaboration(unittest.TestCase):
             page.set_default_timeout(5000)
             page.goto(srv.link)
             page.get_by_text("Collaboration", exact=True).click()
+            page.on("dialog", lambda dialog: dialog.accept())
+            page.get_by_text("Enable candidate staging", exact=True).click()
+            page.get_by_text("Disable candidate staging", exact=True).click()
+            page.get_by_text("Enable candidate staging", exact=True).wait_for()
+            self.assertFalse(self.call("overview")["application_enabled"])
             page.locator('[data-do="co-entry"]').click()
             page.fill("#coText", "<b>Literal markup</b>")
             page.select_option("#entryState", "confirmed")
@@ -284,11 +424,11 @@ class Collaboration(unittest.TestCase):
             patch("orvyn.manager.codex", return_value='{"verdict":"pass"}'),
             self.assertRaises(store.Problem),
         ):
-            self.call("review-resolution", **args)
+            args["digest"] = self.call("review-resolution", **args)["digest"]
         with patch(
             "orvyn.manager.codex", return_value='{"verdict":"pass","findings":[]}'
         ):
-            self.call("review-resolution", **args)
+            args["digest"] = self.call("review-resolution", **args)["digest"]
         session = owner.Session("secret-pin")
         challenge = dict(args, id="apply-" + str(r["id"]))
         challenge["nonce"] = owner.api(self.db, session, "challenge", challenge)
@@ -347,7 +487,8 @@ class Collaboration(unittest.TestCase):
         with patch(
             "orvyn.manager.codex", return_value='{"verdict":"pass","findings":[]}'
         ):
-            self.call("review-resolution", **args)
+            args["digest"] = self.call("review-resolution", **args)["digest"]
+        self.call("enable-application")
         sha = resolutions.perform(
             self.db, dict(args, op="apply-resolution"), lambda: None
         )
@@ -376,3 +517,76 @@ class Collaboration(unittest.TestCase):
             self.assertRaisesRegex(store.Problem, "reserved"),
         ):
             planning.launch(self.db, 1)
+
+
+@unittest.skipUnless(
+    os.getenv("ORVYN_TEST_MODEL"), "requires a provisioned offline Ollama model"
+)
+class LocalReviewer(unittest.TestCase):
+    def test_live_review_is_bound_to_both_heads(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = Pilot(tmp.name)
+        self.addCleanup(p.stop)
+        p.env["ORVYN_HOME"] = str(p.root / "offline")
+        p.git("remote", "remove", "origin")
+        p.cli("init", "--offline")
+        p.boot()
+        p.cli("mode", "parallel")
+        p.cli("models", "refresh")
+        for slot in ("W02", "M01"):
+            p.cli("models", "set", slot, "--model", os.environ["ORVYN_TEST_MODEL"])
+        manifest = p.root / "tasks.json"
+        manifest.write_text(
+            json.dumps(
+                [
+                    {
+                        "name": "Greet",
+                        "goal": "Print both greetings",
+                        "paths": ["app.py"],
+                        "acceptance": "Print hello and hi",
+                        "checks": ["unit"],
+                    }
+                ]
+            )
+        )
+        p.cli("plan", "Greet", "--tasks", manifest, "--file", p.plan)
+        p.cli("approve", "plan", "1")
+        p.cli("start", "--next", "--manual", "--model", "fixture")
+        t = p.status()["task"]
+        (Path(t["workspace"]) / "app.py").write_text("print('hi')\n")
+        p.cli("local", "save", t["run"], "--file", "app.py", "--next", "review")
+        (p.repo / "app.py").write_text("print('hello!')\n")
+        p.git("commit", "-qam", "other greeting")
+        p.cli("refresh", "--task", "1", "--target-sha", p.git("rev-parse", "HEAD"))
+        p.cli("check", "--", "true")
+        p.cli("submit", "--stopped")
+
+        def request(action, data):
+            import subprocess
+
+            r = subprocess.run(
+                [*p.app, "collab", action, "--json"],
+                input=json.dumps(data),
+                capture_output=True,
+                cwd=p.repo,
+                env=p.env,
+                text=True,
+                check=False,
+                timeout=210,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+
+        r = request(
+            "propose",
+            {
+                "task": 1,
+                "reviewer": "W02",
+                "files": {"app.py": "print('hello!')\nprint('hi')\n"},
+            },
+        )
+        report = request("review-resolution", {"id": r["id"], "digest": r["digest"]})
+        self.assertIn(report["verdict"], ("pass", "block"))
+        self.assertNotEqual(report["digest"], r["digest"])
+        self.assertIsNone(p.status()["task"]["candidate"])

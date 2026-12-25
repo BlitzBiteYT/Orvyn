@@ -7,7 +7,7 @@ See [Phase 8 collaboration](collaboration.md) for specialist profiles, recommend
 Stop all writers first and follow the [upgrade and rollback procedure](parallel.md#install-or-upgrade). Keep a private copy of the entire state directory including attachments. With a Python 3.10+ virtual environment active, install from the branch.
 
 ```sh
-python -m pip install --upgrade 'git+https://github.com/BlitzBiteYT/Orvyn.git@phase-8'
+python -m pip install --upgrade 'git+https://github.com/BlitzBiteYT/Orvyn.git@main'
 ```
 
 From the target Git checkout run `orvyn init --target main` once for a new connected hub. For a new offline project follow the [offline runbook](extensions.md) instead. Keep the same private ORVYN_HOME for both terminals. Start `orvyn hub` and leave it running. In another terminal run

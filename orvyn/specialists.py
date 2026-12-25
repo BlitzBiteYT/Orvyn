@@ -2,9 +2,9 @@
 
 import json
 
+from . import context, profiles, scheduler
 from . import operations as ops
-from . import profiles, scheduler
-from .store import Problem, event, require, write
+from .store import Problem, config, event, require, write
 
 PRESETS = {
     "Architect": (
@@ -83,6 +83,8 @@ def recommend(db, item):
     required = set(tags(item.get("required", [])))
     preferred = set(tags(item.get("preferred", [])))
     busy = {t["worker"] for t in scheduler.board(db) if t["state"] in scheduler.BUSY}
+    busy.update(scheduler.active_reviewers())
+    cfg = config(db)
     options = []
     excluded = {}
     for slot in profiles.SLOTS[1:]:
@@ -107,20 +109,38 @@ def recommend(db, item):
         wait = "Busy" if slot in busy else ""
         try:
             ops.check_stop(db, slot)
+            require(not cfg["recovery"], "Recovery hold")
+            require(not context.held(db), "Context refresh pending")
+            limit = next(ops.limits(db, slot), None)
+            require(not limit, limit)
+            if p["provider"] == "ssh" and not member["last_seen"]:
+                wait = wait or "Availability unknown"
             profiles.check_budget(db, slot, p)
         except Problem as exc:
             wait = str(exc)
         results = []
+        history = []
         for row in db.execute(
-            """SELECT p.state,a.profile,EXISTS(SELECT 1 FROM events e WHERE e.plan=p.id AND e.action='reviewed' AND json_extract(e.details,'$.verdict')='CHANGES') reworked FROM assignments a JOIN plans p ON p.id=a.task
+            """SELECT p.id,p.state,a.profile,pr.body,p.name,EXISTS(SELECT 1 FROM events e WHERE e.plan=p.id AND e.action='reviewed' AND json_extract(e.details,'$.verdict')='CHANGES') reworked FROM assignments a JOIN plans p ON p.id=a.task JOIN proposals pr ON pr.id=a.proposal
              WHERE a.slot=? AND p.state IN ('done','changes') ORDER BY p.id DESC""",
             (slot,),
         ):
             old = json.loads(row["profile"]).get("specialist", {})
+            previous = next(
+                task
+                for task in json.loads(row["body"])["tasks"]
+                if task["name"] == row["name"]
+            )
+            earlier = set(tags(previous.get("preferred", []))) | set(
+                tags(previous.get("required", []))
+            )
+            if (required or preferred) and not (required | preferred) & earlier:
+                continue
             if old.get("preset") == spec.get("preset") and required <= set(
                 old.get("capabilities", [])
             ):
                 results.append(row["state"] == "done" and not row["reworked"])
+                history.append(row["id"])
                 if len(results) == 20:
                     break
         options.append(
@@ -130,6 +150,8 @@ def recommend(db, item):
                 "matches": sorted(preferred & caps),
                 "success": sum(results),
                 "samples": len(results),
+                "history": history,
+                "capabilities": sorted(caps),
             }
         )
 
@@ -146,7 +168,7 @@ def recommend(db, item):
         )
     )
     return {
-        "algorithm": 1,
+        "algorithm": 2,
         "selected": item["worker"],
         "options": options,
         "excluded": excluded,

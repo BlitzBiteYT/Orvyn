@@ -65,6 +65,8 @@ For [Parallel Mode](parallel.md), add `--task T1 --run "$RUN"` where appropriate
 
 ## Boundaries and recovery
 
+[Conflict review](collaboration.md#resolve-conflicting-checkpoints) requires an independent enabled local slot and the approved offline model. If review is unavailable, keep the preview for inspection or reject it. A manual report cannot authorize candidate staging.
+
 Offline policy persists in the project identity across restarts and encrypted restores. It blocks account and Cloud actions, SSH control and assignments, PR fetches, remote backups, outbound notifications, network plugins and update checks. Only local storage and terminal or dashboard notifications are allowed. There is no background Git sync. Use the read-only loopback dashboard locally. The hub can still issue local stop requests, verify handoffs, enforce budgets, queue work and collect manual context samples. At 90% the whole captured team must finish before flagged sessions rotate. An offline worker with an unavailable required usage reading will wait.
 
 Git and test subprocesses receive a reduced environment with Git transports and hooks disabled. Replacement objects are ignored. The helper probes socket creation after installing the filter and exits unless the kernel denies it. A Linux kernel filter denies socket creation and connection, including in child processes. It also denies io_uring setup and several process-inspection interfaces. A missing filter stops execution. This is network isolation for trusted local projects. Processes retain the owner's filesystem privileges. Use a separate OS account or VM for untrusted code. Do not rely on this filter to secure the separate Ollama service, OS agents, externally mounted filesystems or tools run directly by the owner.

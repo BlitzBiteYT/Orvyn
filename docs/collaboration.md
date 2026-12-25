@@ -4,7 +4,7 @@
 
 ## Upgrade and first run
 
-Stop writers, save the complete private state directory and preserve local refs and worktrees. Use a separate private ORVYN_HOME for each project. Upgrade every client together. From a checkout of the phase-8 branch with a Python 3.10+ virtual environment active, run `python -m pip install --upgrade .`. The first connection adds schema 9 tables in one transaction. Existing tasks and profile snapshots retain their IDs and old proposals can still be reviewed. To downgrade, stop all writers and restore the pre-upgrade backup with the matching code. Never lower user_version manually.
+Stop writers, save the complete private state directory and preserve local refs and worktrees. Use a separate private ORVYN_HOME for each project. Upgrade every client together. From a checkout of main containing Phase 8 with a Python 3.10+ virtual environment active, run `python -m pip install --upgrade .`. The first connection adds schema 9 tables in one transaction. Existing tasks and profile snapshots retain their IDs and old proposals can still be reviewed. To downgrade, stop all writers and restore the pre-upgrade backup with the matching code. Never lower user_version manually.
 
 Start `orvyn hub` and `orvyn workspace --pin` in separate terminals in your initialized project. Open the private one-time link. The public watch dashboard has no collaboration controls. Run `orvyn collab --help` for terminal actions. The examples use synthetic data. For real questions and memory use private JSON on stdin and avoid terminal mirrors, history and logs.
 
@@ -48,7 +48,7 @@ orvyn task-inbox "$KEY" <<'JSON'
 JSON
 ```
 
-On a paired worker send the same JSON via `orvyn remote HOST collaborate RUN`. The hub checks the device and active run. Workers can read their assigned task and the questions addressed to them. The response includes post IDs and question IDs. Use the question ID and latest version for replies. Read ten posts at a time with the last post ID as `after`. Use `{"op":"context"}` for explicitly shared task memory and `{"op":"whiteboard"}` for confirmed project entries. No background worker launch or implicit prompt injection occurs.
+On a paired worker send the same JSON via `orvyn remote HOST collaborate RUN`. The hub checks the device and active run. Workers can read their assigned task and the questions addressed to them. The response includes post IDs and question IDs. Use the question ID and latest version for replies. Read ten posts at a time with the last post ID as `after`. Use `{"op":"ack","post":1}` to acknowledge an individual post. This changes the seen indicator only. Waiting and escalated requests older than 24 hours are marked overdue. Use `{"op":"context"}` for explicitly shared task memory and `{"op":"whiteboard"}` for confirmed project entries. No background worker launch or implicit prompt injection occurs.
 
 Reuse a request key only for an identical retried action. The author or owner can resolve an answer, reopen it, cancel with a reason or escalate to a new M01 conversation. Escalation creates no assignment. A blocking question holds dispatch and submission. It does not stop a running process. Checkpoint and pause it normally. In Relay, leave a nonblocking question for the next approved turn or involve the owner to avoid a wait between turns. A hard task dependency still requires completion.
 
@@ -60,7 +60,7 @@ JSON
 
 ## Record and forget a decision
 
-Use **Cite** on the reply to start a whiteboard entry. Owners can confirm, revise or archive it. Confirmed entries are project-wide. Do not include secrets or private source text. Editing a confirmed decision returns the changed text to pending status. Check **History** and **Source** to follow the original exchange after restart.
+Use **Cite** on the reply to start a whiteboard entry. Owners can confirm, revise or archive it. A board revision can also cite a verified checkpoint using `"checkpoint":{"task":1,"sha":"FULL_CURRENT_SHA"}`. Workers may only cite their own checkpoint or a message they can read. Confirmed entries are project-wide. Do not include secrets or private source text. Editing a confirmed decision returns the changed text to pending status. Check **History** and **Source** to follow the original exchange after restart.
 
 ```sh
 orvyn collab board --json <<'JSON'
@@ -73,9 +73,9 @@ JSON
 orvyn collab memory
 ```
 
-**Promote** saves a private lesson, preference or decision. Search and edit in **Project memory**. Use epoch seconds for an optional expiry. The draft editor lists current entries for explicit sharing. Each selected ID and version is bound to the approved task. A source revision marks previous entries stale. Promote the corrected decision again. To update a lesson send its ID, version, kind and body with remember. To remove it use forget with the ID and version.
+**Promote** saves a private lesson, preference or decision. Search and edit in **Project memory**. Use epoch seconds for an optional expiry. The draft editor lists current entries for explicit sharing. Each selected ID and version is bound to the approved task. Review the exact text and size at confirmation. Use `orvyn collab revoke-memory --task T1` to withdraw the grant without changing the historical approval. The worker can continue without the lesson. For more than 100 results, pass a JSON offset to the memory command or use Next page. A source revision marks previous entries stale. Promote the corrected decision again. To update a lesson send its ID, version, kind and body with remember. To remove it use forget with the ID and version.
 
-Keep the current `deletions-<project ID>` file outside replaceable encrypted database snapshots. Back it up independently after each deletion. Restored lessons remain quarantined without the ledger. Before using a restored project, supply the latest authentic ledger from the retired hub under its exact name. A stale copy cannot prove the most recent deletions. Deleting a lesson does not remove independent source messages, board history, copies already delivered to workers or old backups.
+Keep the current `deletions-<project ID>` file outside replaceable encrypted database snapshots. Back it up independently after every deletion or task grant revocation. Keep this ledger private. The hub replays it at startup. Backup export also removes deleted lessons when the ledger is available. Restored lessons remain quarantined without the ledger. Before using a restored project, supply the latest authentic ledger from the retired hub under its exact name. A stale copy cannot prove the most recent deletions. Deleting a lesson does not remove independent source messages, board history, copies already delivered to workers or old backups.
 
 ## Resolve conflicting checkpoints
 
@@ -96,10 +96,12 @@ JSON
 orvyn collab apply-resolution 1
 ```
 
-Use `reject-resolution` with the same ID and digest to decline. In Parallel, rerun build and CI on the new candidate, review and authorize the merge separately. Only land the verified tree with the approved parents. Replan if the host cannot preserve them. In Relay, the result is a staged source revision. Inspect the returned commit, fast-forward the assigned branch to that exact commit under owner control and publish it if connected. Checkpoint it, repeat tests, submit and review the new source before merge authorization. Preserve private preview and candidate refs during backup.
+A completed review returns a **new digest** that binds the exact findings, scope, acceptance checks, reviewer, original heads, preview and version. Use `reject-resolution` with the ID and current digest to decline. The old proposal digest cannot authorize a reviewed result. Pre-audit development previews use a different review policy. Regenerate them and repeat review before application. An unexpected candidate ref is left untouched and requires inspection. In Parallel, rerun build and CI on the new candidate, review and authorize the merge separately. Only land the verified tree with the approved parents. Replan if the host cannot preserve them. In Relay, the result is a staged source revision. Inspect the returned commit, fast-forward the assigned branch to that exact commit under owner control and publish it if connected. Checkpoint it, repeat tests, submit and review the new source before merge authorization. Preserve private preview and candidate refs during backup.
+
+Candidate staging starts disabled. Verify that the integration host preserves the approved parents and tree before using **Enable candidate staging** or `orvyn collab enable-application`. Run `orvyn collab disable-application` to return to preview and review only. Neither switch grants approval.
 
 Use `orvyn collab disable-resolutions` to suspend proposal generation, review and application. Inspection and rejection remain available. Use `orvyn collab enable-resolutions` to restore them. Emergency stops, context holds and recovery still take precedence.
 
 ## Validation
 
-Run `python -m unittest tests.test_collaboration -v` in a disposable development environment. The tests use real Git repos, separate state directories, a local socket and a controlled model response. The browser check uses Chromium with Playwright. A live model, production SSH pairing, a protected remote branch and a physical Termux device require separate acceptance runs before rollout.
+Run `python -m unittest tests.test_collaboration -v` in a disposable development environment. The tests use real Git repos, separate state directories, a local socket and a controlled model response. The browser check uses Chromium with Playwright. Set `ORVYN_TEST_MODEL` to an installed Ollama model with cloud disabled to run the live offline reviewer case. See [audit evidence and rollout limits](phase-8-audit.md) before enabling real providers.

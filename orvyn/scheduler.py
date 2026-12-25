@@ -98,6 +98,7 @@ def board(db):
     from .context import held
 
     hold = held(db)
+    reviewing = active_reviewers()
     cfg = config(db)
     queue = [dict(t) for t in tasks(db)]
     offers = {
@@ -193,7 +194,7 @@ def board(db):
                     if t != other and overlaps(t["paths"], other["paths"]):
                         reason = f"Path conflict with T{other['id']}"
                         break
-                if not reason and len(busy) >= (
+                if not reason and len(busy) + len(reviewing) >= (
                     cfg["slots"] if cfg["mode"] == "parallel" else 1
                 ):
                     reason = "Worker capacity"
@@ -252,6 +253,20 @@ def reviewer(slot):
         except BlockingIOError:
             raise Problem("Worker reserved for independent review.") from None
         yield
+
+
+def active_reviewers():
+    from .profiles import SLOTS
+
+    active = set()
+    for slot in SLOTS:
+        if (home() / ("review-" + slot + ".lock")).exists():
+            try:
+                with reviewer(slot):
+                    pass
+            except Problem:
+                active.add(slot)
+    return active
 
 
 def eligible(db, task_id, worker):

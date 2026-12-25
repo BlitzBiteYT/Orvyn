@@ -1,4 +1,8 @@
-# Phase 8 development validation
+# Phase 8 validation
+
+See the [pre-merge audit](phase-8-audit.md) for the latest regression results, live Ollama review and remaining field checks.
+
+## Initial development validation
 
 [Collaboration guide](collaboration.md) · Implementation at [279edb5](https://github.com/BlitzBiteYT/Orvyn/commit/279edb5f48625f253dfef441dcd70d54fb275d3f)
 

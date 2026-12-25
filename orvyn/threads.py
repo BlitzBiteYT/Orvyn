@@ -30,14 +30,25 @@ def visible(db, q, t):
 
 def read(db, d, t=None):
     rows = db.execute(
-        """SELECT p.id,p.actor,p.action,p.body,p.stamp,q.id question,q.task,q.recipient,q.related,q.state,q.version,q.blocking,q.answer,q.binding
+        """SELECT p.id,p.actor,p.action,p.body,p.stamp,q.id question,q.task,q.recipient,q.related,q.state,q.version,q.blocking,q.answer,q.binding,q.sender,q.created,CASE WHEN q.state IN ('waiting','escalated') AND q.created<cast(strftime('%s','now') as integer)-86400 THEN 1 ELSE 0 END overdue
         FROM posts p JOIN questions q ON q.id=p.question WHERE p.id>? AND (? IS NULL OR q.task=?) ORDER BY p.id""",
         (d.get("after", 0), d.get("task"), d.get("task")),
     )
     out = []
     for r in rows:
         if visible(db, r, t):
+            from .operations import setting
+
             item = dict(r)
+            item["acknowledged"] = bool(
+                setting(
+                    db,
+                    "post_seen_"
+                    + str(item["id"])
+                    + "_"
+                    + (t["worker"] if t else item["recipient"]),
+                )
+            )
             del item["binding"]
             out.append(item)
             if len(out) == 10:
@@ -72,6 +83,19 @@ def handle(db, d, t=None):
     actor = t["worker"] if t is not None else "owner"
     run = t["run"] if t is not None else None
     action = d["op"]
+    if action == "ack":
+        from .operations import save
+
+        require(
+            t is not None and type(d["post"]) is int, "Worker acknowledgment required."
+        )
+        q = db.execute(
+            "SELECT q.* FROM posts p JOIN questions q ON q.id=p.question WHERE p.id=?",
+            (d["post"],),
+        ).fetchone()
+        require(q and visible(db, q, t), "Unavailable message.")
+        save(db, "post_seen_" + str(d["post"]) + "_" + actor, True)
+        return d["post"]
     if action == "whiteboard":
         return [
             dict(r)
@@ -85,11 +109,21 @@ def handle(db, d, t=None):
         return read(db, d, t)
     if action == "board":
         if t is not None:
+            checkpoint = d.get("checkpoint")
+            if checkpoint:
+                require(
+                    checkpoint == {"task": t["id"], "sha": t["checkpoint"]}
+                    and t["checkpoint"],
+                    "Unauthorized checkpoint.",
+                )
             src = db.execute(
                 "SELECT q.* FROM posts p JOIN questions q ON p.question=q.id WHERE p.id=?",
-                (d["source"],),
+                (d.get("source"),),
             ).fetchone()
-            require(src and visible(db, src, t), "Unauthorized source.")
+            require(
+                (checkpoint and d.get("source") is None) or src and visible(db, src, t),
+                "Unauthorized source.",
+            )
         return knowledge.board(db, d, actor)
     require(
         action in ("ask", "reply", "resolve", "reopen", "cancel", "escalate"),
@@ -116,6 +150,21 @@ def handle(db, d, t=None):
         related = d.get("related")
         blocking = d.get("blocking", False)
         require(type(blocking) is bool, "Invalid blocking flag.")
+        if related is not None:
+            require(type(related) is int and related > 0, "Invalid related task.")
+        elif blocking and recipient != "M01":
+            # Include implicit worker waits in cycle detection. A Relay recipient
+            # without a turn remains addressable for future delivery.
+            candidates = [
+                r["id"]
+                for r in db.execute(
+                    """SELECT p.id FROM plans p LEFT JOIN assignments a ON p.id=a.task
+                WHERE coalesce(a.slot,p.worker)=? AND p.state IN ('approved','paused','changes','running','offered','launching','reporting')""",
+                    (recipient,),
+                )
+            ]
+            require(len(candidates) <= 1, "Choose the helper's related task.")
+            related = next(iter(candidates), None)
         if related:
             other = workflow.current(db, related, *scheduler.READY, *scheduler.BUSY)
             bound = profiles.bound(db, related)

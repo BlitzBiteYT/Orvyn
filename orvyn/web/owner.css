@@ -520,3 +520,9 @@ output {
     font-size: 13px;
   }
 }
+pre .added {
+  color: #a7ebba;
+}
+pre .removed {
+  color: #ffb4b4;
+}

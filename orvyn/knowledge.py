@@ -6,7 +6,8 @@ import re
 import secrets
 import time
 
-from .store import event, home, require, write
+from .operations import save, setting
+from .store import Problem, event, home, require, write
 
 
 def content(d):
@@ -33,10 +34,28 @@ def board(db, d, actor="owner"):
     n = n or db.execute("SELECT coalesce(max(id),0)+1 FROM board").fetchone()[0]
     source = d.get("source")
     require(
-        not source
-        or db.execute("SELECT 1 FROM posts WHERE id=?", (source,)).fetchone(),
+        source is None
+        or type(source) is int
+        and source > 0
+        and db.execute("SELECT 1 FROM posts WHERE id=?", (source,)).fetchone(),
         "Unknown source.",
     )
+    checkpoint = d.get("checkpoint")
+    prior = setting(db, f"board_source_{n}_{row['version']}") if row else None
+    if checkpoint is not None:
+        require(
+            isinstance(checkpoint, dict)
+            and set(checkpoint) == {"task", "sha"}
+            and type(checkpoint["task"]) is int
+            and (
+                checkpoint == prior
+                or db.execute(
+                    "SELECT 1 FROM plans WHERE id=? AND checkpoint=? AND checkpoint IS NOT NULL",
+                    (checkpoint["task"], checkpoint["sha"]),
+                ).fetchone()
+            ),
+            "Unknown or stale checkpoint.",
+        )
     category = d["category"]
     state = d.get("state", "pending")
     require(
@@ -48,7 +67,8 @@ def board(db, d, actor="owner"):
     if actor != "owner" or (
         row
         and row["state"] == "confirmed"
-        and (row["body"], row["source"], row["category"]) != (body, source, category)
+        and (row["body"], row["source"], row["category"], prior)
+        != (body, source, category, checkpoint)
     ):
         state = "pending"
     version = d.get("version", 0) + 1
@@ -56,8 +76,16 @@ def board(db, d, actor="owner"):
         "INSERT INTO board(id,version,category,body,source,state,author) VALUES(?,?,?,?,?,?,?)",
         (n, version, category, body, source, state, actor),
     )
+    if checkpoint:
+        save(db, f"board_source_{n}_{version}", checkpoint)
     event(db, "board.saved", number=n, version=version)
     return n
+
+
+def entry(db, row):
+    return dict(
+        row, checkpoint=setting(db, f"board_source_{row['id']}_{row['version']}")
+    )
 
 
 def ledger(db):
@@ -80,12 +108,60 @@ def deleted(db):
             "Memory quarantined. Restore the current deletion ledger.",
         )
         return set()
-    rows = path.read_text().splitlines()
+    data = path.read_text()
+    rows = data.splitlines()
     require(
-        all(re.fullmatch("[0-9a-f]{32}", line) for line in rows),
+        all(
+            re.fullmatch(r"(?:[0-9a-f]{32}|grant-[0-9]+-[0-9a-f]{64})", line)
+            for line in rows
+        ),
         "Incomplete deletion ledger.",
     )
+    require(not rows or data.endswith("\n"), "Incomplete deletion ledger.")
     return set(rows)
+
+
+def reconcile(db):
+    """Replay deletions before serving restored memory, even after a crash."""
+    if not db.execute("SELECT 1 FROM lessons").fetchone():
+        return
+    try:
+        removed = deleted(db)
+    except (Problem, OSError, UnicodeError):
+        # Quarantine at all read sites, but keep the rest of the hub usable.
+        return
+    db.executemany("DELETE FROM lessons WHERE id=?", ((n,) for n in removed))
+
+
+def record_removal(db, marker):
+    with ledger(db).open("a") as f:
+        f.write(marker + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def revoke(db, d):
+    """Revoke a single assignment without changing immutable approval history."""
+    from . import operations
+
+    with write(db, recover=True):
+        task = d["task"]
+        require(
+            type(task) is int
+            and db.execute(
+                "SELECT 1 FROM assignments WHERE task=?", (task,)
+            ).fetchone(),
+            "Unknown assignment.",
+        )
+        digest = db.execute(
+            "SELECT p.digest FROM assignments a JOIN proposals p ON p.id=a.proposal WHERE a.task=?",
+            (task,),
+        ).fetchone()[0]
+        marker = f"grant-{task}-{digest}"
+        if marker not in deleted(db):
+            record_removal(db, marker)
+        operations.save(db, f"memory_revoked_{task}", True)
+        event(db, "memory.revoked", task_id=task)
 
 
 def remember(db, d):
@@ -142,10 +218,7 @@ def forget(db, d):
         n = d["id"]
         row = lesson(db, n, deleted(db), editing=True)
         require(row["version"] == d["version"], "Stale memory version.")
-        with ledger(db).open("a") as f:
-            f.write(n + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        record_removal(db, n)
         db.execute("DELETE FROM lessons WHERE id=?", (n,))
         event(db, "memory.deleted", number=n)
 
@@ -171,12 +244,17 @@ def lesson(db, n, removed, editing=False):
 
 def search(db, d):
     removed = deleted(db)
+    offset = d.get("offset", 0)
+    require(type(offset) is int and offset >= 0, "Invalid memory offset.")
     out = []
     for row in db.execute(
         "SELECT id FROM lessons WHERE body LIKE ? AND (expires IS NULL OR expires>?) ORDER BY pinned DESC,rowid DESC",
         ("%" + d.get("query", "") + "%", time.time()),
     ):
         if row[0] not in removed:
+            if offset:
+                offset -= 1
+                continue
             out.append(lesson(db, row[0], removed, editing=True))
             if len(out) >= 100:
                 break
@@ -192,25 +270,34 @@ def selected(db, item):
     result = []
     for ref in refs:
         require(
-            isinstance(ref, dict) and set(ref) == {"id", "version"},
+            isinstance(ref, dict)
+            and set(ref) == {"id", "version"}
+            and isinstance(ref["id"], str)
+            and type(ref["version"]) is int,
             "Choose a versioned memory entry.",
         )
         row = lesson(db, ref["id"], removed)
         require(row["version"] == ref["version"], "Memory changed. Review again.")
         result.append(row["body"])
+    require(len({r["id"] for r in refs}) == len(refs), "Duplicate memory grant.")
     return result
 
 
 def task_context(db, task):
     row = db.execute(
-        """SELECT p.body,a.profile,t.name FROM assignments a JOIN proposals p ON a.proposal=p.id
+        """SELECT p.body,p.digest,a.profile,t.name FROM assignments a JOIN proposals p ON a.proposal=p.id
         JOIN plans t ON t.id=a.task WHERE a.task=?""",
         (task,),
     ).fetchone()
     if not row:
         return {}
     item = next(t for t in json.loads(row["body"])["tasks"] if t["name"] == row["name"])
+
+    revoked = setting(db, f"memory_revoked_{task}") or (
+        item.get("memory") and f"grant-{task}-{row['digest']}" in deleted(db)
+    )
+
     return {
         "specialist": json.loads(row["profile"]).get("specialist"),
-        "memory": selected(db, item),
+        "memory": [] if revoked else selected(db, item),
     }

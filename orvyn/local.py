@@ -4,6 +4,8 @@ import http.client
 import json
 import re
 import secrets
+import select
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +35,7 @@ def options(add):
             p.add_argument("--next", dest="next_step", required=True)
 
 
-def api(endpoint, body=None):
+def api(endpoint, body=None, *, check=None):
     # No DNS, proxy, redirect, tool callbacks, model pull or cloud authentication.
     conn = http.client.HTTPConnection(
         "127.0.0.1", 11434, timeout=180 if endpoint == "generate" else 5
@@ -45,6 +47,11 @@ def api(endpoint, body=None):
             None if body is None else json.dumps(body),
             {"Content-Type": "application/json"},
         )
+        if check:
+            deadline = time.monotonic() + 180
+            while not select.select([conn.sock], [], [], 0.25)[0]:
+                check()
+                require(time.monotonic() < deadline, "Ollama timed out.")
         response = conn.getresponse()
         require(
             response.status == 200,
@@ -101,7 +108,7 @@ def model_digest(model):
     return digest
 
 
-def generate(model, digest, prompt, *, file=False):
+def generate(model, digest, prompt, *, file=False, schema=None, check=None):
     require(len(prompt.encode()) <= 96000, "Prompt too large. Narrow the assignment.")
     payload = {
         "model": model,
@@ -115,7 +122,15 @@ def generate(model, digest, prompt, *, file=False):
             "properties": {"content": {"type": "string"}},
             "required": ["content"],
         }
-    result = api("generate", payload)
+    if schema:
+        payload["format"] = schema
+    if check:
+        check()
+    result = (
+        api("generate", payload, check=check) if check else api("generate", payload)
+    )
+    if check:
+        check()
     require(
         result.get("model") == model
         and result.get("done") is True
