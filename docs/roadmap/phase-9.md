@@ -1,6 +1,6 @@
 # Phase 9 — Living Hub 2.0
 
-**Implemented on phase-9** · [Master plan](phase-9-master-plan.md) · [Usage](../dashboard.md#session-replay) · [Validation](../validation.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
+**Implemented** · [Pre-merge audit](../phase-9-audit.md) · [Master plan](phase-9-master-plan.md) · [Usage](../dashboard.md#session-replay) · [Validation](../validation.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
 
 Extend the [existing dashboard](../dashboard.md) so an owner can follow a task from assignment to review.
 

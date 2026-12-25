@@ -137,6 +137,7 @@ def export(db, path):
         copy.executescript("""
           UPDATE hub SET lease=NULL;
           DELETE FROM timeline;
+          DELETE FROM settings WHERE name='timeline_success';
           UPDATE timeline_meta SET bytes=0,project=lower(hex(randomblob(16)));
           DELETE FROM recordings;
           DELETE FROM samples;

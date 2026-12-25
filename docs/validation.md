@@ -1,5 +1,9 @@
 # Phase 9 development validation
 
+See the [pre-merge audit](phase-9-audit.md) for the expanded regression runs, fixes and device limits.
+
+## Initial implementation
+
 [Living Hub 2.0 guide](dashboard.md#session-replay) · [Implementation plan](roadmap/phase-9-master-plan.md) · [Acceptance criteria](roadmap/phase-9.md)
 
 The phase-9 branch builds on `e0493aa`. On Linux x86_64 with Python 3.12, Git, tmux, Playwright and Chromium, all **144 discovered tests** passed across development runs. The four original regression groups ran 72, 13, 6 and 47 cases. New coverage adds five timeline cases and a Parallel evidence case. Affected cases were rerun after fixes. The large upload and offline model tests ran with `ORVYN_LARGE_UPLOAD=1` and `ORVYN_TEST_MODEL=qwen2.5-coder:1.5b` on a local Ollama instance with cloud disabled.

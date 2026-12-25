@@ -40,6 +40,8 @@ ACTIONS = {
     "target.refreshed",
     "assign.approved",
     "handoff.approved",
+    "offer.cancelled",
+    "pause.requested",
     "completed",
     "tested",
     "retesting",
@@ -96,6 +98,8 @@ def cues(db, events):
                 else q["recipient"]
             )
             cue.update(task=q["task"], sender=slot(q["actor"]), recipient=slot(target))
+            if q["actor"] == "owner":
+                cue["via_owner"] = True
         elif action in (
             "assigned",
             "session.created",
@@ -140,6 +144,22 @@ def scene(db, cfg):
         )
         if slot(r[0])
     ]
+    # Use the captured Context Mode participants. New assignments cannot be
+    # inferred from the slots that happen to be active at playback time.
+    batch = (
+        [
+            {
+                "worker": row["worker"],
+                "task": row["task"],
+                "state": row["state"] if row["state"] in STATES else "unknown",
+            }
+            for row in db.execute("""SELECT a.worker,a.task,p.state FROM batch b
+            JOIN attempts a USING(run) JOIN plans p ON p.id=a.task ORDER BY a.task""")
+            if slot(row["worker"])
+        ]
+        if flags
+        else []
+    )
     tasks = []
     scope = []
     green = not (cfg["recovery"] or stops)
@@ -147,12 +167,13 @@ def scene(db, cfg):
     offline = policy.local(cfg)
     # Limit pathological projects and never claim complete evidence on truncation.
     rows = db.execute(
-        """SELECT p.id,coalesce(o.worker,p.worker) worker,a.slot,p.state,p.attempt,p.run,p.checkpoint,p.target_sha,
-        p.candidate,p.stale,p.uncertain,p.decision,p.required_checks,c.passed tests,b.passed build,i.passed ci,
+        """SELECT p.id,p.worker,o.worker offered_to,a.slot,p.state,p.attempt,p.run,p.checkpoint,p.target_sha,
+        p.candidate,p.stale,p.uncertain,p.decision,p.required_checks,c.passed tests,b.passed build,i.passed ci,i.source ci_source,ctl.pause IS NOT NULL pausing,
         EXISTS(SELECT 1 FROM questions q WHERE q.task=p.id AND q.blocking=1
         AND q.state IN ('waiting','answered','escalated')) blocked
         FROM plans p LEFT JOIN assignments a ON a.task=p.id
         LEFT JOIN offers o ON o.plan=p.id AND o.state='pending'
+        LEFT JOIN controls ctl ON ctl.run=p.run
         LEFT JOIN checks c ON c.id=p.result AND c.plan=p.id AND c.run=p.run
         AND c.sha=p.checkpoint AND c.target=p.target_sha AND (NOT :local OR c.source='local')
         LEFT JOIN integrations b ON b.id=p.build AND b.task=p.id AND b.run=p.run
@@ -168,7 +189,13 @@ def scene(db, cfg):
         state = t["state"] if t["state"] in STATES else "unknown"
         task = {
             "id": t["id"],
-            "worker": slot(t["worker"] or t["slot"]),
+            "worker": slot(t["worker"]),
+            "planned_slot": slot(t["slot"]),
+            "offered_to": slot(t["offered_to"]),
+            "pausing": bool(t["pausing"])
+            and state in ("launching", "running", "reporting"),
+            "decision": bool(t["decision"]),
+            "simulated": t["ci_source"] == "simulation",
             "state": state,
             "attempt": t["attempt"],
             "blocked": bool(t["blocked"]),
@@ -196,6 +223,7 @@ def scene(db, cfg):
         green &= bool(
             state in ("running", "paused", "submitted", "reviewed", "authorized")
             and not (t["stale"] or t["uncertain"] or t["blocked"] or t["decision"])
+            and not task["pausing"]
             and task["tests"]
             and (not parallel or (task["build"] and task["ci"]))
         )
@@ -208,6 +236,7 @@ def scene(db, cfg):
         "mode": "parallel" if parallel else "relay",
         "stops": stops,
         "flags": flags,
+        "batch": batch,
         "recovery": bool(cfg["recovery"]),
         "passed": passed,
         "partial": len(rows) > 500,
@@ -227,20 +256,24 @@ def capture(db, cursor):
     ).fetchone()
     new = not prev or any(e["action"] == "hub.started" for e in events)
     snapshot, key = scene(db, cfg)
-    snapshot["simulation"] = cfg["lease"] == "simulation"
+    snapshot["simulation"] = cfg["lease"] == "simulation" or any(
+        t["simulated"] for t in snapshot["tasks"]
+    )
     snapshot["online"] = not closing
     raw = json.dumps(snapshot, separators=(",", ":")).encode()
     fingerprint = hashlib.sha256(raw).hexdigest()
     actions = cues(db, events)
     if not new and not actions and fingerprint == prev["fingerprint"]:
         return
-    if (
-        key
-        and not closing
-        and not new
-        and not db.execute("SELECT 1 FROM timeline WHERE success=?", (key,)).fetchone()
-    ):
-        actions.append({"kind": "checks.passed"})
+    # Keep the last successful scope independently of the rolling history.
+    # Repeated checks after retention trimming must not replay a celebration.
+    from .operations import save, setting
+
+    if key and setting(db, "timeline_success") != key:
+        seen = db.execute("SELECT 1 FROM timeline WHERE success=?", (key,)).fetchone()
+        save(db, "timeline_success", key)
+        if not closing and not new and not seen:
+            actions.append({"kind": "checks.passed"})
     if not actions:
         actions = [{"kind": "state.changed"}]
     if len(actions) > 64:
@@ -294,6 +327,48 @@ def latest(db, grant, prefix=""):
     return result
 
 
+def decode(row):
+    """Refuse damaged observations and unknown labels at the sharing boundary."""
+    try:
+        stream = zlib.decompressobj()
+        raw = stream.decompress(row["scene"], 512 * 1024)
+        require(
+            stream.eof
+            and not stream.unused_data
+            and hashlib.sha256(raw).hexdigest() == row["fingerprint"],
+            "Invalid checkpoint",
+        )
+        actions = json.loads(row["cues"])
+        require(isinstance(actions, list) and 1 <= len(actions) <= 64, "Invalid labels")
+        for cue in actions:
+            require(
+                isinstance(cue, dict)
+                and cue.get("kind")
+                in (*ACTIONS, "gap", "checks.passed", "state.changed"),
+                "Unknown event",
+            )
+            for key, value in cue.items():
+                if key == "kind":
+                    continue
+                if key == "task":
+                    require(value is None or type(value) is int, "Invalid task")
+                elif key in ("sender", "recipient", "worker", "from"):
+                    require(value is None or slot(value), "Invalid slot")
+                elif key == "via_owner":
+                    require(value is True, "Invalid source")
+                elif key == "reviewer":
+                    require(value in ("M01", "Operator"), "Invalid reviewer")
+                else:
+                    require(
+                        key == "result"
+                        and value in ("passed", "blocked", "changes requested"),
+                        "Invalid label",
+                    )
+        return raw, actions
+    except (zlib.error, TypeError, RecursionError) as exc:
+        raise ValueError("Unavailable checkpoint") from exc
+
+
 def read(db, route, q, prefix=""):
     # Every entry is a self-contained checkpoint, including the first retained one.
     db.execute("BEGIN")
@@ -323,15 +398,12 @@ def read(db, route, q, prefix=""):
     items = []
     size = 0
     for r in db.execute(
-        """SELECT position,stamp,cues,scene FROM timeline WHERE session=? AND
+        """SELECT position,stamp,cues,scene,fingerprint FROM timeline WHERE session=? AND
             position BETWEEN ? AND ? ORDER BY position LIMIT 200""",
         (session, start, end),
     ):
         require(r["position"] == start + len(items), "Gap in session")
-        try:
-            raw = zlib.decompress(r["scene"])
-        except zlib.error as exc:
-            raise ValueError("Unavailable checkpoint") from exc
+        raw, actions = decode(r)
         size += len(raw) + len(r["cues"]) + 100
         if items and size > 512 * 1024:
             break
@@ -339,7 +411,7 @@ def read(db, route, q, prefix=""):
             {
                 "position": r["position"],
                 "stamp": r["stamp"],
-                "cues": json.loads(r["cues"]),
+                "cues": actions,
                 "scene": json.loads(raw),
             }
         )

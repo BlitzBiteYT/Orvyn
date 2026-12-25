@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 from orvyn.accounts import windows
 from orvyn.demo import FIX, TEST, Pilot
@@ -58,6 +59,12 @@ class Shared(unittest.TestCase):
         p.env.update(PATH=str(self.bin) + os.pathsep + p.env["PATH"], KEYS=str(p.root))
         self.sql = sqlite3.connect(p.root / "state" / "state.sqlite3")
         self.addCleanup(self.sql.close)
+
+    def scene(self):
+        row = self.sql.execute(
+            "SELECT scene FROM timeline ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return json.loads(zlib.decompress(row[0]))
 
     def register(self, slot):
         p = self.p
@@ -167,7 +174,13 @@ class Shared(unittest.TestCase):
         self.checkpoint("W01", job, sha)
         self.remote("W01", "pause", job["run"], "--reason", "interrupted", "--stopped")
         self.assertTrue(p.status()["context"]["hold"])
+        self.assertEqual(self.scene()["flags"], ["W01"])
+        self.assertEqual(
+            self.scene()["batch"], [{"worker": "W01", "task": 1, "state": "paused"}]
+        )
         p.cli("resolve", job["run"], "--sha", sha)
+        self.assertFalse(self.scene()["flags"])
+        self.assertFalse(self.scene()["batch"])
         self.assertFalse(p.status()["context"]["hold"])
 
     def test_task_messages_use_verified_device_and_run(self):
@@ -240,11 +253,27 @@ class Shared(unittest.TestCase):
         p.test(fail=True)
         self.remote("W01", "pause", one["run"], "--reason", "usage", "--stopped")
         ticket = self.assign("W02", "handoff")
+        offered = self.scene()["tasks"][0]
+        self.assertEqual((offered["worker"], offered["offered_to"]), ("W01", "W02"))
         p.stop(crash=True)
         p.boot()
         self.assertIn("Recovery", self.claim("W02", ticket, fail=True))
         p.cli("recover", "--approve")
         two = self.claim("W02", ticket)
+        claimed = self.scene()["tasks"][0]
+        self.assertEqual(
+            (claimed["worker"], claimed["offered_to"], claimed["attempt"]),
+            ("W02", None, 2),
+        )
+        actions = [
+            c
+            for row in self.sql.execute("SELECT cues FROM timeline ORDER BY id")
+            for c in json.loads(row[0])
+            if c["kind"] == "assigned"
+        ]
+        self.assertEqual(
+            [(c["from"], c["worker"]) for c in actions], [(None, "W01"), ("W01", "W02")]
+        )
         self.assertEqual(two["start"], sha)
         self.assertNotEqual(one["branch"], two["branch"])
         self.assertEqual(two["handoff"]["summary"], "Implemented version flag")

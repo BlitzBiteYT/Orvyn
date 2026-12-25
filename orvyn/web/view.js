@@ -167,7 +167,7 @@ function create(name) {
 function clearScreen(p) {
   p.term?.dispose();
   p.screen.replaceChildren();
-  p.term = p.last = p.revision = null;
+  p.term = p.last = p.revision = p.activity = p.observed = null;
 }
 function prune(data) {
   for (const [id, p] of panes)
@@ -571,6 +571,20 @@ function dependencies(tasks) {
   panel.querySelector("div").replaceChildren(...graph);
 }
 
+let staleScreens;
+function expireScreens() {
+  prune([]);
+  if (current) current.frames = [];
+  living.disconnect();
+  get("#terminals").hidden = true;
+  get("#health").textContent = "Disconnected · screens cleared";
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(staleScreens);
+    if (!timeline.replaying()) expireScreens();
+  }
+});
 async function poll() {
   const started = performance.now();
   try {
@@ -586,6 +600,7 @@ async function poll() {
       signal: AbortSignal.timeout(4500),
     });
     if (response.status === 403) {
+      clearTimeout(staleScreens);
       prune([]);
       revoke();
       get("#grid").replaceChildren();
@@ -607,7 +622,23 @@ async function poll() {
     if (!response.ok) throw Error();
     const result = await response.json();
     result.pollStart = started;
-    if (timeline.replaying()) result.frames = [];
+    if (result.replayHealth || timeline.replaying()) {
+      if (timeline.replaying())
+        timeline.health(
+          result.replayHealth || {
+            ...result.task,
+            stopped: result.operations.stops.length > 0,
+          },
+        );
+      setTimeout(poll, document.hidden ? 4000 : 800);
+      return;
+    }
+    clearTimeout(staleScreens);
+    if (document.hidden) {
+      setTimeout(poll, 4000);
+      return;
+    }
+    staleScreens = setTimeout(expireScreens, 5000);
     const {
       task,
       tasks,
@@ -783,10 +814,8 @@ async function poll() {
     }
     updatePages(result);
   } catch {
-    prune([]);
-    living.disconnect();
-    if (current) current.frames = [];
-    get("#terminals").hidden = true;
+    clearTimeout(staleScreens);
+    expireScreens();
     get("#summary").textContent = "Disconnected · Last known state";
     get("#health").textContent = "Offline";
     get("#notice").textContent =

@@ -16,6 +16,25 @@ const timeline = (() => {
     follow = 0,
     pending = false,
     latestPoll = 0;
+  // Only one timeline page can be relevant at a time. Do not let an old
+  // seek consume the single viewer connection or overwrite a newer position.
+  let request;
+  function cancelRead() {
+    request?.abort();
+    request = null;
+  }
+  async function read(route, params) {
+    cancelRead();
+    const controller = new AbortController();
+    request = controller;
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    try {
+      return await api(route, params, controller.signal);
+    } finally {
+      clearTimeout(timeout);
+      if (request === controller) request = null;
+    }
+  }
   const message = (text) => {
     el("Notice").textContent = text;
   };
@@ -23,7 +42,12 @@ const timeline = (() => {
     return item.cues
       .map((c) => {
         const task = item.scene.tasks.find((t) => t.id === c.task);
-        const route = [c.sender, c.recipient].filter(Boolean).join(" → ");
+        const route = [
+          c.via_owner ? "Owner" : c.sender || c.from,
+          c.recipient || (c.kind === "assigned" ? c.worker : task?.offered_to),
+        ]
+          .filter(Boolean)
+          .join(" → ");
         const kind =
           c.kind === "checks.passed"
             ? "All required checks passed"
@@ -40,17 +64,19 @@ const timeline = (() => {
       .join(" / ");
   }
   function pause() {
+    cancelRead();
     clearTimeout(timer);
     active = false;
     el("Play").textContent = "Play session";
   }
   function controls() {
     el("Player").hidden = mode === "live";
+    el("Sessions").disabled = mode === "returning";
     el("Return").hidden = mode === "live";
     el("Replay").hidden = mode !== "live" || !live?.timeline?.shared;
     el("Prefs").disabled = mode !== "live";
     el("Play").disabled = !entry || entry.position === session.last;
-    el("Seek").disabled = !entry;
+    el("Seek").disabled = !session || mode === "returning";
     el("Prev").disabled = !entry || entry.position <= session.first;
     el("Next").disabled = !entry || entry.position >= session.last;
     el("Fail").disabled = el("Jump").disabled = el("Next").disabled;
@@ -65,6 +91,7 @@ const timeline = (() => {
     mode = "live";
     live = null;
     el("Filter").value = "";
+    offset = 0;
     el("Sessions").onchange = null;
     el("Sessions").replaceChildren();
     for (const id of ["Notice", "Health", "Time", "Facts"])
@@ -80,7 +107,12 @@ const timeline = (() => {
         .map((t) =>
           [
             "T" + t.id,
-            t.worker || "Unassigned",
+            t.worker ||
+              (t.planned_slot ? "Planned " + t.planned_slot : "Unassigned"),
+            t.offered_to ? "Offered to " + t.offered_to : "",
+            t.pausing ? "Pause requested" : "",
+            t.decision ? "Owner decision" : "",
+            t.simulated ? "Simulated CI" : "",
             "attempt " + t.attempt,
             t.state,
             ...["tests", "build", "ci"]
@@ -134,24 +166,36 @@ const timeline = (() => {
         task: { online: s.online, recovery: s.recovery },
         operations: { stops: s.stops },
         context: {
-          batch: [],
+          batch: s.batch || [],
+          hold: s.flags.length > 0,
           sessions: s.flags.map((worker) => ({ worker, flagged: true })),
         },
         members: [],
         frames: [],
         view: "status",
       },
-      animate && !gap ? item : null,
+      animate && !gap && !item.cues.some((c) => c.kind === "gap") ? item : null,
     );
   }
   async function load(pos, g) {
     const found = cache.find((x) => x.position === pos);
     if (found) return found;
-    const result = await api("/timeline/events", {
-      session: session.session,
-      after: pos - 1,
-      until: session.last,
-    });
+    let result;
+    try {
+      result = await read("/timeline/events", {
+        session: session.session,
+        after: pos - 1,
+        until: session.last,
+      });
+    } catch (error) {
+      // A gap later in the requested page must not hide a valid checkpoint.
+      if (g !== generation) return;
+      if (error.name === "AbortError") throw error;
+      result = await read("/timeline/snapshot", {
+        session: session.session,
+        at: pos,
+      });
+    }
     if (g !== generation) return;
     if (
       result.version !== 1 ||
@@ -165,8 +209,9 @@ const timeline = (() => {
   function failure(g) {
     if (g !== generation) return;
     pause();
+
     message(
-      "Replay gap · History unavailable. Select a session or return to live.",
+      "Replay gap · Seek to a retained event, select another session or return to live.",
     );
   }
   async function seek(pos, kind) {
@@ -238,6 +283,18 @@ const timeline = (() => {
     }
   }
   function choose(row) {
+    message("Loading session…");
+    el("Facts").textContent = el("Time").textContent = "";
+    living.replay({
+      historical: true,
+      tasks: [],
+      operations: { stops: [] },
+      context: { batch: [], sessions: [] },
+      mode: "Replay",
+      members: [],
+      frames: [],
+      task: { online: false },
+    });
     session = row;
     entry = null;
     cache = [];
@@ -251,7 +308,7 @@ const timeline = (() => {
     pause();
     const g = ++generation;
     try {
-      const rows = await api("/timeline/sessions", { offset: start });
+      const rows = await read("/timeline/sessions", { offset: start });
       if (g !== generation) return;
       if (!rows.length) {
         message("Replay · No sessions on this page");
@@ -281,11 +338,10 @@ const timeline = (() => {
   }
   el("Replay").onclick = () => {
     mode = "replay";
+    cancelRead();
     follow++;
     pending = false;
-    el("Health").textContent = live.task.online
-      ? "Live hub online"
-      : "Live hub offline";
+    health({ ...live.task, stopped: live.operations.stops.length > 0 });
     living.beginReplay();
     message("Loading session…");
     controls();
@@ -295,6 +351,7 @@ const timeline = (() => {
     pause();
     generation++;
     mode = "returning";
+    el("Older").disabled = el("Newer").disabled = true;
     entry = null;
     controls();
     latestPoll = performance.now();
@@ -305,7 +362,12 @@ const timeline = (() => {
   el("Seek").oninput = () => seek(+el("Seek").value);
   el("Prev").onclick = () => seek(entry.position - 1);
   el("Next").onclick = () => seek(entry.position + 1);
-  el("Play").onclick = () => (active ? pause() : play());
+  el("Play").onclick = () => {
+    if (active) {
+      generation++;
+      pause();
+    } else play();
+  };
   el("Rate").onchange = () => {
     if (active) {
       pause();
@@ -322,6 +384,8 @@ const timeline = (() => {
       last = null;
       follow++;
       pending = false;
+    } else if (mode === "replay" && !entry) {
+      sessions(offset);
     }
   });
   async function observe(h) {
@@ -339,7 +403,7 @@ const timeline = (() => {
     const g = follow;
     pending = true;
     try {
-      const result = await api("/timeline/events", {
+      const result = await read("/timeline/events", {
         session: h.session,
         after: last.position,
         until: h.position,
@@ -351,10 +415,19 @@ const timeline = (() => {
       )
         return;
       const item = result.items.at(-1);
-      if (item.position !== h.position) {
+      if (
+        result.version !== 1 ||
+        result.session !== h.session ||
+        item.position !== h.position ||
+        result.items.some((x) => x.cues.some((c) => c.kind === "gap"))
+      ) {
         message("Live · Activity skipped during catch-up");
       } else {
-        message("Live · " + describe(item));
+        message(
+          "Live · " +
+            (item.scene.simulation ? "Simulation · " : "") +
+            describe(item),
+        );
         const pass = result.items.findLast((x) =>
           x.cues.some((c) => c.kind === "checks.passed"),
         );
@@ -390,6 +463,7 @@ const timeline = (() => {
         living.endReplay();
       }
       if (page !== "Living Hub") {
+        cancelRead();
         last = null;
         follow++;
         pending = false;
@@ -398,20 +472,24 @@ const timeline = (() => {
     }
     controls();
     if (mode !== "live") {
-      el("Health").textContent = next.operations.stops.length
-        ? "Live stop"
-        : next.task.recovery
-          ? "Live recovery hold"
-          : next.task.online
-            ? "Live hub online"
-            : "Live hub offline";
+      health({ ...next.task, stopped: next.operations.stops.length > 0 });
       return true;
     }
     if (next.timeline?.shared) observe(next.timeline);
     else message("Live · Current status only");
     return false;
   }
+  function health(state) {
+    el("Health").textContent = state.stopped
+      ? "Live stop"
+      : state.recovery
+        ? "Live recovery hold"
+        : state.online
+          ? "Live hub online"
+          : "Live hub offline";
+  }
   function lost() {
+    generation++;
     follow++;
     pending = false;
     last = null;
@@ -420,5 +498,5 @@ const timeline = (() => {
     else message("Disconnected · Last known state");
     return mode !== "live";
   }
-  return { update, lost, reset, replaying: () => mode === "replay" };
+  return { update, health, lost, reset, replaying: () => mode === "replay" };
 })();

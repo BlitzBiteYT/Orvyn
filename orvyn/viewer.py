@@ -16,7 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 from . import live, timeline
 from .accounts import roster
 from .dashboard import Dashboard
-from .store import Problem, connect, require
+from .store import Problem, config, connect, online, require
 from .workflow import status
 
 
@@ -233,8 +233,29 @@ def serve_view(db, args):
                         self.reply(kind, body)
                         return
                     reader.execute("BEGIN")
+                    if self.headers.get("X-Orvyn-Replay") == "1":
+                        # Leave screen capture and task payloads out of the player.
+                        health = {
+                            "online": online(reader),
+                            "recovery": bool(config(reader)["recovery"]),
+                            "stopped": bool(
+                                reader.execute("SELECT 1 FROM stops").fetchone()
+                            ),
+                        }
+                        reader.rollback()
+                        self.reply(kind, json.dumps({"replayHealth": health}).encode())
+                        return
                     data = status(reader)
                     for row in data["tasks"]:
+                        if row["state"] == "offered":
+                            row["offered_to"] = row["worker"]
+                            row["last_owner"] = reader.execute(
+                                "SELECT worker FROM plans WHERE id=?", (row["id"],)
+                            ).fetchone()[0]
+                        if dashboard.timeline:
+                            from .threads import blocked
+
+                            row["blocked"] = bool(blocked(reader, row["id"]))
                         approved = reader.execute(
                             "SELECT profile,slot FROM assignments WHERE task=?",
                             (row["id"],),
@@ -282,11 +303,7 @@ def serve_view(db, args):
                         reader, dashboard.timeline, dashboard.timeline_prefix
                     )
                     reader.rollback()
-                    visible = (
-                        []
-                        if self.headers.get("X-Orvyn-Replay") == "1"
-                        else frames(reader, data)
-                    )
+                    visible = frames(reader, data)
                     seen = set(self.headers.get("X-Orvyn-Seen", "")[:160].split(","))
                     for frame in visible:
                         if frame.get("revision") in seen:
@@ -325,6 +342,10 @@ def serve_view(db, args):
                             "tests",
                             "approval_state",
                             "planned_slot",
+                            "last_owner",
+                            "offered_to",
+                            "blocked",
+                            "stale",
                             "requested",
                         )
                     }

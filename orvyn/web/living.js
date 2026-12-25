@@ -91,7 +91,11 @@ const living = (() => {
     return (p.activity = value === "editing" ? "coding" : value);
   }
   function state(id) {
-    const tasks = data.tasks.filter((t) => (t.worker || t.planned_slot) === id),
+    const tasks = data.tasks.filter(
+        (t) =>
+          (t.offered_to || t.worker || t.planned_slot) === id ||
+          (t.offered_to && (t.last_owner || t.worker) === id),
+      ),
       t =
         tasks.find((t) =>
           ["running", "launching", "reporting", "offered"].includes(t.state),
@@ -110,6 +114,11 @@ const living = (() => {
       if (data.task.recovery) return "Recovery hold";
       if (!data.task.online) return "Hub offline";
       if (t?.uncertain) return "Uncertain";
+      if (t?.offered_to)
+        return t.offered_to === id ? "Offer pending" : "Awaiting handoff";
+      if (t?.stale) return "Target changed";
+      if (t?.pausing) return "Pause requested";
+      if (t?.decision) return "Owner decision";
       if (
         job?.state === "failed" ||
         t?.state === "changes" ||
@@ -139,8 +148,8 @@ const living = (() => {
         return f.activity[0].toUpperCase() + f.activity.slice(1);
       if (running) return "Working";
       if (s?.flagged) return "Waiting for team";
-      if (id === "R01" && !m?.enabled) return "Reserve";
-      if (m && !m.paired) return "Unpaired";
+      if (!t && id === "R01" && !m?.enabled) return "Reserve";
+      if (!t && m && !m.paired) return "Unpaired";
       if (id === "M01") return "Manager";
       return (
         {
@@ -225,7 +234,13 @@ const living = (() => {
     if (!f || n.attempt !== t?.attempt) n.seen = false;
     n.attempt = t?.attempt;
     if (f?.geo) n.seen = true;
-    const blocked = offline || stop || data.task.recovery || !data.task.online;
+    const blocked =
+      offline ||
+      stop ||
+      data.task.recovery ||
+      !data.task.online ||
+      t?.uncertain ||
+      t?.pausing;
     if (
       !savedView &&
       n.session &&
@@ -273,6 +288,7 @@ const living = (() => {
       status,
       t && "T" + t.id,
       t?.blocked && "Assistance hold",
+      t?.offered_to && "Offer to " + t.offered_to,
       f?.activity && "CLI hint",
     ]
       .filter(Boolean)
@@ -280,9 +296,11 @@ const living = (() => {
     if (n.item.textContent !== description) n.item.textContent = description;
     el.setAttribute("aria-label", description);
     el.querySelector(".lhTask").textContent = t
-      ? data.historical
-        ? "T" + t.id + " · Attempt " + t.attempt
-        : taskName(t)
+      ? t.blocked
+        ? "T" + t.id + " · Assistance hold"
+        : data.historical
+          ? "T" + t.id + " · Attempt " + t.attempt
+          : taskName(t)
       : id === "M01"
         ? "Team coordination"
         : status === "Reserve"
@@ -380,6 +398,14 @@ const living = (() => {
             ? `M${cx},${cy} C${cx - 50},${cy + dy * 0.55} ${x + 50},${y - dy * 0.6} ${x},${y}`
             : `M${cx},${cy} C${cx + dx * 0.73},${cy} ${x - dx * 0.68},${y} ${x},${y}`;
       for (const p of n.wire.querySelectorAll("path")) p.setAttribute("d", d);
+      if (
+        typeof n.path.getTotalLength !== "function" ||
+        typeof n.path.getPointAtLength !== "function"
+      ) {
+        setList(true);
+        setMap(false);
+        return;
+      }
       n.length = n.path.getTotalLength();
     }
     transform();
@@ -512,6 +538,7 @@ const living = (() => {
   function motion() {
     const still =
       !inView ||
+      field.hidden ||
       paused ||
       document.hidden ||
       offline ||
@@ -868,6 +895,10 @@ const living = (() => {
             "Reset " + timeText(w.reset),
           ),
         );
+      if (t?.blocked)
+        info.append(E("p", "Blocking assistance · submission held"));
+      if (t?.offered_to)
+        info.append(E("p", "Offer to " + t.offered_to + " · Awaiting claim"));
       if (t)
         info.append(
           button(taskName(t), () => {
@@ -986,6 +1017,7 @@ const living = (() => {
     ) {
       root.querySelector(".lhCelebration")?.remove();
     }
+    if (page === "Overview" && field.hidden) setMap(true);
     root.classList.toggle("overview", page === "Overview");
     if (page !== "Living Hub" && page !== "Overview") exitFull();
     if (next !== data) offline = false;
@@ -1033,10 +1065,20 @@ const living = (() => {
   document.addEventListener("visibilitychange", motion);
   reduced.addEventListener("change", motion);
   new ResizeObserver(layout).observe($("World"));
-  $("ListToggle").onclick = () => {
-    $("List").hidden = !$("List").hidden;
-    $("ListToggle").setAttribute("aria-expanded", String(!$("List").hidden));
-  };
+  function setMap(visible) {
+    field.hidden = !visible;
+    $("MapToggle").textContent = visible ? "Hide map" : "Show map";
+    $("MapToggle").setAttribute("aria-expanded", String(visible));
+    if (visible) layout();
+    motion();
+  }
+  function setList(visible) {
+    $("List").hidden = $("MapToggle").hidden = !visible;
+    $("ListToggle").setAttribute("aria-expanded", String(visible));
+    if (!visible && field.hidden) setMap(true);
+  }
+  $("ListToggle").onclick = () => setList($("List").hidden);
+  $("MapToggle").onclick = () => setMap(field.hidden);
   function clearEffects() {
     for (const el of root.querySelectorAll(".lhBurst")) el.remove();
     for (const n of nodes.values()) {
@@ -1150,6 +1192,8 @@ const living = (() => {
     close();
     clearEffects();
     savedView = { pan, zoom };
+    clearTimeout(staleScreens);
+    if (current) current.frames = [];
     prune([]);
     document.body.classList.add("lhHistory");
     replay({

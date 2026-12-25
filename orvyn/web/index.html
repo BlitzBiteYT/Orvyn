@@ -68,6 +68,14 @@
           >
             Worker list
           </button>
+          <button
+            id="lhMapToggle"
+            aria-controls="lhField"
+            aria-expanded="true"
+            hidden
+          >
+            Hide map
+          </button>
           <button id="lhReplay" hidden>Session replay</button>
           <button id="lhReturn" hidden>Return to live</button>
         </div>
@@ -93,8 +101,8 @@
             ><button id="lhPlay">Play session</button
             ><button id="lhNext">Next</button>
             <select id="lhRate" aria-label="Playback speed">
-              <option value=".25">0.25×</option>
-              <option value=".5">0.5×</option>
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
               <option value="1" selected>1×</option>
               <option value="2">2×</option>
               <option value="4">4×</option>

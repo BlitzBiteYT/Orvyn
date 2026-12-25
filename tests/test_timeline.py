@@ -41,10 +41,10 @@ class Timeline(unittest.TestCase):
         proc.stdout.readline()
         return proc.stdout.readline().strip()
 
-    def get(self, link, path):
+    def get(self, link, path, **headers):
         base, token = link.split("#")
         request = urllib.request.Request(
-            base + path, headers={"Authorization": "Bearer " + token}
+            base + path, headers={"Authorization": "Bearer " + token, **headers}
         )
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.load(response)
@@ -73,6 +73,11 @@ class Timeline(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError):
             self.get(link, "activity")
         self.assertEqual(self.get(link, "frames")["frames"], [])
+        health = self.get(link, "frames", **{"X-Orvyn-Replay": "1"})
+        self.assertEqual(
+            health,
+            {"replayHealth": {"online": True, "recovery": False, "stopped": False}},
+        )
         row = self.get(link, "timeline/sessions")[0]
         session = row["session"]
         other = self.watch("--share-timeline")
@@ -130,6 +135,45 @@ class Timeline(unittest.TestCase):
         self.assertFalse(copy.execute("SELECT * FROM timeline").fetchall())
         self.assertNotEqual(timeline.latest(copy, False), timeline.latest(db, False))
 
+    def test_damaged_history_is_private(self):
+        link = self.watch("--share-timeline")
+        first = self.get(link, "timeline/sessions")[0]
+        url = "timeline/snapshot?session=" + first["session"]
+        self.db.execute(
+            "UPDATE timeline SET cues=?",
+            (json.dumps([{"kind": "assigned", "body": "private body"}]),),
+        )
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.get(link, url)
+        self.assertNotIn(b"private body", denied.exception.read())
+        self.db.execute(
+            "UPDATE timeline SET cues=?,fingerprint='damaged'",
+            (json.dumps([{"kind": "hub.started"}]),),
+        )
+        with self.assertRaises(urllib.error.HTTPError):
+            self.get(link, url)
+
+    def test_retention_and_gaps(self):
+        link = self.watch("--share-timeline")
+        db = self.db
+        with patch.object(timeline, "BUDGET", 2300):
+            for _ in range(12):
+                with store.write(db, admin=True):
+                    store.event(db, "session.created", worker="W01")
+        row = self.get(link, "timeline/sessions")[0]
+        self.assertGreater(row["first"], 0)
+        url = "timeline/events?session=" + row["session"]
+        with self.assertRaises(urllib.error.HTTPError):
+            self.get(link, url + "&after=-1")
+        self.assertGreaterEqual(
+            self.get(link, url)["items"][0]["position"], row["first"]
+        )
+        db.execute("DELETE FROM timeline WHERE position=?", (row["first"] + 1,))
+        with self.assertRaises(urllib.error.HTTPError):
+            self.get(link, url)
+        snap = self.get(link, "timeline/snapshot?session=" + row["session"])
+        self.assertEqual(snap["items"][0]["position"], row["last"])
+
     def test_bounded_transactional_history(self):
         db = self.db
         with patch.object(timeline, "LIMIT", 3):
@@ -182,14 +226,18 @@ class Timeline(unittest.TestCase):
             page.goto(link)
             page.click("#lhOpen")
             page.click("#lhListToggle")
+            page.click("#lhMapToggle")
+            self.assertFalse(page.locator("#lhField").is_visible())
+            self.assertEqual(page.locator("#lhList button").count(), 6)
             page.locator("#lhList button").nth(0).press("Enter")
             page.click("#lhClose")
+            page.click("#lhMapToggle")
             page.locator('[data-slot="W01"]').press("Alt+ArrowRight")
             position = page.locator('[data-slot="W01"]').evaluate("el=>el.style.left")
             for width in (390, 768, 1440, 320):
                 page.set_viewport_size({"width": width, "height": 800})
                 self.assertTrue(page.evaluate("document.body.scrollWidth<=innerWidth"))
-            for _ in range(2):
+            for index in range(2):
                 page.click("#lhReplay")
                 page.click("#lhJump")
                 page.locator("#lhFacts", has_text="W01").wait_for()
@@ -197,6 +245,18 @@ class Timeline(unittest.TestCase):
                 page.locator("#lhNotice", has_text="hub started").wait_for()
                 page.click("#lhFail")
                 page.locator("#lhFacts", has_text="tests failed").wait_for()
+                if index == 0:
+                    page.select_option("#lhRate", "0.25")
+                    page.click("#lhPlay")
+                    page.click("#lhPlay")
+                    frozen = page.locator("#lhSeek").input_value()
+                    self.p.cli("stop", "all")
+                    page.locator("#lhHealth", has_text="Live stop").wait_for()
+                    self.assertEqual(frozen, page.locator("#lhSeek").input_value())
+                    self.assertEqual(
+                        page.locator(".lhBot[data-state='Stop requested']").count(), 0
+                    )
+                    self.p.cli("clear-stop", "all", "--approve")
                 page.select_option("#lhRate", "4")
                 page.click("#lhPlay")
                 page.locator("#lhFacts", has_text="reviewed").wait_for()

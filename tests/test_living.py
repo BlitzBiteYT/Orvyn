@@ -64,11 +64,16 @@ class Living(unittest.TestCase):
             page.locator('[data-slot="W01"]').click()
             page.wait_for_selector("#lhScreen .xterm")
             frame.clear()
+            frame.update(name="W01", source="Remote")
+            page.locator("#lhInfo", has_text="Stale or unavailable").wait_for()
+            self.assertFalse(page.locator("#lhScreen .xterm").count())
+            self.assertEqual(
+                page.locator('[data-slot="W01"]').get_attribute("data-state"),
+                "Disconnected",
+            )
             frame.update(name="W01", source="Local", paused=True)
             page.wait_for_selector("#lhScreen .xterm", state="detached")
-            self.assertIn(
-                "Sensitive screen hidden", page.locator("#lhInfo").inner_text()
-            )
+            page.locator("#lhInfo", has_text="Sensitive screen hidden").wait_for()
             page.locator("#lhClose").click()
             page.locator("#lhPrefs").click()
             page.get_by_label("Nickname").fill("<b>Scout</b>")

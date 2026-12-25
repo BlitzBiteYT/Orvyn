@@ -174,13 +174,13 @@ function inspectTask(id) {
     );
   if (!get("dialog").open) get("dialog").showModal();
 }
-async function api(route, params = {}) {
+async function api(route, params = {}, signal = AbortSignal.timeout(9000)) {
   const res = await fetch(
     route +
       (Object.keys(params).length ? "?" + new URLSearchParams(params) : ""),
     {
       headers: { Authorization: "Bearer " + key },
-      signal: AbortSignal.timeout(9000),
+      signal,
     },
   );
   if (!res.ok) throw Error("Unavailable");
