@@ -85,6 +85,16 @@ class Goals(unittest.TestCase):
         self.fail(str((r["state"], r["reason"], r["actions"], r["gates"])))
 
     def publish(self, n=1):
+        # Context flags can precede retrieval. Never modify a provider's live tree.
+        for _ in range(200):
+            if self.db.execute(
+                "SELECT 1 FROM plans p JOIN goal_actions a USING(run) WHERE p.id=? AND a.state='publication'",
+                (n,),
+            ).fetchone():
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(f"T{n} did not return a checked tree")
         t = self.db.execute("SELECT run FROM plans WHERE id=?", (n,)).fetchone()
         path = self.db.execute(
             "SELECT workspace FROM attempts WHERE run=?", (t["run"],)
@@ -139,12 +149,10 @@ class Goals(unittest.TestCase):
             if "second" in params["input"][0]["text"].split("Paths: ")[1].splitlines()[0]:
                 Path("second").write_text("fixture")
                 os.environ["SAMPLE"]="20"
-                (root/"returned").touch()
             else:
-                for i in range(150):
-                    if (root/"returned").exists(): break
+                for i in range(400):
+                    if (root/"testing").exists(): break
                     time.sleep(.05)
-                time.sleep(1)
                 Path("feature").write_text("fixture")""",
         )
         stub(self.p.root / "bin" / "codex", fixture)
@@ -156,6 +164,15 @@ class Goals(unittest.TestCase):
             "import os,time;time.sleep(4 if os.path.exists('second') else 0)",
         ]
         self.arm()
+        for _ in range(150):
+            if self.db.execute(
+                "SELECT 1 FROM goal_checks JOIN goal_actions USING(run) WHERE task=2 AND status='running'"
+            ).fetchone():
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("W02 never entered the test runner")
+        (self.p.root / "testing").touch()
         for _ in range(180):
             if self.db.execute("SELECT count(*) FROM batch").fetchone()[0] == 2:
                 break
