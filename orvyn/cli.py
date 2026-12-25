@@ -321,6 +321,46 @@ def parser():
     p.add_argument("--attach", action="append", type=Path, default=[])
     p.add_argument("--plan", action="store_true")
     p.add_argument("message", nargs="*")
+    p = add("collab", "Manage specialists, task threads, memory and conflicts")
+    p.add_argument(
+        "action",
+        choices=[
+            "overview",
+            "disable-resolutions",
+            "enable-resolutions",
+            "specialist",
+            "recommend",
+            "thread",
+            "ask",
+            "reply",
+            "resolve",
+            "reopen",
+            "cancel",
+            "escalate",
+            "board",
+            "history",
+            "memory",
+            "remember",
+            "forget",
+            "issue",
+            "revoke-inbox",
+            "inspect",
+            "overlap",
+            "propose",
+            "resolution",
+            "review-resolution",
+            "reject-resolution",
+            "apply-resolution",
+        ],
+    )
+    p.add_argument("number", type=int, nargs="?")
+    p.add_argument("--task", type=shared_cli.task_number)
+    p.add_argument(
+        "--json", action="store_true", help="Read private fields as JSON from stdin"
+    )
+    add("task-inbox", "Send JSON to a private worker inbox").add_argument(
+        "key", type=Path
+    )
     return root
 
 
@@ -442,6 +482,10 @@ def report(db):
 
 def execute(a):
     name = a.command
+    if name == "task-inbox":
+        from .channel import send
+
+        return json.dumps(send(a.key, json.load(sys.stdin)), indent=2)
     if name == "simulate":
         from .simulation import simulate
 
@@ -487,6 +531,10 @@ def execute(a):
 def dispatch(db, a):
     policy.guard(a)
     name = a.command
+    if name == "collab":
+        from .collaboration import command
+
+        return command(db, a)
     if name in ("workspace", "models", "presets", "approvals", "chat"):
         from .owner import command
 

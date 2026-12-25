@@ -37,12 +37,12 @@ class Distribution(unittest.TestCase):
         if migrate:
             # Forward-only fixture adds a marker table and advances the schema.
             store = folder / "orvyn/store.py"
-            code = store.read_text().replace("version <= 8", "version <= 9")
+            code = store.read_text().replace("version <= 9", "version <= 10")
             code = code.replace(
-                "    if version < 8:",
-                """    if version == 8:
-        db.executescript("CREATE TABLE upgraded(marker TEXT); PRAGMA user_version=9;")
-    if version < 8:""",
+                "    if version < 9:",
+                """    if version == 9:
+        db.executescript("CREATE TABLE upgraded(marker TEXT); PRAGMA user_version=10;")
+    if version < 9:""",
             )
             store.write_text(code)
         self.call(
@@ -111,8 +111,8 @@ class Distribution(unittest.TestCase):
                 "python": "3.10",
                 "notes": "Local test fixture",
                 "sha256": hashlib.sha256(update.read_bytes()).hexdigest(),
-                "from_schema": 8,
-                "to_schema": 8,
+                "from_schema": 9,
+                "to_schema": 9,
             }
 
             def sign():
@@ -141,10 +141,10 @@ class Distribution(unittest.TestCase):
             self.call([*apply, digest], fail=True)
             self.assertEqual((prefix / "current").resolve(), original)
             update.write_bytes(data)
-            spec["to_schema"] = 9
+            spec["to_schema"] = 10
             self.call([*apply, sign()], fail=True)
             self.assertEqual((prefix / "current").resolve(), original)
-            spec["to_schema"] = 8
+            spec["to_schema"] = 9
             self.call([*apply, sign()])
             self.assertEqual(self.call([app, "--version"]), target)
             journal = json.loads((prefix / "current/rollback.json").read_text())
@@ -173,7 +173,7 @@ class Distribution(unittest.TestCase):
                 json.loads(self.call([app, "status", "--json"]))["repo"], str(p.repo)
             )
             # A schema-changing release must recover to a fresh home.
-            spec.update(version="0.6.2", to_schema=9)
+            spec.update(version="0.6.2", to_schema=10)
             update = self.wheel(spec["version"], migrate=True)
             spec["sha256"] = hashlib.sha256(update.read_bytes()).hexdigest()
             self.call([*apply, sign()])

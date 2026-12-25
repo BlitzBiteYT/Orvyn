@@ -435,7 +435,10 @@ output {
     animation: none;
   }
 }
-@media (max-width: 1050px) {
+[data-entry][hidden] {
+  display: none;
+}
+@media (max-width: 1240px) {
   header {
     flex-wrap: wrap;
     justify-content: space-between;

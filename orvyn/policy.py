@@ -112,6 +112,7 @@ def guard(a):
         "brief",
         "watch",
         "workspace",
+        "collab",
         "chat",
         "approvals",
         "models",

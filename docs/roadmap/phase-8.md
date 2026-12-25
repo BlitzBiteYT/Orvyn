@@ -1,6 +1,6 @@
 # Phase 8 — Intelligent Collaboration
 
-**Proposed** · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
+**Development implementation** · [Setup and limitations](../collaboration.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
 
 Help workers resolve dependencies while the owner retains control over assignments and integration.
 

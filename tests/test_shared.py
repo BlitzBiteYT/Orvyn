@@ -170,6 +170,46 @@ class Shared(unittest.TestCase):
         p.cli("resolve", job["run"], "--sha", sha)
         self.assertFalse(p.status()["context"]["hold"])
 
+    def test_task_messages_use_verified_device_and_run(self):
+        p = self.p
+        self.pair("W01")
+        self.pair("W02")
+        p.draft()
+        p.cli("approve", "plan", "1")
+        one = self.claim("W01", self.assign("W01"))
+
+        def send(slot, data, success):
+            response = subprocess.run(
+                [*p.app, "remote", slot, "collaborate", one["run"]],
+                input=json.dumps(data),
+                capture_output=True,
+                cwd=p.repo,
+                env=p.env,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(response.returncode == 0, success, response.stderr)
+            if success:
+                return json.loads(response.stdout)
+
+        send("W02", {"op": "thread"}, False)
+        send("W01", {"op": "approve", "id": 1}, False)
+        send(
+            "W01",
+            {
+                "op": "ask",
+                "recipient": "W02",
+                "actor": "owner",
+                "task": 1,
+                "body": "Please review the contract.",
+            },
+            True,
+        )
+        self.assertEqual(send("W01", {"op": "thread"}, True)[0]["actor"], "W01")
+        p.cli("accounts", "revoke", "W01")
+        send("W01", {"op": "thread"}, False)
+
     def test_handoff(self):
         p = self.p
         self.pair("W01")
@@ -317,7 +357,7 @@ class Shared(unittest.TestCase):
         )
         p.boot()
         self.assertEqual(p.status()["task"]["state"], "draft")
-        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 8)
+        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 9)
         self.pair("W01")
         p.cli("approve", "plan", "1")
 

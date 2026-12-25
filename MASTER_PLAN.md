@@ -8,11 +8,11 @@
 
 ## Proposed roadmap
 
-Each plan describes future work, including extensions to existing features. Its acceptance checks are targets for implementation.
+Phase 8 has a development implementation on this branch. The later plans describe future work. Their acceptance checks are targets for implementation.
 
 | Phase | Plan | Owner outcome |
 | --- | --- | --- |
-| 8 | [Intelligent Collaboration](docs/roadmap/phase-8.md) | Coordinate specialists and review their decisions. |
+| 8 | [Intelligent Collaboration](docs/roadmap/phase-8.md) | Coordinate specialists and review their decisions. [Implementation guide](docs/collaboration.md) |
 | 9 | [Living Hub 2.0](docs/roadmap/phase-9.md) | Follow live activity and replay handoffs. |
 | 10 | [Built-in Development Environment](docs/roadmap/phase-10.md) | Edit, preview, test and restore changes. |
 | 11 | [Autonomous Development](docs/roadmap/phase-11.md) | Run approved work unattended within limits. |

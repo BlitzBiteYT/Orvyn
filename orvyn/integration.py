@@ -138,7 +138,14 @@ def refresh(db, args):
         "reporting",
         attempt=False,
     )
-    require(wf.parallel(cfg), "Replan in Relay Mode.")
+    require(
+        wf.parallel(cfg)
+        or (
+            t["checkpoint"]
+            and t["state"] in ("paused", "submitted", "reviewed", "changes")
+        ),
+        "Relay refresh requires a stopped, checkpointed task.",
+    )
     target = git.head(cfg, cfg["target"])
     require(
         target == args.target_sha and target != t["target_sha"],
@@ -162,7 +169,18 @@ def refresh(db, args):
 def prepare(db, args):
     cfg, t = wf.select(db, args, "submitted", "reviewed")
     require(wf.parallel(cfg), "Candidates require Parallel Mode.")
-    sha = t["candidate"] or git.candidate(cfg, t)
+    from .threads import blocked
+
+    require(not blocked(db, t["id"]), "Waiting for assistance.")
+    try:
+        sha = t["candidate"] or git.candidate(cfg, t)
+    except Problem as exc:
+        if "merge-tree" in str(exc):
+            raise Problem(
+                "Candidate merge failed. Inspect with orvyn collab inspect --task T"
+                + str(t["id"])
+            ) from exc
+        raise
     git.verify(cfg, t)
     with wf.commit(db, cfg, t, guarded=True):
         wf.change(

@@ -25,6 +25,7 @@ const tabs = [
     "Team Presets",
     "Files",
     "Approvals",
+    "Collaboration",
   ],
   ids = ["W01", "W02", "W03", "W04", "M01", "R01"],
   name = (s) => avatars.shapes[ids.indexOf(s)],
@@ -140,7 +141,7 @@ function render() {
   ].filter(Boolean);
   app.innerHTML = `<header><div class="logo">Orvyn</div>${tag("OWNER")}<nav>${tabs.map((t) => btn("nav", t, t, tab === t ? "active" : "")).join("")}</nav><div class="row">${btn("stop", "■ Stop all")}${btn("logout", "Sign out", "", "bare")}</div></header>
  <main>${holds.length ? `<div class="notice">${esc(holds.join(" / "))}</div>` : ""}<div class="between top"><div><div class="eyebrow">${esc(D.project)} &nbsp; / &nbsp; ${esc(D.target)} &nbsp; / &nbsp; ${D.mode} ${D.offline ? " · Offline" : ""}</div><h1>${tab}</h1></div><div class="row">${tab === "Manager Chat" ? btn("new", "＋ New chat", "", "primary") + btn("draft", "Write plan") : tab === "Worker Models" ? btn("refresh", "Refresh models") + btn("all", "Apply to workers") : tab === "Files" ? btn("upload", "＋ Upload files", "", "primary") : tab === "Team Presets" ? btn("savePreset", "＋ Save current team", "", "primary") : btn("reload", "↻ Refresh queue")}</div></div>
- ${[chat, models, presets, files, approvals][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+ ${[chat, models, presets, files, approvals, collaboration][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
   $("#picker").onchange = (e) => upload(e.target.files).catch(fail);
   if ($("#thread")) $("#thread").scrollTop = $("#thread").scrollHeight;
 }
@@ -225,6 +226,7 @@ function models() {
     .join("")}</aside>
  <article class="panel stack"><div class="between"><div class="row">${avatar(slot, true)}<div><div class="eyebrow">${slot} / ${esc(p.role)}</div><h1>${name(slot)}</h1><small>${esc(p.account)} · ${esc(p.permission.level)} · context refresh ${p.threshold}%</small></div></div>${tag("Requested settings")}</div>
  <div class="grid line">${field("role", "Role", p.role)}${select("provider", "Provider", providers, p.provider)}</div>
+ ${slot === "M01" ? "" : btn("co-specialist", "Specialist · " + (D.collaboration.specialists[slot]?.preset || "Configure"), slot)}
  ${controls(p)}<div class="row">${box("enabled", "Enabled", p.enabled)}${slot !== "M01" ? box("auto", "Allow Atlas to suggest this worker", p.auto) : ""}</div>
  <div class="line stack"><h3>Limits & recovery</h3><div class="trio">${field("budget", "Usage cap % · 0 disables", p.budget, "number")}${slot !== "M01" ? field("retry", "Extra attempts · 0–10", p.retry, "number") : ""}${select("fallback", "Fallback suggestion", ["", ...Object.keys(D.models)], p.fallback)}</div>
  ${slot === "M01" ? "" : field("alternates", "Ordered Codex alternatives · comma separated", (p.alternates || []).join(", ")) + box("locked", "Lock model · prevent substitutions", p.locked)}
@@ -280,7 +282,7 @@ function approvals() {
      const p = s.workers[t.worker],
        q = D.queue.find((a) => a.proposal === r.id && a.name === t.name);
      return `<div class="panel stack"><div class="between"><div class="row">${avatar(t.worker)}<div><h3>${i + 1}. ${esc(t.name)} · ${name(t.worker)} <small>${t.worker}</small></h3><small>${esc(describe(p))} · ${esc(p.provider)}</small></div></div>${tag(q?.state || "unassigned")}</div>
- <p>${esc(t.goal)}</p><small>Role · ${esc(p.role)} · ${p.locked === false ? "Allowed alternatives in order · " + esc(p.alternates.join(", ") || "none") : "Model locked"}</small><div class="grid"><div><small>SCOPE</small><p>${esc(t.paths.join(", ") || "Entire project")}</p></div><div><small>ACCEPTANCE</small><p>${esc(t.acceptance)}</p></div></div>
+ ${advice(r, t, p)}<p>${esc(t.goal)}</p><small>Role · ${esc(p.role)} · ${p.locked === false ? "Allowed alternatives in order · " + esc(p.alternates.join(", ") || "none") : "Model locked"}</small><div class="grid"><div><small>SCOPE</small><p>${esc(t.paths.join(", ") || "Entire project")}</p></div><div><small>ACCEPTANCE</small><p>${esc(t.acceptance)}</p></div></div>
  <div class="row">${tag(p.permission.level)}${tag("Priority " + t.priority)}${tag("Depends on " + (t.depends.join(", ") || "nothing"))}${tag("Checks · " + (t.checks?.join(", ") || "none"))}${t.files.map((k) => tag(s.files[k].name)).join("")}</div>
  <small>${esc(p.account)} · ${p.threshold}% context · ${p.retry} extra attempts · usage cap ${p.budget ? p.budget + "%" : "off"}</small>
  ${q ? `<div class="between line"><small>T${q.id} · ${esc(q.reason || q.state)} · ${q.model ? "requested " + esc(q.model) + " · unverified" : "no active model"}</small>${["approved", "paused", "changes"].includes(q.state) && !q.reason ? btn("dispatch", p.provider === "ssh" ? "Offer task" : p.provider === "manual" ? "Reserve worker" : p.provider === "ollama" ? "Prepare workspace" : "Start worker", q.id, "primary") : ""}</div>` : ""}</div>`;
@@ -294,6 +296,17 @@ function taskForm(t = {}) {
       s !== "M01" && D.team[s].enabled && (s !== "R01" || D.team[s].paired),
   );
   return `<section class="task stack"><div class="between"><h3>Assignment</h3>${btn("removeTask", "Remove", "", "bare")}</div><div class="grid">${select("worker", "Worker", workers, t.worker)}${field("name", "Task ID", t.name)}</div>
+ <div class="grid">${field("required", "Required capabilities", t.required?.join(", "))}${field("preferred", "Preferred capabilities", t.preferred?.join(", "))}</div>
+ ${(D.memory || [])
+   .filter((m) => !m.stale)
+   .map((m) =>
+     box(
+       "memory" + m.id,
+       "Share with assigned worker · " + m.body,
+       t.memory?.some((x) => x.id === m.id && x.version === m.version),
+     ),
+   )
+   .join("")}
  ${area("goal", "Goal", t.goal)}${field("acceptance", "Acceptance criteria", t.acceptance)}${field("paths", "Paths · comma separated, blank allows all", t.paths?.join(", "))}<div class="trio">${field("priority", "Priority", t.priority || 0, "number")}${field("checks", "Checks", t.checks?.join(", "))}${field("depends", "Depends on", t.depends?.join(", "))}</div>
  ${D.files
    .filter((f) => f.digest)
@@ -320,6 +333,11 @@ function draftBody() {
         name: read("name"),
         goal: read("goal"),
         acceptance: read("acceptance"),
+        required: list("required"),
+        preferred: list("preferred"),
+        memory: (D.memory || [])
+          .filter((m) => get("memory" + m.id)?.checked)
+          .map(({ id, version }) => ({ id, version })),
         paths: list("paths"),
         checks: list("checks"),
         depends: list("depends"),
@@ -335,7 +353,7 @@ function confirmation() {
   const r = reviewed();
   popup(
     "Approve plan #" + r.id + "?",
-    `<p>${esc(r.body.objective)}</p><div class="stack">${r.body.tasks.map((t) => `<div class="row task">${avatar(t.worker)}<div class="grow"><h3>${name(t.worker)} · ${esc(t.name)}</h3><small>${esc(describe(r.snapshot.workers[t.worker]))}</small><p>${esc(t.files.map((k) => "Share · " + r.snapshot.files[k].name).join(", "))}</p></div></div>`).join("")}</div>
+    `<p>${esc(r.body.objective)}</p><div class="stack">${r.body.tasks.map((t) => `<div class="row task">${avatar(t.worker)}<div class="grow"><h3>${name(t.worker)} · ${esc(t.name)}</h3><small>${esc(describe(r.snapshot.workers[t.worker]))}</small><p>${esc((t.memory || []).map((m) => "Share memory " + m.id + " v" + m.version).join(", "))} ${esc(t.files.map((k) => "Share · " + r.snapshot.files[k].name).join(", "))}</p></div></div>`).join("")}</div>
  <p>${esc(
    Object.entries(r.snapshot.workers)
      .filter(([, p]) => !p.locked && p.alternates?.length)
@@ -345,6 +363,9 @@ function confirmation() {
  ${pin ? field("pin", "Approval PIN", "", "password") : ""}
  <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to approve</button></div><small>Hold with your pointer, Space or Enter. Release early to cancel.</small>`,
   );
+  bindHold(r);
+}
+function bindHold(r) {
   const hold = $("#hold");
   let attempt, timer;
   const cancel = () => {
@@ -378,7 +399,11 @@ function confirmation() {
           });
           closeDialog();
           await reload();
-          notice("Approved. Eligible assignments are ready.");
+          notice(
+            typeof r.id === "string"
+              ? "Staged. Repeat checks before merge."
+              : "Approved. Eligible assignments are ready.",
+          );
         } catch (e) {
           fail(e);
           hold.disabled = false;
@@ -517,6 +542,7 @@ async function act(el) {
     id = +v;
   if (streaming && !["cancel", "stop", "logout"].includes(a))
     return notice("Stop or finish the current turn first.");
+  if (a.startsWith("co-")) return collaborate(a.slice(3), v);
   if (a === "close") return closeDialog();
   if (a === "logout") {
     await api("logout");
@@ -733,6 +759,7 @@ async function act(el) {
     return;
   }
   if (a === "draft") {
+    D.memory = await co("memory");
     const b = id ? reviewed().body : { tasks: [{}] };
     popup(
       id ? "Edit plan #" + id : "Write a plan",
@@ -863,3 +890,292 @@ start().catch(
   (e) =>
     (app.textContent = e.message + " Open a fresh link from orvyn workspace."),
 );
+
+function co(op, data = {}) {
+  return api("collab", { op, ...data });
+}
+function pretty(data) {
+  return "<pre>" + esc(JSON.stringify(data, null, 2)) + "</pre>";
+}
+function advice(r, t, p) {
+  const a = r.advice[t.name];
+  return (
+    (p.specialist ? pretty(p.specialist) : "") +
+    (a
+      ? `<details><summary>Suggested · ${esc(a.options[0]?.slot || "None")} · Compare workers</summary>${a.options.map((x) => `<p>${esc(x.slot)} · ${esc(x.wait || "Available for scheduling")} · ${esc(x.matches.join(", ") || "No preferred tags")} · ${x.success}/${x.samples} completed ${x.use_history ? "" : "(history excluded)"}</p>`).join("")}${pretty(a.excluded)}<p>Edit as revision to override.</p></details>`
+      : "") +
+    (t.memory || [])
+      .map((m) =>
+        btn(
+          "co-source",
+          "Memory · " + m.id.slice(0, 8) + " v" + m.version,
+          m.id,
+        ),
+      )
+      .join("")
+  );
+}
+function collaboration() {
+  const c = D.collaboration;
+  return `<div class="split"><aside class="stack"><div class="panel stack"><h2>Task threads</h2>${c.tasks.map((t) => btn("co-thread", "T" + t.id + " · " + (t.name || t.state), t.id)).join("") || "Approve a plan to open threads."}</div>
+ <div class="panel stack"><h2>Resolutions</h2>${c.resolutions.map((r) => btn("co-resolution", "T" + r.task + " · v" + r.version + " · " + r.state, r.id)).join("") || "Inspect a submitted task for conflicts."}</div></aside>
+ <article class="stack"><div class="between"><h2>Whiteboard</h2><div class="row">${btn("co-memory", "Project memory")}${btn("co-entry", "New entry", "", "primary")}</div></div>
+ ${field("filterBoard", "Filter decisions and discoveries")}
+ ${c.board.map((b) => `<section class="panel stack" data-entry><div class="row">${tag(b.category)}${tag(b.state)}<small>#${b.id} · v${b.version} · ${esc(b.author)}</small></div><p>${esc(b.body)}</p><div class="row">${btn("co-entry", "Edit", b.id)}${btn("co-history", "History", b.id)}${b.source ? btn("co-post", "Source #" + b.source, b.source) : ""}${b.state === "confirmed" ? btn("co-promote", "Promote", b.id) : ""}</div></section>`).join("") || "<p>Record a decision here or cite an answer from a task thread.</p>"}</article></div>`;
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id === "filterBoard")
+    for (const card of $$("[data-entry]"))
+      card.hidden = !card.textContent
+        .toLowerCase()
+        .includes(e.target.value.toLowerCase());
+});
+async function collaborate(action, v) {
+  const id = Number(v),
+    c = D.collaboration,
+    entry = c.board.find((b) => b.id === id),
+    b = (a, label, x = v) => btn("co-" + a, label, x),
+    text = (s = "") => area("coText", "Details", s),
+    save = (a, x = v) => btn("co-" + a, "Save", x, "primary");
+  const finish = async () => {
+    closeDialog();
+    await reload();
+    notice("Saved.");
+  };
+  const list = (id) =>
+    val(id)
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+  if (action === "specialist") {
+    const p = c.specialists[v] || {},
+      preset = p.preset || "Developer",
+      [caps, inst] = c.presets[preset];
+    popup(
+      "Specialist · " + v,
+      select("specialty", "Preset", Object.keys(c.presets), preset) +
+        field("displayName", "Name", p.name || v) +
+        field("caps", "Capabilities", (p.capabilities || caps).join(", ")) +
+        area("instructions", "Role instructions", p.instructions || inst) +
+        field("comm", "Communication", p.communication) +
+        "<small>Changing this profile requires fresh approval for affected work. Permissions remain unchanged.</small>" +
+        save("saveSpec"),
+    );
+    $("#specialty").onchange = () => {
+      const [tags, body] = c.presets[val("specialty")];
+      $("#caps").value = tags.join(", ");
+      $("#instructions").value = body;
+    };
+    return;
+  }
+  if (action === "saveSpec")
+    await co("specialist", {
+      slot: v,
+      preset: val("specialty"),
+      name: val("displayName"),
+      capabilities: list("caps"),
+      instructions: val("instructions"),
+      communication: val("comm"),
+      version: c.specialists[v]?.version || 0,
+    });
+  else if (action === "thread" || action === "post") {
+    const [task, after] = v.split(":").map(Number),
+      rows = await co(
+        "thread",
+        action === "post" ? { after: id - 1 } : { task, after: after || 0 },
+      );
+    if (action === "post")
+      return popup(
+        "Source message",
+        pretty(rows.find((x) => x.id === id) || "Unavailable"),
+      );
+    return popup(
+      "T" + task + " · Assistance",
+      `<div class="row">${b("ask", "Ask a teammate", task)}${b("inspect", "Inspect overlaps", task)}</div>` +
+        rows
+          .map(
+            (p) =>
+              `<div class="panel stack"><small>#${p.id} · ${esc(p.actor)} → ${esc(p.recipient)} · ${esc(p.action)} · ${esc(p.state)} · Q${p.question}${p.blocking ? " · blocking" : ""} · ${esc(new Date(p.stamp * 1000).toLocaleString())}</small><p>${esc(p.body)}</p><div class="row">${b("cite", "Cite", p.id)}${["resolved", "cancelled"].includes(p.state) ? "" : b("answer", "Respond", p.question + ":" + p.version)}</div></div>`,
+          )
+          .join("") +
+        (rows.length === 10
+          ? b("thread", "Next page", task + ":" + rows.at(-1).id)
+          : ""),
+    );
+  } else if (action === "ask")
+    return popup(
+      "Ask about T" + id,
+      select("recipient", "Recipient", ids, "W01") +
+        field("related", "Related task number", "", "number") +
+        box("blocking", "Block submission", true) +
+        text() +
+        save("sendAsk"),
+    );
+  else if (action === "answer")
+    return popup(
+      "Respond as owner",
+      select(
+        "response",
+        "Action",
+        ["reply", "resolve", "reopen", "escalate", "cancel"],
+        "reply",
+      ) +
+        text() +
+        save("sendAnswer"),
+    );
+  else if (action === "sendAsk")
+    await co("ask", {
+      task: id,
+      recipient: val("recipient"),
+      related: +val("related") || null,
+      blocking: checked("blocking"),
+      body: val("coText"),
+    });
+  else if (action === "sendAnswer") {
+    const [n, version] = v.split(":").map(Number);
+    await co(val("response"), { id: n, version, body: val("coText") });
+  } else if (action === "entry" || action === "cite") {
+    const r = action === "entry" ? entry : null;
+    return popup(
+      "Whiteboard",
+      select(
+        "category",
+        "Category",
+        ["Decision", "Discovery", "Architecture"],
+        r?.category,
+      ) +
+        select(
+          "entryState",
+          "State",
+          ["pending", "confirmed", "archived"],
+          r?.state,
+        ) +
+        field(
+          "source",
+          "Source message",
+          r?.source || (action === "cite" ? id : ""),
+          "number",
+        ) +
+        text(r?.body) +
+        save("saveEntry", r?.id || ""),
+    );
+  } else if (action === "saveEntry")
+    await co("board", {
+      id: id || null,
+      version: entry?.version || 0,
+      category: val("category"),
+      state: val("entryState"),
+      source: +val("source") || null,
+      body: val("coText"),
+    });
+  else if (action === "history")
+    return popup("Revision history", pretty(await co("history", { id })));
+  else if (action === "memory" || action === "search" || action === "source") {
+    D.memory = await co("memory", {
+      query: action === "search" ? val("query") : "",
+    });
+    return popup(
+      "Private project memory",
+      field("query", "Search") +
+        b("search", "Search") +
+        D.memory
+          .filter((m) => action !== "source" || m.id === v)
+          .map(
+            (m) =>
+              `<div class="panel stack"><small>${esc(m.kind)} · v${m.version} ${m.pinned ? "· pinned" : ""} ${m.stale ? "· source changed" : ""}</small><p>${esc(m.body)}</p><div class="row">${b("history", "Source #" + m.entry, m.entry)}${b("editMemory", "Edit", m.id)}${b("forget", "Delete", m.id)}</div></div>`,
+          )
+          .join(""),
+    );
+  } else if (action === "promote" || action === "editMemory") {
+    const m = D.memory?.find((x) => x.id === v);
+    return popup(
+      "Save private memory",
+      select("kind", "Kind", ["Lesson", "Preference", "Decision"], m?.kind) +
+        text(m?.body || entry?.body) +
+        box("pinned", "Pin", m?.pinned) +
+        field(
+          "expires",
+          "Optional expiry · Unix seconds",
+          m?.expires,
+          "number",
+        ) +
+        save("remember"),
+    );
+  } else if (action === "remember" || action === "forget") {
+    const m = D.memory?.find((x) => x.id === v);
+    if (action === "forget") {
+      if (
+        !confirm(
+          "Delete this lesson? Original messages and previous backups can retain text.",
+        )
+      )
+        return;
+      await co("forget", { id: v, version: m.version });
+    } else
+      await co("remember", {
+        id: m?.id,
+        version: m?.version,
+        entry: entry?.id,
+        revision: entry?.version,
+        body: val("coText"),
+        pinned: checked("pinned"),
+        kind: val("kind"),
+        expires: +val("expires") || null,
+      });
+    D.memory = [];
+  } else if (action === "inspect") {
+    const info = await co("inspect", { task: id });
+    D.inspected = [info.target.source, info.target.target];
+    return popup(
+      "Checkpoint overlaps",
+      pretty(info) +
+        (Object.keys(info.target.files).length
+          ? select(
+              "reviewer",
+              "Independent AI reviewer",
+              ids.filter((x) => x !== "M01"),
+            ) + b("propose", "Send conflicting files to M01 for a proposal")
+          : "No unresolved target conflict."),
+    );
+  } else if (action === "propose") {
+    const r = await co("propose", {
+      task: id,
+      reviewer: val("reviewer"),
+      heads: D.inspected,
+    });
+    await reload();
+    return collaborate("resolution", String(r.id));
+  } else if (action === "resolution") {
+    const r = await co("resolution", { id });
+    popup(
+      "Resolution #" + id + " · " + r.state,
+      pretty(r.inputs) +
+        "<details><summary>Original files and merge base</summary>" +
+        pretty({ base: r.preview.base, files: r.preview.files }) +
+        "</details>" +
+        (r.candidate ? pretty({ candidate: r.candidate }) : "") +
+        "<pre>" +
+        esc(r.preview.diff) +
+        "</pre>" +
+        pretty(r.findings) +
+        (r.state === "proposed"
+          ? b("review-resolution", "Request AI review", id + ":" + r.digest)
+          : "") +
+        (["rejected", "applied"].includes(r.state)
+          ? ""
+          : b("reject-resolution", "Reject", id + ":" + r.digest)) +
+        (["reviewed", "applying"].includes(r.state)
+          ? (pin ? field("pin", "Approval PIN", "", "password") : "") +
+            '<button id="hold">Hold 2 seconds to accept findings and stage candidate</button>'
+          : ""),
+    );
+    if ($("#hold")) bindHold({ id: "apply-" + id, digest: r.digest });
+    return;
+  } else if (action.endsWith("-resolution")) {
+    const [n, digest] = v.split(":");
+    await co(action, { id: +n, digest });
+    await reload();
+    return collaborate("resolution", n);
+  }
+  return finish();
+}

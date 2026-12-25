@@ -1,10 +1,12 @@
 """Queue policy shared by the owner CLI, SSH gateway and both monitors."""
 
+import fcntl
 import json
 import re
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 
-from .store import Problem, config, event, require, tasks, write
+from .store import Problem, config, event, home, require, tasks, write
 
 FINISHED = ("closed", "rejected", "done")
 BUSY = ("running", "launching", "offered", "reporting")
@@ -213,6 +215,9 @@ def board(db):
                 ).fetchone()
                 if control and control[0]:
                     reason = "Pause requested · " + control[0]
+            from .threads import blocked
+
+            reason = reason or blocked(db, t["id"])
             if reason and s in READY:
                 group = "blocked"
         t.update(group=group, reason=reason)
@@ -233,7 +238,25 @@ def line(t):
     return f"T{t['id']} {t['group']} {t['worker'] or '-'} a{t['attempt']} p{t['priority']} {label}"
 
 
+@contextmanager
+def reviewer(slot):
+    """Serialize worker dispatch with a read-only reviewer turn, including crashes."""
+    from .profiles import SLOTS
+
+    if slot not in SLOTS:
+        yield
+        return
+    with (home() / ("review-" + slot + ".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem("Worker reserved for independent review.") from None
+        yield
+
+
 def eligible(db, task_id, worker):
+    with reviewer(worker):
+        pass
     queue = board(db)
     require(
         not any(t["worker"] == worker and t["state"] in BUSY for t in queue),

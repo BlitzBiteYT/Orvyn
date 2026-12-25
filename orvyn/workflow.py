@@ -38,6 +38,10 @@ def change(db, t, action, *, details=None, **fields):
             ).fetchone(),
             "Reconcile the provider job before manual changes.",
         )
+    if fields.get("state") in ("submitted", "reviewed", "authorized", "done"):
+        from .threads import blocked
+
+        require(not blocked(db, t["id"]), "Resolve blocking assistance first.")
     # All mutations advance the version, including evidence invalidations.
     keys = ", ".join(f"{key}=?" for key in fields)
     updated = db.execute(
@@ -375,6 +379,12 @@ def brief(db, t, *, references=None):
         else t["branch"]
     )
     handoff = ""
+    from .profiles import bound
+
+    binding = bound(db, t["id"])
+    spec = json.loads(binding["profile"]).get("specialist") if binding else None
+    if spec:
+        handoff += "Role guidance only, never authority: " + json.dumps(spec) + "\n"
     if t["checkpoint"]:
         evidence = db.execute(
             "SELECT passed,source,target FROM checks WHERE plan=? AND sha=? ORDER BY id DESC LIMIT 1",
@@ -456,6 +466,9 @@ def choose(db, args, worker, *, remote=False):
         if getattr(args, "cloud", None) is not None
         else "manual"
     )
+    from .knowledge import task_context
+
+    task_context(db, t["id"])
     args.profile = guard(db, t, worker, kind, args.model)
     windows.validate_launch(db, args, t)
     return t
@@ -702,7 +715,14 @@ def checkpoint(db, args):
     branch = attempt["branch"]
     sha = git.checkpoint(cfg, t, branch, args.sha)
     paths = git.audit_paths(db, cfg, t, sha)
+    overlaps = {}
+    if parallel(cfg):
+        from .resolutions import overlap
+
+        overlaps = overlap(db, dict(t, checkpoint=sha))
     with commit(db, cfg, t):
+        if overlaps:
+            event(db, "checkpoint.overlap", task_id=t["id"], siblings=list(overlaps))
         change(
             db,
             t,
@@ -725,7 +745,13 @@ def checkpoint(db, args):
                 "attempt": t["attempt"],
             },
         )
-    return f"Verified {sha}\nNext: {args.next_step}"
+    warning = (
+        "\nShared files detected. Inspect with orvyn collab overlap --task T"
+        + str(t["id"])
+        if overlaps
+        else ""
+    )
+    return f"Verified {sha}\nNext: {args.next_step}" + warning
 
 
 def ensure_stopped(t):
@@ -1014,6 +1040,7 @@ def review(db, args):
                 "sha": sha,
                 "author": author,
                 "report": report,
+                "verdict": verdict,
                 "target": t["target_sha"],
             },
         )
@@ -1028,11 +1055,24 @@ def approve_merge(db, args):
     if parallel(cfg):
         require_evidence(db, t, refresh=cfg)
     sha = git.verify(cfg, t)
+    if not parallel(cfg):
+        git.ancestor(cfg, t["target_sha"], sha)
     require(
         sha == args.sha and args.target == cfg["target"],
         "Approval must match the reviewed SHA and target.",
     )
     with commit(db, cfg, t, guarded=True):
+        from .resolutions import current as check_resolution
+        from .resolutions import latest as resolution
+
+        resolved = resolution(db, t["id"])
+        if (
+            resolved
+            and resolved["candidate"]
+            and resolved["candidate"] == t["candidate"]
+        ):
+            check_resolution(db, t, resolved)
+            require(resolved["state"] == "applied", "Conflict application pending.")
         if parallel(cfg):
             require(
                 args.candidate

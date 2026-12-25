@@ -63,6 +63,7 @@ def options(add):
         q.add_argument("--workspace", required=True)
         if name == "claim":
             q.add_argument("ticket")
+    sub.add_parser("collaborate").add_argument("run")
     sub.add_parser("inbox")
     sub.add_parser("inspect")
     sub.add_parser("elevated")

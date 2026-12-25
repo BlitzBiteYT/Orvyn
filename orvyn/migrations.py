@@ -1,4 +1,4 @@
-"""Schemas 3–8. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–9. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -133,6 +133,10 @@ def migrate(db, shared):
             for statement in SCHEMA8.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=8")
+        if version < 9:
+            for statement in SCHEMA9.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=9")
         db.commit()
     except BaseException:
         db.rollback()
@@ -234,4 +238,31 @@ CREATE TABLE IF NOT EXISTS proposals(
 CREATE TABLE IF NOT EXISTS assignments(
  task INTEGER PRIMARY KEY REFERENCES plans, proposal INTEGER REFERENCES proposals,
  slot TEXT NOT NULL, profile TEXT NOT NULL, files TEXT NOT NULL);
+"""
+
+SCHEMA9 = """
+CREATE TABLE IF NOT EXISTS collaboration(project TEXT PRIMARY KEY);
+INSERT INTO collaboration SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM collaboration);
+CREATE TABLE IF NOT EXISTS inbox_keys(run TEXT PRIMARY KEY REFERENCES attempts,digest TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS specialists(slot TEXT PRIMARY KEY, version INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS advice(proposal INTEGER PRIMARY KEY REFERENCES proposals, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS questions(
+ id INTEGER PRIMARY KEY, task INTEGER REFERENCES plans, related INTEGER REFERENCES plans,
+ sender TEXT, recipient TEXT, binding TEXT, blocking INTEGER, state TEXT, version INTEGER DEFAULT 1,
+ answer INTEGER, created INTEGER DEFAULT (strftime('%s','now')));
+CREATE INDEX IF NOT EXISTS waiting ON questions(task,blocking,state);
+CREATE TABLE IF NOT EXISTS posts(
+ id INTEGER PRIMARY KEY, question INTEGER REFERENCES questions, actor TEXT, run TEXT,
+ request TEXT, digest TEXT, action TEXT, body TEXT, stamp INTEGER DEFAULT (strftime('%s','now')), UNIQUE(actor,request));
+CREATE INDEX IF NOT EXISTS thread ON posts(question,id);
+CREATE TABLE IF NOT EXISTS board(
+ id INTEGER, version INTEGER, category TEXT, body TEXT, source INTEGER REFERENCES posts,
+ state TEXT, author TEXT, stamp INTEGER DEFAULT (strftime('%s','now')), PRIMARY KEY(id,version));
+CREATE TABLE IF NOT EXISTS lessons(
+ id TEXT PRIMARY KEY, version INTEGER, entry INTEGER, revision INTEGER, kind TEXT,
+ body TEXT, pinned INTEGER, expires INTEGER, FOREIGN KEY(entry,revision) REFERENCES board);
+CREATE TABLE IF NOT EXISTS resolutions(
+ id INTEGER PRIMARY KEY, task INTEGER REFERENCES plans, version INTEGER, inputs TEXT,
+ preview TEXT, digest TEXT UNIQUE, state TEXT, findings TEXT, candidate TEXT,
+ UNIQUE(task,version));
 """

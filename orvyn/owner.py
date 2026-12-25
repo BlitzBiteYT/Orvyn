@@ -60,6 +60,10 @@ def state(db, n):
         r["snapshot"]["manager"].pop("identity", None)
         for worker in r["snapshot"]["workers"].values():
             worker.pop("identity")
+        advice = db.execute(
+            "SELECT body FROM advice WHERE proposal=?", (r["id"],)
+        ).fetchone()
+        r["advice"] = json.loads(advice[0]) if advice else {}
         plans.append(r)
     queue = []
     for t in scheduler.board(db):
@@ -76,7 +80,10 @@ def state(db, n):
                     "model": t["model"],
                 }
             )
+    from .collaboration import overview
+
     return {
+        "collaboration": overview(db),
         "project": Path(cfg["repo"]).name,
         "target": cfg["target"],
         "mode": cfg["mode"],
@@ -179,6 +186,18 @@ class Session:
                 "Approval expired. Review again.",
             )
 
+        if isinstance(data["id"], str) and data["id"].startswith("apply-"):
+            from .resolutions import perform
+
+            return perform(
+                db,
+                {
+                    "op": "apply-resolution",
+                    "id": int(data["id"][6:]),
+                    "digest": data["digest"],
+                },
+                authorized,
+            )
         return planning.approve(db, data["id"], data["digest"], authorized=authorized)
 
 
@@ -223,6 +242,23 @@ def api(db, s, a, d):
         return planning.propose(db, d["chat"], d["body"], n)
     if a == "reject":
         return planning.reject(db, n, d["reason"], d["revise"])
+    if a == "collab":
+        from .collaboration import service
+
+        return service(db, d)
+    if a == "challenge" and isinstance(n, str) and n.startswith("apply-"):
+        from .resolutions import get
+
+        r = get(db, int(n[6:]))
+        require(
+            r["state"] in ("reviewed", "applying") and r["digest"] == d["digest"],
+            "Stale resolution.",
+        )
+        with s.lock:
+            nonce = secrets.token_urlsafe(24)
+            s.lease = config(db)["lease"]
+            s.challenge = (n, d["digest"], nonce, time.monotonic())
+        return nonce
     if a == "challenge":
         r = planning.get(db, n)
         with write(db):

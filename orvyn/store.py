@@ -114,8 +114,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 8, "This database requires a newer Orvyn.")
-    if version < 8:
+    require(version <= 9, "This database requires a newer Orvyn.")
+    if version < 9:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -258,6 +258,7 @@ def serve(db):
             if hold:
                 hold_recovery(db)
             db.execute("UPDATE notices SET state='unknown' WHERE state='sending'")
+            db.execute("DELETE FROM inbox_keys")
             db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)
         stops = [r[0] for r in db.execute("SELECT scope FROM stops")]
@@ -269,8 +270,14 @@ def serve(db):
             flush=True,
         )
         print("Use another terminal for commands. Ctrl+C to stop.", flush=True)
+        from .channel import serve as inbox
         from .windows import service
 
+        # Unix sockets have short path limits. Owner relay remains available.
+        try:
+            channel = inbox()
+        except (OSError, Problem):
+            channel = None
         stop = threading.Event()
         for kind in ("delivery", "limits", "schedule", "backup", "plugins", "context"):
             threading.Thread(target=service, args=(stop, kind), daemon=True).start()
@@ -282,6 +289,9 @@ def serve(db):
                     time.sleep(60)
         except KeyboardInterrupt:
             stop.set()
+            if channel:
+                channel.shutdown()
+                channel.server_close()
             with write(db, admin=True):
                 db.execute("UPDATE hub SET lease=NULL")
                 event(db, "hub.stopped")

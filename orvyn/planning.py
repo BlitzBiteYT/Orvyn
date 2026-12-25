@@ -8,11 +8,13 @@ from . import (
     attachments,
     context,
     git,
+    knowledge,
     policy,
     profiles,
     providers,
     relay,
     scheduler,
+    specialists,
     workflow,
 )
 from . import operations as ops
@@ -47,7 +49,11 @@ def validate(db, body):
     )
     manifest = scheduler.parse(
         [
-            {k: v for k, v in item.items() if k not in ("worker", "files")}
+            {
+                k: v
+                for k, v in item.items()
+                if k not in ("worker", "files", "required", "preferred", "memory")
+            }
             for item in items
         ]
     )
@@ -66,6 +72,13 @@ def validate(db, body):
                 "Pair and activate R01 before assigning the reserve.",
             )
         profiles.validate(db, slot, p)
+        capabilities = (specialists.get(db, slot) or {}).get("capabilities", [])
+        require(
+            set(specialists.tags(item.get("required", []))) <= set(capabilities),
+            "Worker lacks required capabilities.",
+        )
+        specialists.tags(item.get("preferred", []))
+        knowledge.selected(db, item)
         keys = item.setdefault("files", [])
         require(
             isinstance(keys, list) and len(keys) <= 6 and len(set(keys)) == len(keys),
@@ -146,6 +159,8 @@ def propose(db, chat, body, parent=None, *, expected=None):
             "INSERT INTO proposals(chat,parent,body,snapshot,digest,state) VALUES(?,?,?,?,?,'pending')",
             (chat, parent, encode(body), encode(snap), digest),
         ).lastrowid
+        advice = {i["name"]: specialists.recommend(db, i) for i in body["tasks"]}
+        db.execute("INSERT INTO advice VALUES(?,?)", (n, encode(advice)))
         event(db, "proposal.created", number=n, digest=digest)
         return n
 

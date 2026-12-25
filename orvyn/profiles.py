@@ -245,8 +245,12 @@ def snapshot(db, slot):
     p = profile(db, slot)
     m = member(db, slot)
     permission = ops.permission(db, slot)
+    from .specialists import get
+
+    specialist = get(db, slot)
     return dict(
         p,
+        **({"specialist": specialist} if specialist else {}),
         account=m["workspace"] if m else "Local",
         identity=hashlib.sha256(m["binding"].encode()).hexdigest()
         if m and m["binding"]
@@ -316,6 +320,9 @@ def guard(db, t, slot, kind, model):
             live[k] == p[k] for k in ("identity", "account", "permission", "threshold")
         ),
         "Account, policy or model changed. Review again.",
+    )
+    require(
+        live.get("specialist") == p.get("specialist"), "Specialist changed. Replan."
     )
     require(live["enabled"], "Worker disabled.")
     if kind == "ollama":

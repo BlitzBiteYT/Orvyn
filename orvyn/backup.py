@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 8
+        db.execute("PRAGMA user_version").fetchone()[0] == 9
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -103,6 +103,7 @@ def verify(db):
     config(db)
     require(
         not db.execute("""SELECT 1 FROM devices
+        UNION ALL SELECT 1 FROM inbox_keys
         UNION ALL SELECT 1 FROM plugins
         UNION ALL SELECT 1 FROM members WHERE binding IS NOT NULL OR fingerprint IS NOT NULL OR joined IS NOT NULL
         UNION ALL SELECT 1 FROM offers WHERE binding IS NOT NULL OR state='pending'
@@ -129,6 +130,7 @@ def export(db, path):
           DELETE FROM recordings;
           DELETE FROM samples;
           DELETE FROM devices;
+          DELETE FROM inbox_keys;
           DELETE FROM plugins;
           DELETE FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%';
           UPDATE schedules SET enabled=0 WHERE via='ssh';
@@ -336,13 +338,14 @@ def restore(a):
             if header == LEGACY or db.execute("PRAGMA user_version").fetchone()[0] in (
                 6,
                 7,
+                8,
             ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
                     db.execute("PRAGMA user_version").fetchone()[0]
-                    in ((5,) if header == LEGACY else (6, 7)),
+                    in ((5,) if header == LEGACY else (6, 7, 8)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)

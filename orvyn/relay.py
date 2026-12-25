@@ -251,6 +251,11 @@ def shared_attempt(db, t, m, run):
 
 
 def claim(db, t, m, msg):
+    from .knowledge import task_context
+    from .threads import blocked
+
+    require(not blocked(db, t["id"]), "Task waiting for assistance.")
+    task_context(db, t["id"])
     slot = m["slot"]
     require(m["enabled"], "Reserve is on standby.")
     row = db.execute(
@@ -524,7 +529,16 @@ def _dispatch(db, binding, msg):
 
             return elevated(db, m)
         require(
-            action in ("inbox", "claim", "checkpoint", "attach", "pause", "result"),
+            action
+            in (
+                "collaborate",
+                "inbox",
+                "claim",
+                "checkpoint",
+                "attach",
+                "pause",
+                "result",
+            ),
             "Unsupported worker action.",
         )
         if action == "inbox":
@@ -570,6 +584,11 @@ def _dispatch(db, binding, msg):
                         not workflow.returned(db, run),
                         "Recovery hold. Reconcile the run first.",
                     )
+                if action == "collaborate":
+                    from .channel import worker
+
+                    require(m["enabled"] or m["role"] == "reserve", "Inactive member.")
+                    return worker(db, t, msg["data"])
                 if action in ("pause", "attach"):
                     return worker_action(db, m, msg, action, t)
     if not t:

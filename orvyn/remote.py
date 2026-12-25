@@ -75,6 +75,10 @@ def work(args):
     action = params.pop("action")
     host = params.pop("host")
     params.pop("command")
+    if action == "collaborate":
+        import sys
+
+        params["data"] = json.load(sys.stdin)
     if action == "share":
         from .live import share
 
