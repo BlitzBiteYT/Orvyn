@@ -47,6 +47,9 @@ def parser():
             p.add_argument("--run", help="Exact attempt ID from status or inbox")
         return p
 
+    from . import goals
+
+    goals.options(add)
     ops_cli.options(add)
     automation.options(add)
     p = add("mode", "Choose execution mode after draining the queue")
@@ -537,6 +540,10 @@ def execute(a):
 
 
 def dispatch(db, a):
+    if a.command == "goal":
+        from .goals import command
+
+        return command(db, a)
     policy.guard(a)
     name = a.command
     if name == "collab":

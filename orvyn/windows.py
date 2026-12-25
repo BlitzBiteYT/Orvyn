@@ -155,6 +155,9 @@ def command(db, a):
                     "Specify task, worker, model and via.",
                 )
                 t = current(db, a.task, "approved", "paused", "changes")
+                from .overnight import guard_start
+
+                guard_start(db, a, t, a.worker, a.via)
                 require(not t["decision"] and not t["stale"], "Resolve blockers first.")
                 require(
                     not db.execute(
@@ -442,9 +445,15 @@ def service(stop, kind):
                 elif kind == "delivery":
                     reporting.deliver(db)
                 elif kind == "limits":
+                    from . import overnight
+
+                    overnight.enforce(db)
                     ops.enforce(db, int(time.time()))
                 else:
                     tick(db)
+                    from . import overnight
+
+                    overnight.tick(db)
             except (
                 Problem,
                 OSError,

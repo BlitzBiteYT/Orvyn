@@ -168,7 +168,10 @@ def refresh(db, args):
 
 def prepare(db, args):
     cfg, t = wf.select(db, args, "submitted", "reviewed")
-    require(wf.parallel(cfg), "Candidates require Parallel Mode.")
+    require(
+        wf.needs_candidate(db, cfg, t),
+        "Candidates require Parallel Mode or a goal attempt.",
+    )
     from .threads import blocked
 
     require(not blocked(db, t["id"]), "Waiting for assistance.")
@@ -278,7 +281,10 @@ def local_checks(db, cfg, t, path):
 
 def record(db, args):
     cfg, t = wf.select(db, args, "submitted", "reviewed", "authorized")
-    require(wf.parallel(cfg) and t["candidate"], "Prepare the candidate first.")
+    require(
+        wf.needs_candidate(db, cfg, t) and t["candidate"],
+        "Prepare the candidate first.",
+    )
     git.verify(cfg, t)
     kind = args.command
     if kind == "ci":

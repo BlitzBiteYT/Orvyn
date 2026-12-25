@@ -1,0 +1,459 @@
+"""Real hub, Git publication, local managed protocol fixture and sandbox."""
+
+import json
+import os
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from orvyn import devrunner, goals
+from orvyn.demo import Pilot
+from orvyn.store import Problem, connect
+from tests.test_automation import CLI
+from tests.test_operations import iso
+from tests.test_parallel import task
+from tests.test_shared import stub
+
+
+class Goals(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = self.p = Pilot(tmp.name)
+        self.addCleanup(p.stop)
+        bin_dir = p.root / "bin"
+        bin_dir.mkdir()
+        stub(
+            bin_dir / "codex",
+            CLI.replace('turn = "turn_"', 'turn = str(os.getpid()) + "turn_"').replace(
+                'write_text("fixture")',
+                'write_text("fixture" if not Path("feature").exists() else "repair")',
+            ),
+        )
+        p.env.update(
+            PATH=str(bin_dir) + os.pathsep + p.env["PATH"], FIXTURE=str(p.root)
+        )
+        p.boot()
+        if self._testMethodName == "test_barrier":
+            p.cli("mode", "parallel", "--slots", "2")
+            manifest = p.root / "manifest"
+            manifest.write_text(
+                json.dumps([task("One", "feature"), task("Two", "second")])
+            )
+            p.cli("plan", "Feature", "--file", p.plan, "--tasks", manifest)
+        else:
+            p.draft()
+        p.cli("approve", "plan", "1")
+        env = patch.dict(os.environ, ORVYN_HOME=p.env["ORVYN_HOME"])
+        env.start()
+        self.addCleanup(env.stop)
+        self.db = connect()
+        self.addCleanup(self.db.close)
+        self.plan = json.loads(p.cli("goal", "template"))
+        self.plan.update(
+            start=iso(time.time() - 3),
+            calls=2,
+            repairs=1,
+            workspace="Studio",
+            reserve=50,
+            cents=100,
+        )
+        self.plan["milestones"][0]["model"] = "fixture"
+        self.plan["gates"] = [
+            {
+                "name": "feature",
+                "argv": ["python3", "-c", "assert open('feature').read()=='repair'"],
+            }
+        ]
+
+    def arm(self):
+        if not devrunner.capabilities()["run"]:
+            self.skipTest("requires isolated runner")
+        self.key = goals.draft(self.db, self.plan)["digest"]
+        goals.transition(self.db, "approve", self.key)
+        goals.transition(self.db, "arm", self.key)
+
+    def wait(self, state, count=1):
+        for _ in range(180):
+            r = goals.report(self.db)
+            if len(r["actions"]) == count and r["actions"][-1]["state"] == state:
+                return r
+            if r["state"] == "paused":
+                break
+            time.sleep(0.1)
+        self.fail(str((r["state"], r["reason"], r["actions"], r["gates"])))
+
+    def publish(self, n=1):
+        t = self.db.execute("SELECT run FROM plans WHERE id=?", (n,)).fetchone()
+        path = self.db.execute(
+            "SELECT workspace FROM attempts WHERE run=?", (t["run"],)
+        ).fetchone()[0]
+        for args in (
+            ("add", "."),
+            ("commit", "-qm", "result"),
+            ("push", "origin", "HEAD"),
+        ):
+            self.p.git("-C", path, *args)
+        self.p.cli("provider", "sync", t["run"], "--workspace", "Studio")
+
+    def test_repair(self):
+        self.arm()
+        r = self.wait("publication")
+        self.assertEqual(r["gates"][0]["status"], "failed")
+        self.publish()
+        self.wait("publication", 2)
+        self.publish()
+        r = self.wait("passed", 2)
+        self.assertEqual(r["calls_left"], 0)
+        self.assertEqual(r["committed_cents"], 100)
+        self.assertIn(r["actions"][-1]["sha"], r["documentation"])
+        self.assertEqual(
+            self.db.execute("SELECT failures FROM repairs").fetchone()[0], 1
+        )
+
+    def test_superseded(self):
+        self.plan["start"] = iso(time.time() + 120)
+        self.arm()
+        self.plan["milestones"][0]["outcome"] = "updated"
+        new = goals.draft(self.db, self.plan)
+        self.assertTrue(new["diff"])
+        for key in (self.key, new["digest"]):
+            with self.assertRaises(Problem):
+                goals.transition(self.db, "arm", key)
+        self.p.cli("start", "--manual", "--model", "fixture", fail=True)
+        self.assertFalse(goals.report(self.db)["actions"])
+
+    def test_invalid(self):
+        self.plan["milestones"][0]["depends"] = [1]
+        with self.assertRaises(Problem):
+            goals.draft(self.db, self.plan)
+
+    def test_barrier(self):
+        # Let W02 finish its turn and enter a slow test before W01 crosses 90%.
+        fixture = CLI.replace(
+            'turn = "turn_"', 'turn = str(os.getpid()) + "turn_"'
+        ).replace(
+            'Path(os.getenv("FILE","feature")).write_text("fixture")',
+            """import time
+            if "second" in params["input"][0]["text"].split("Paths: ")[1].splitlines()[0]:
+                Path("second").write_text("fixture")
+                os.environ["SAMPLE"]="20"
+                (root/"returned").touch()
+            else:
+                for i in range(150):
+                    if (root/"returned").exists(): break
+                    time.sleep(.05)
+                time.sleep(1)
+                Path("feature").write_text("fixture")""",
+        )
+        stub(self.p.root / "bin" / "codex", fixture)
+        self.plan["milestones"][1].update(worker="W02", model="fixture")
+        self.plan.update(concurrency=2, repairs=0, test_slots=2)
+        self.plan["gates"][0]["argv"] = [
+            "python3",
+            "-c",
+            "import os,time;time.sleep(4 if os.path.exists('second') else 0)",
+        ]
+        self.arm()
+        for _ in range(180):
+            if self.db.execute("SELECT count(*) FROM batch").fetchone()[0] == 2:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM batch").fetchone()[0], 2)
+        self.assertEqual(
+            self.db.execute("SELECT state FROM goal_actions WHERE task=2").fetchone()[
+                0
+            ],
+            "testing",
+        )
+        self.publish(1)
+        self.assertFalse(
+            self.db.execute(
+                "SELECT 1 FROM sessions WHERE archived IS NOT NULL"
+            ).fetchone()
+        )
+        self.publish(2)
+        for _ in range(150):
+            if not self.db.execute("SELECT 1 FROM batch").fetchone():
+                break
+            time.sleep(0.1)
+        self.assertEqual(
+            [
+                r[0]
+                for r in self.db.execute(
+                    "SELECT worker FROM sessions WHERE archived IS NOT NULL"
+                )
+            ],
+            ["W01"],
+        )
+        self.assertEqual(
+            [r[0] for r in self.db.execute("SELECT state FROM goal_actions")],
+            ["passed", "passed"],
+        )
+
+    def test_stop_during_repair_and_recovery(self):
+        self.arm()
+        self.wait("publication")
+        stub(
+            self.p.root / "bin" / "codex",
+            CLI.replace('turn = "turn_"', 'turn = "second_"').replace(
+                'if os.getenv("WAIT"):', "if True:"
+            ),
+        )
+        self.publish()
+        self.wait("dispatch", 2)
+        self.p.cli("stop", "all")
+        self.p.stop(crash=True)
+        self.p.boot()
+        self.assertEqual(self.db.execute("SELECT recovery FROM hub").fetchone()[0], 1)
+        with self.assertRaises(Problem):
+            goals.transition(self.db, "resume", self.key)
+        self.assertEqual(goals.report(self.db)["state"], "paused")
+        self.assertEqual(len(goals.report(self.db)["actions"]), 2)
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM attempts").fetchone()[0], 2
+        )
+
+    def test_no_repairs(self):
+        self.plan["repairs"] = 0
+        self.arm()
+        self.wait("publication")
+        self.publish()
+        report = self.wait("blocked")
+        self.assertIn(
+            "Gate feature exited 1 · repairs exhausted", report["actions"][0]["reason"]
+        )
+        self.assertEqual(report["calls_left"], 1)
+
+    def test_budget(self):
+        self.plan["cents"] = 50
+        self.arm()
+        self.wait("publication")
+        self.publish()
+        report = self.wait("retry")
+        time.sleep(1.5)
+        self.assertEqual(len(goals.report(self.db)["actions"]), 1)
+        self.assertEqual(report["remaining_cents"], 0)
+        self.p.cli("goal", "settle", report["actions"][0]["run"], "0", "free")
+        self.wait("publication", 2)
+        self.p.cli(
+            "goal", "settle", report["actions"][0]["run"], "0", "free", fail=True
+        )
+
+    def test_backup_disarmed(self):
+        import sqlite3
+        from contextlib import closing
+
+        from orvyn import backup
+
+        self.plan["start"] = iso(time.time() + 120)
+        self.arm()
+        path = self.p.root / "backup"
+        backup.export(self.db, path)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(
+                db.execute("SELECT state,lease FROM goals").fetchone(),
+                ("disarmed", None),
+            )
+        self.assertEqual(goals.latest(self.db)["state"], "armed")
+
+    def test_session_and_simulation(self):
+        from orvyn import owner
+
+        self.plan["start"] = iso(time.time() + 120)
+        session = owner.Session("4321")
+        session.connected = True
+        result = owner.api(self.db, session, "goal", {"op": "draft", "plan": self.plan})
+        key = result["digest"]
+        with self.assertRaises(Problem):
+            owner.api(self.db, session, "goal", {"op": "approve", "digest": key})
+        request = {"id": "goal", "payload": {"op": "approve", "digest": key}}
+        request.update(owner.api(self.db, session, "challenge", request))
+        with self.assertRaises(Problem):
+            session.confirm(self.db, request)
+        request.update(owner.api(self.db, session, "challenge", request))
+        request["payload"]["op"] = "arm"
+        request["pin"] = "4321"
+        with (
+            patch("time.monotonic", return_value=session.challenge[3] + 3),
+            self.assertRaisesRegex(Problem, "Changed action"),
+        ):
+            session.confirm(self.db, request)
+        preview = json.loads(self.p.cli("goal", "simulate"))
+        self.assertEqual(preview["waves"], [[1]])
+        self.assertEqual(goals.latest(self.db)["state"], "draft")
+        self.assertFalse((self.p.root / "requests").exists())
+
+    def test_window(self):
+        from orvyn import overnight
+
+        self.plan.update(
+            start=iso(time.time() + 60), policy="finish", finish_seconds=60
+        )
+        self.arm()
+        end = json.loads(goals.latest(self.db)["body"])["end"]
+        with patch.object(goals, "now", return_value=end - 3):
+            overnight.tick(self.db)
+            overnight.tick(self.db)
+        self.assertIn("Finishing", goals.latest(self.db)["reason"])
+        with patch.object(goals, "now", return_value=end):
+            overnight.tick(self.db)
+        self.assertEqual(goals.latest(self.db)["state"], "expired")
+        self.assertFalse(goals.report(self.db)["actions"])
+        with self.assertRaises(Problem):
+            goals.stamp("2026-03-08T02:15:00", "America/New_York")
+
+    def test_stale_scope_and_revocation(self):
+        self.plan["start"] = iso(time.time() + 120)
+        self.arm()
+        goals.transition(self.db, "pause", self.key)
+        from orvyn.store import write
+
+        with write(self.db):
+            self.db.execute("""UPDATE plans SET paths='["elsewhere"]'""")
+        with self.assertRaisesRegex(Problem, "inputs changed"):
+            goals.transition(self.db, "resume", self.key)
+        self.assertEqual(goals.latest(self.db)["state"], "paused")
+
+    def test_failed_final_repair(self):
+        self.plan["gates"][0]["argv"] = ["python3", "-c", "import sys; sys.exit(7)"]
+        self.arm()
+        for n in (1, 2):
+            self.wait("publication", n)
+            self.publish()
+        result = self.wait("blocked", 2)
+        self.assertIn("Gate feature exited 7", result["actions"][-1]["reason"])
+        self.assertEqual(
+            self.db.execute("SELECT failures FROM repairs").fetchone()[0], 2
+        )
+        self.assertEqual(len(result["gates"]), 2)
+
+    def test_browser(self):
+        if not devrunner.capabilities()["preview"]:
+            self.skipTest("Chromium unavailable")
+        import threading
+
+        from playwright.sync_api import sync_playwright
+
+        from orvyn import owner
+
+        server = owner.server()
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.plan["start"] = iso(time.time() + 120)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            errors = []
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.set_default_timeout(10000)
+            page.goto(server.link)
+            page.get_by_role("button", name="Goals", exact=True).click()
+            page.locator("#goal-plan").fill(json.dumps(self.plan))
+            page.get_by_role("button", name="Save new revision").click()
+            for label in ("Approve plan", "Arm window"):
+                page.get_by_role("button", name=label, exact=True).click()
+                page.locator("#hold").focus()
+                page.keyboard.down("Space")
+                page.locator("dialog").wait_for(state="hidden")
+                page.keyboard.up("Space")
+            page.get_by_role("button", name="Disarm", exact=True).click()
+            page.get_by_text("Live run · disarmed").wait_for()
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_schema_11_recovery(self):
+        p = self.p
+        p.stop(crash=True)
+        self.db.executescript("""
+            DROP TABLE goal_reports;
+            DROP TABLE goal_checks;
+            DROP TABLE goal_actions;
+            DROP TABLE goals;
+            PRAGMA user_version=11;
+        """)
+        p.boot()
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 12)
+        self.assertEqual(p.status()["task"]["state"], "approved")
+        self.assertTrue(p.status()["recovery"])
+        self.assertIsNone(goals.latest(self.db))
+        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_missing_runner_never_arms(self):
+        key = goals.draft(self.db, self.plan)["digest"]
+        with (
+            patch.object(devrunner, "capabilities", return_value={"run": False}),
+            self.assertRaisesRegex(Problem, "runner unavailable"),
+        ):
+            goals.transition(self.db, "approve", key)
+        self.assertEqual(goals.latest(self.db)["state"], "draft")
+        self.assertFalse(goals.report(self.db)["actions"])
+
+    def test_infrastructure_escalation(self):
+        self.plan["gates"][0]["argv"] = ["orvyn-test-no-such-executable"]
+        self.arm()
+        r = self.wait("unknown")
+        self.assertEqual(r["state"], "paused")
+        self.assertEqual(r["gates"][0]["status"], "infrastructure")
+        self.assertFalse(self.db.execute("SELECT 1 FROM repairs").fetchone())
+
+    def test_current_source_and_candidate(self):
+        from orvyn import integration, workflow
+
+        self.plan["gates"][0]["argv"] = [
+            "python3",
+            "-c",
+            "assert open('feature').read()=='fixture'",
+        ]
+        self.arm()
+        self.wait("publication")
+        self.publish()
+        self.wait("passed")
+        t = dict(workflow.current(self.db, 1))
+        goals.require_source(self.db, t)
+        for field in ("checkpoint", "target_sha"):
+            with self.assertRaises(Problem):
+                goals.require_source(self.db, t | {field: "0" * 40})
+        self.p.cli("submit", "--stopped")
+        self.p.cli("candidate")
+        t = workflow.current(self.db, 1)
+        self.assertTrue(t["candidate"])
+        with self.assertRaisesRegex(Problem, "Missing passing ci"):
+            integration.require_evidence(self.db, t)
+
+    def test_edit_between_reservation_and_provider_turn(self):
+        # Block after the provider thread handshake, before the billable turn.
+        stub(
+            self.p.root / "bin" / "codex",
+            CLI.replace(
+                'if method in ("thread/start","thread/resume"):',
+                """if method in ("thread/start","thread/resume"):
+            import time
+            (root/"reserved").touch()
+            for i in range(500):
+                if (root/"release").exists(): break
+                time.sleep(.02)""",
+            ),
+        )
+        self.arm()
+        for _ in range(180):
+            if (self.p.root / "reserved").is_file():
+                break
+            time.sleep(0.1)
+        self.assertTrue((self.p.root / "reserved").is_file())
+        self.plan["milestones"][0]["outcome"] = "Changed acceptance"
+        new = goals.draft(self.db, self.plan)
+        (self.p.root / "release").touch()
+        for _ in range(120):
+            old = goals.report(self.db, 1)
+            if old["actions"][0]["state"] == "unknown":
+                break
+            time.sleep(0.1)
+        self.assertEqual(old["state"], "superseded")
+        self.assertEqual(old["actions"][0]["state"], "unknown")
+        self.assertEqual(new["state"], "draft")
+        self.assertNotIn(
+            "turn/start", (self.p.root / "requests").read_text().splitlines()
+        )

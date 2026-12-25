@@ -28,6 +28,7 @@ const tabs = [
     "Approvals",
     "Collaboration",
     "Develop",
+    "Goals",
   ],
   ids = ["W01", "W02", "W03", "W04", "M01", "R01"],
   name = (s) => avatars.shapes[ids.indexOf(s)],
@@ -143,7 +144,8 @@ function render() {
   ].filter(Boolean);
   app.innerHTML = `<header><div class="logo">Orvyn</div>${tag("OWNER")}<nav>${tabs.map((t) => btn("nav", t, t, tab === t ? "active" : "")).join("")}</nav><div class="row">${btn("stop", "■ Stop all")}${btn("logout", "Sign out", "", "bare")}</div></header>
  <main>${holds.length ? `<div class="notice">${esc(holds.join(" / "))}</div>` : ""}<div class="between top"><div><div class="eyebrow">${esc(D.project)} &nbsp; / &nbsp; ${esc(D.target)} &nbsp; / &nbsp; ${D.mode} ${D.offline ? " · Offline" : ""}</div><h1>${tab}</h1></div><div class="row">${tab === "Manager Chat" ? btn("new", "＋ New chat", "", "primary") + btn("draft", "Write plan") : tab === "Worker Models" ? btn("refresh", "Refresh models") + btn("all", "Apply to workers") : tab === "Files" ? btn("upload", "＋ Upload files", "", "primary") : tab === "Team Presets" ? btn("savePreset", "＋ Save current team", "", "primary") : btn("reload", "↻ Refresh queue")}</div></div>
- ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>'][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+ ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>', () => '<section id="goals">Loading goals…</section>'][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+  if (tab === "Goals") showGoals().catch(fail);
   if (tab === "Develop")
     import("./develop.js").then((m) => m.mount()).catch(fail);
   $("#picker").onchange = (e) => upload(e.target.files).catch(fail);
@@ -221,7 +223,7 @@ function models() {
         ? ["ssh"]
         : slot === "M01"
           ? ["codex"]
-          : ["codex", "manual"];
+          : slot === "R01" ? ["codex","manual"] : ["codex", "manual", "managed"];
   return `<div class="split"><aside class="stack">${Object.entries(D.team)
     .map(
       ([s, m]) =>
@@ -588,6 +590,7 @@ async function act(el) {
     id = +v;
   if (streaming && !["cancel", "stop", "logout"].includes(a))
     return notice("Stop or finish the current turn first.");
+  if (a.startsWith("goal-")) return goalAction(a.slice(5));
   if (a.startsWith("co-")) return collaborate(a.slice(3), v);
   if (a === "close") return closeDialog();
   if (a === "logout") {
@@ -1350,4 +1353,67 @@ async function collaborate(action, v) {
     return collaborate("resolution", n);
   }
   return finish();
+}
+
+let goalReview;
+async function showGoals(result) {
+  const panel = $("#goals");
+  const r = result || (await api("goal", { op: "status" }));
+  if (!panel || panel !== $("#goals")) return;
+  goalReview = r;
+  const plan = r.review?.plan || r.template;
+  const buttons = {
+    draft: ["approve", "disarm"],
+    approved: ["arm", "disarm"],
+    armed: ["pause", "disarm"],
+    running: ["pause", "disarm"],
+    paused: ["resume", "disarm"],
+  };
+  const json = (value) => esc(JSON.stringify(value, null, 2));
+  panel.innerHTML = `
+    <div class="between"><h2>Live run · ${esc(r.state)}</h2>
+      <div class="actions">${(buttons[r.state] || []).map((op) => btn("goal-" + op, { approve: "Approve plan", arm: "Arm window", pause: "Pause", resume: "Resume", disarm: "Disarm" }[op])).join("")}</div></div>
+    <p>Managed workers only. Publish each returned branch and sync it before review or repair. The hub never merges.</p>
+    ${(r.warnings || []).map((w) => '<p class="notice">' + esc(w) + "</p>").join("")}
+    ${r.reason ? '<div class="notice">' + esc(r.reason) + "</div>" : ""}
+    ${
+      r.id
+        ? `<p>${r.calls_left} calls left · ${r.seconds_left}s to deadline · ${r.committed_cents}¢ committed · ${r.remaining_cents == null ? "No spending cap" : r.remaining_cents + "¢ left (estimate)"}</p>
+      ${r.progress.map((m) => `<p><strong>T${m.task} · ${esc(m.worker)} · ${esc(m.state)}</strong> · ${esc(m.outcome)}<br><small>${m.depends.length ? "Requires " + m.depends.map((n) => "T" + n).join(", ") + " · " : ""}${esc(m.decision)}</small></p>`).join("")}
+      <details open><summary>Run preview · revision ${r.id}</summary><pre>${json(r.review)}</pre></details>
+      <details><summary>Revision changes</summary><pre>${esc(r.diff.join("\n"))}</pre></details>
+      <details><summary>Report and documentation proposal</summary><pre>${esc(r.documentation)}\n${json(r.gates)}\n${json(r.actions)}</pre></details>`
+        : ""
+    }
+    <h2>Goal Mode</h2>
+    <p>Start with approved tasks from Manager Chat or a manual plan. Set the workspace, model, local window, limits and gate arguments. Saving replaces the active approval.</p>
+    <label>Milestones and limits (JSON)<textarea rows="18" id="goal-plan">${json(plan)}</textarea></label>
+    <div class="actions">${btn("goal-template", "Load current tasks")}${btn("goal-draft", "Save new revision", "", "primary")}</div>`;
+}
+async function goalAction(op) {
+  const r = goalReview;
+  if (op === "template") {
+    $("#goal-plan").value = JSON.stringify(await api("goal", { op }), null, 2);
+    return;
+  }
+  if (op === "draft")
+    return showGoals(
+      await api("goal", { op, plan: JSON.parse($("#goal-plan").value) }),
+    );
+  const payload = { op, digest: r.digest };
+  if (op === "pause" || op === "disarm")
+    return showGoals(await api("goal", payload));
+  if (
+    JSON.stringify(JSON.parse($("#goal-plan").value)) !==
+    JSON.stringify(r.review.plan)
+  )
+    return notice("Save your changes and review the new revision first.");
+  popup(
+    op === "approve" ? "Approve this exact plan?" : "Enable scheduled work?",
+    `<p>${esc(r.review.plan.objective)}</p><pre>${esc(JSON.stringify(r.review, null, 2))}</pre>
+     <small>${esc(r.digest)}</small>
+     ${pin ? field("pin", "Approval PIN", "", "password") : ""}
+     <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to ${op}</button></div>`,
+  );
+  bindHold({ id: "goal", payload, done: showGoals });
 }

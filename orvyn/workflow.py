@@ -470,6 +470,9 @@ def choose(db, args, worker, *, remote=False):
 
     task_context(db, t["id"])
     args.profile = guard(db, t, worker, kind, args.model)
+    from .overnight import guard_start
+
+    guard_start(db, args, t, worker, kind)
     windows.validate_launch(db, args, t)
     return t
 
@@ -628,6 +631,10 @@ def start(db, args):
                     "cloud": args.cloud or None,
                 },
             )
+            if hasattr(args, "goal_key"):
+                from .overnight import guard_start
+
+                guard_start(db, args, t, args.worker, source, run)
             if ollama:
                 db.execute("INSERT INTO local_models VALUES(?,?)", (run, digest))
             prompt = brief(db, current(db, t["id"]), references=references)
@@ -673,7 +680,7 @@ def start(db, args):
                 raise Problem(
                     f"Launch uncertain. Inspect {run} and worktree, then orvyn recover. {exc}"
                 ) from exc
-    if hasattr(args, "occurrence"):
+    if hasattr(args, "occurrence") or hasattr(args, "goal_key"):
         return run
     if local:
         return f"Attach: tmux -L orvyn attach -t {run}\nMonitor: orvyn watch --workers {args.worker}"
@@ -922,7 +929,16 @@ def record_check(db, args):
     return f"{output}\nPASS · Evidence #{evidence} at {sha}"
 
 
+def needs_candidate(db, cfg, t):
+    return parallel(cfg) or bool(
+        db.execute("SELECT 1 FROM goal_actions WHERE run=?", (t["run"],)).fetchone()
+    )
+
+
 def require_local_test(db, cfg, t):
+    from .goals import require_source
+
+    require_source(db, t)
     if policy.local(cfg):
         require(
             db.execute(
@@ -1052,7 +1068,7 @@ def approve_merge(db, args):
 
     cfg, t = select(db, args, "reviewed")
     require_local_test(db, cfg, t)
-    if parallel(cfg):
+    if needs_candidate(db, cfg, t):
         require_evidence(db, t, refresh=cfg)
     sha = git.verify(cfg, t)
     if not parallel(cfg):
@@ -1073,7 +1089,7 @@ def approve_merge(db, args):
         ):
             check_resolution(db, t, resolved)
             require(resolved["state"] == "applied", "Conflict application pending.")
-        if parallel(cfg):
+        if needs_candidate(db, cfg, t):
             require(
                 args.candidate
                 and args.candidate == t["candidate"]
@@ -1105,7 +1121,7 @@ def complete(db, args):
 
     cfg, t = select(db, args, "authorized")
     require_local_test(db, cfg, t)
-    if parallel(cfg):
+    if needs_candidate(db, cfg, t):
         require_evidence(db, t)
     target = git.integrated(cfg, t)
     with commit(db, cfg, t, guarded=True):

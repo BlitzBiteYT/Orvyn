@@ -158,6 +158,9 @@ def run(db, args):
             server.identify(args.workspace)
             branch = git.git(workspace, "branch", "--show-current")
             with workflow.commit(db, cfg, t):
+                from .overnight import provider_guard
+
+                provider_guard(db, args)
                 j = reserve(db, t, "app-server", args.workspace, None, version)
                 require(
                     branch == j["branch"],
@@ -196,12 +199,20 @@ def run(db, args):
                 and (not previous or previous[0] == thread),
                 "Unverified thread, model or sandbox.",
             )
+            from .overnight import action
+
+            if action(db, args.run):
+                require(
+                    workflow.verify_start(cfg, t) == start, "Start changed before turn."
+                )
+                git.clean_at(workspace, start)
             with workflow.commit(db, cfg, t):
                 from .operations import gate
 
                 gate(db, t["worker"], t["id"], reserved=True, run=t["run"])
                 require(not job(db, args.run)["cancel"], "Cancellation pending.")
                 require(not context.held(db), "Context hold. Confirm no turn started.")
+                brief += provider_guard(db, args)
                 j = update(
                     db, j, "starting", thread=thread, actual_model=response["model"]
                 )
@@ -275,6 +286,9 @@ def monitor(db, server, j, events, telemetry, workspace):
                 and not interrupted
                 and not config(db)["recovery"]
                 and not job(db, j["run"])["cancel"]
+                and not db.execute(
+                    "SELECT 1 FROM goal_actions WHERE run=?", (j["run"],)
+                ).fetchone()
                 and db.execute(
                     "SELECT flagged FROM sessions WHERE id=?", (j["session"],)
                 ).fetchone()[0]

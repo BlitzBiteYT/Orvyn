@@ -174,6 +174,21 @@ def emergency(db, scope, clear=False):
                        WHERE CASE WHEN json_valid(source) THEN json_extract(source,'$.worker')=? ELSE 1 END))""",
                 (scope, scope),
             )
+            from . import goals
+
+            g = goals.latest(db)
+            if (
+                g
+                and g["state"] in goals.ACTIVE
+                and (
+                    scope == "all"
+                    or any(
+                        m["worker"] == scope
+                        for m in json.loads(g["body"])["plan"]["milestones"]
+                    )
+                )
+            ):
+                goals.interrupt(db, g, "paused", "Emergency stop")
             event(db, "stop.requested", worker=scope)
             for o in db.execute(
                 "SELECT * FROM offers WHERE state='pending'"

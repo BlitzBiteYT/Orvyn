@@ -114,8 +114,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 11, "This database requires a newer Orvyn.")
-    if version < 11:
+    require(version <= 12, "This database requires a newer Orvyn.")
+    if version < 12:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -269,6 +269,9 @@ def serve(db):
             from .knowledge import reconcile
 
             reconcile(db)
+            from .overnight import restart
+
+            restart(db)
             db.execute("DELETE FROM inbox_keys")
             db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)

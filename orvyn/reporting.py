@@ -14,6 +14,12 @@ from .store import Problem, event, require, tasks, write
 TOPICS = ("approval", "blocked", "failure", "exhausted", "refresh", "completion")
 CHANNELS = ("terminal", "dashboard", "android", "discord", "telegram")
 ROUTING = {
+    "goal.draft": "approval",
+    "goal.complete": "completion",
+    "goal.paused": "blocked",
+    "goal.expired": "blocked",
+    "goal.blocked": "blocked",
+    "goal.checked": "approval",
     "draft": "approval",
     "proposal.created": "approval",
     "model.unavailable": "blocked",
@@ -166,6 +172,7 @@ def log(db, seq, action, task, details):
                 "audit.",
                 "budget.",
                 "schedule.",
+                "goal.",
             )
         )
         or action.endswith(".approved")

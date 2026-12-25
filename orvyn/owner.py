@@ -188,7 +188,7 @@ class Session:
                 "Approval expired. Review again.",
             )
 
-        if data["id"] == "develop":
+        if data["id"] in ("develop", "goal"):
             from . import develop
 
             payload = data["payload"]
@@ -198,6 +198,10 @@ class Session:
             )
             with self.dev_lock:
                 authorized()
+                if data["id"] == "goal":
+                    from .goals import transition
+
+                    return transition(db, payload["op"], payload["digest"], authorized)
                 return develop.service(db, self, payload, authorized, True)
         if isinstance(data["id"], str) and data["id"].startswith("apply-"):
             from .resolutions import perform
@@ -235,10 +239,25 @@ def api(db, s, a, d):
             return develop.service(db, s, d, authorize)
         with s.dev_lock:
             return develop.service(db, s, d, authorize)
-    if a == "challenge" and n == "develop":
+    if a == "goal":
+        from . import goals
+
+        if d["op"] == "status":
+            return goals.report(db)
+        if d["op"] == "template":
+            return goals.template(db)
+        if d["op"] == "draft":
+            return goals.draft(db, d["plan"])
+        require(d["op"] in ("pause", "disarm"), "Confirm this goal operation.")
+        return goals.transition(db, d["op"], d["digest"])
+    if a == "challenge" and n in ("develop", "goal"):
         from . import develop
 
-        require(d["payload"]["op"] in develop.SENSITIVE, "Invalid action.")
+        require(
+            d["payload"]["op"]
+            in (develop.SENSITIVE if n == "develop" else ("arm", "approve", "resume")),
+            "Invalid action.",
+        )
         digest = develop.digest(develop.encode(d["payload"]).encode())
         with s.lock:
             nonce = secrets.token_urlsafe(24)

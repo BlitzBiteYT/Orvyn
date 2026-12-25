@@ -4,7 +4,7 @@
 
 ## Set up
 
-Back up the full private state directory and stop all writers before [upgrading together](parallel.md#install-or-upgrade) to schema 11. Use a trusted checkout, a private OS account and a private browser. Start the hub in one terminal and run the workspace in another under the same project configuration.
+Back up the full private state directory and stop all writers before [upgrading together](parallel.md#install-or-upgrade) to schema 12. Use a trusted checkout, a private OS account and a private browser. Start the hub in one terminal and run the workspace in another under the same project configuration.
 
 ```sh
 orvyn hub
@@ -58,4 +58,4 @@ Each job gets a new environment, a private loopback network, a bounded writable 
 
 Standard portable snapshots omit Develop content. With a private recovery key configured per the [operations guide](operations.md), run `orvyn backup run --private` to create a local encrypted snapshot in `ORVYN_HOME/updates`. It includes saved draft content and test results. Verify the returned file with `orvyn verify-backup FILE`. Restore under the original Git identity to an empty private home with `orvyn restore FILE --approve` after retiring the old writer. Reconcile the recovery hold. Approve commands again after restoration. Preserve the original repository separately. Snapshots do not contain full Git history. The encrypted database limit is 128 MiB.
 
-For a restricted pilot, set `ORVYN_DEV_DISABLE=run,terminal,preview` before starting the owner workspace. Other switches are `edit`, `restore` and `inspect`. Disabling inspection blocks the whole Develop API. To downgrade, stop writers, preserve schema 11 separately and restore a matching earlier backup with the previous version.
+For a restricted pilot, set `ORVYN_DEV_DISABLE=run,terminal,preview` before starting the owner workspace. Other switches are `edit`, `restore` and `inspect`. Disabling inspection blocks the whole Develop API. To downgrade, stop writers, preserve schema 12 separately and restore a matching earlier backup with the previous version.

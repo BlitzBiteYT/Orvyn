@@ -167,7 +167,7 @@ Stop capture before running `orvyn recordings --delete "$RECORDING_ID"`. This pe
 
 ## Migration and rollback
 
-The first upgraded client migrates through schema 11. Stop every writer and [back up the full private home](parallel.md#install-or-upgrade) before upgrading. Update all clients together. On restart the hub captures current assignments and recovery flags. Historical states before this upgrade are unavailable. Portable snapshots exclude replay observations. A restored project gets a new local layout identifier and begins fresh history. Full filesystem copies may retain older history.
+The first upgraded client migrates through schema 12. Stop every writer and [back up the full private home](parallel.md#install-or-upgrade) before upgrading. Update all clients together. On restart the hub captures current assignments and recovery flags. Historical states before this upgrade are unavailable. Portable snapshots exclude replay observations. A restored project gets a new local layout identifier and begins fresh history. Full filesystem copies may retain older history.
 
 To withdraw sharing, close the viewer and restart without `--share-timeline`. To downgrade, stop writers and restore the complete pre-upgrade state with matching code in a separate home. Reconcile worktrees, remote changes, revoked credentials and the latest deletion ledger before resuming. Never edit the schema number.
 

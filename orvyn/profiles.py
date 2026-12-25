@@ -128,6 +128,8 @@ def validate(db, slot, p):
         if slot == "M01"
         else ["ssh"]
         if m
+        else ["codex", "manual", "managed"]
+        if slot != "R01"
         else ["codex", "manual"]
     )
     require(kind in allowed, "Provider unavailable for " + slot)
@@ -162,6 +164,11 @@ def validate(db, slot, p):
                 supported(catalog(db).get(candidate), p),
                 "Fallback model does not support requested settings.",
             )
+    if kind == "managed":
+        require(
+            p["effort"] == p["speed"] == "default" and not p["fallback"],
+            "Managed turns require default speed and effort and a fixed model.",
+        )
     model = p["model"]
     if kind == "manual" or (kind == "ssh" and model not in catalog(db)):
         providers.validate_model(model)

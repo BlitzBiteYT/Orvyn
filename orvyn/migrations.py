@@ -1,4 +1,4 @@
-"""Schemas 3–11. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–12. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -145,6 +145,10 @@ def migrate(db, shared):
             for statement in SCHEMA11.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=11")
+        if version < 12:
+            for statement in SCHEMA12.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=12")
         db.commit()
     except BaseException:
         db.rollback()
@@ -296,4 +300,32 @@ CREATE TABLE IF NOT EXISTS dev_runs(id INTEGER PRIMARY KEY, revision INTEGER NOT
  kind TEXT NOT NULL, state TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
  elapsed REAL, code INTEGER, output TEXT, environment TEXT);
 CREATE TABLE IF NOT EXISTS dev_publications(revision INTEGER PRIMARY KEY, branch TEXT UNIQUE, sha TEXT, state TEXT);
+"""
+
+# One project per hub, one immutable document per goal revision. A single
+# occurrence and grant per revision keeps the cost ledger across pauses.
+SCHEMA12 = """
+CREATE TABLE IF NOT EXISTS goals (
+ id INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL, body TEXT NOT NULL,
+ state TEXT NOT NULL, actor TEXT, approved INTEGER, lease TEXT,
+ started INTEGER, deadline INTEGER, generation INTEGER NOT NULL DEFAULT 0,
+ reason TEXT, observed INTEGER
+);
+CREATE TABLE IF NOT EXISTS goal_actions (
+ run TEXT PRIMARY KEY REFERENCES attempts(run), goal INTEGER NOT NULL REFERENCES goals(id),
+ task INTEGER NOT NULL REFERENCES plans(id), worker TEXT NOT NULL, cycle INTEGER NOT NULL,
+ generation INTEGER NOT NULL, state TEXT NOT NULL, reserved INTEGER NOT NULL,
+ actual INTEGER, receipt TEXT UNIQUE, created INTEGER NOT NULL, finished INTEGER,
+ tree TEXT, sha TEXT, reason TEXT, evidence INTEGER REFERENCES checks(id),
+ UNIQUE(goal,task,cycle)
+);
+CREATE INDEX IF NOT EXISTS goal_queue ON goal_actions(goal,state);
+CREATE TABLE IF NOT EXISTS goal_checks (
+ run TEXT REFERENCES goal_actions(run), gate TEXT, profile TEXT, tree TEXT,
+ started INTEGER, finished INTEGER, status TEXT, code INTEGER, signature TEXT,
+ PRIMARY KEY(run,gate)
+);
+CREATE TABLE IF NOT EXISTS goal_reports (
+ id INTEGER PRIMARY KEY, goal INTEGER REFERENCES goals(id), created INTEGER, body TEXT
+);
 """

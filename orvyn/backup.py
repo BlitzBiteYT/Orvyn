@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 11
+        db.execute("PRAGMA user_version").fetchone()[0] == 12
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -150,6 +150,9 @@ def export(db, path, *, private=False):
         copy.commit()
         copy.execute("PRAGMA secure_delete=ON")
         # Restoring a snapshot never grants command execution.
+        copy.execute(
+            "UPDATE goals SET state='disarmed', lease=NULL, reason='Restored copy requires fresh approval', generation=generation+1"
+        )
         copy.execute("DELETE FROM dev_profiles")
         copy.execute("UPDATE dev_runs SET profile=NULL")
         if not private:
@@ -383,13 +386,14 @@ def restore(a):
                 8,
                 9,
                 10,
+                11,
             ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
                     db.execute("PRAGMA user_version").fetchone()[0]
-                    in ((5,) if header == LEGACY else (6, 7, 8, 9, 10)),
+                    in ((5,) if header == LEGACY else (6, 7, 8, 9, 10, 11)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)

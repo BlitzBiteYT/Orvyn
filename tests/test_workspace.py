@@ -173,6 +173,27 @@ class Workspace(unittest.TestCase):
         self.assertFalse(store.tasks(db))
         self.assertEqual(planning.get(db, d["id"])["state"], "superseded")
 
+    def test_managed_proposal_requires_goal_approval(self):
+        from orvyn import devrunner, goals
+
+        for worker in ("W02", "W03"):
+            profile = profiles.profile(self.db, worker)
+            profile.update(provider="managed", effort="default", speed="default")
+            profiles.save(self.db, {worker: profile})
+        d = self.draft()
+        self.challenge(d)
+        self.s.confirm(self.db, d)
+        plan = goals.template(self.db)
+        plan.update(workspace="Studio", concurrency=2)
+        self.assertEqual([m["worker"] for m in plan["milestones"]], ["W02", "W03"])
+        key = goals.draft(self.db, plan)["digest"]
+        with self.assertRaisesRegex(store.Problem, "Goal-controlled"):
+            planning.launch(self.db, 1)
+        with patch.object(devrunner, "capabilities", return_value={"run": True}):
+            goals.transition(self.db, "approve", key)
+            self.assertEqual(goals.latest(self.db)["state"], "approved")
+            self.assertFalse(goals.report(self.db)["actions"])
+
     def test_settings_and_manual_dispatch(self):
         db = self.db
         profiles.preset(db, "Balanced", "apply")

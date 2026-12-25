@@ -1,6 +1,6 @@
 # Phase 11 — Autonomous Development
 
-**Proposed** · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
+[Owner guide](../goals.md) · [Implementation plan](phase-11-master-plan.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
 
 Allow unattended execution of a bounded, owner-approved plan.
 

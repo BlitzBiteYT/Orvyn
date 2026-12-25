@@ -82,6 +82,9 @@ def flag(db, s, reason):
     if not held(db):
         db.execute("""INSERT INTO batch SELECT run FROM plans
                    WHERE state IN ('launching','running','reporting')""")
+        db.execute(
+            "INSERT OR IGNORE INTO batch SELECT run FROM goal_actions WHERE state IN ('dispatch','testing','publication','unknown')"
+        )
     # An idle manual refresh also needs the worker's last verified handoff.
     db.execute(
         """INSERT OR IGNORE INTO batch
@@ -346,7 +349,9 @@ def manager(db, *, review=False):
 
 
 def refresh_blocked(db):
-    return db.execute("""SELECT 1 FROM stops WHERE scope='all'
+    return db.execute("""SELECT 1 FROM batch JOIN goal_actions USING(run)
+        WHERE state IN ('dispatch','testing','publication','unknown')
+        UNION ALL SELECT 1 FROM stops WHERE scope='all'
         OR scope IN (SELECT worker FROM sessions WHERE flagged=1 AND archived IS NULL)
         OR scope IN (SELECT worker FROM batch JOIN attempts USING(run))""").fetchone()
 

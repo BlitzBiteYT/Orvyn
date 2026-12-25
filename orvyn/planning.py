@@ -296,7 +296,7 @@ def launch(db, task):
         task=task,
         model=chosen,
         codex=kind == "codex",
-        managed=False,
+        managed=kind == "managed",
         cloud=None,
         ollama=kind == "ollama",
     )

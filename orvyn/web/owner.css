@@ -526,3 +526,27 @@ pre .added {
 pre .removed {
   color: #ffb4b4;
 }
+
+#goals {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#goals pre {
+  white-space: pre-wrap;
+  max-height: 25rem;
+  overflow: auto;
+}
+#goals details {
+  padding-block: .75rem;
+}
+#goals summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+#goal-plan {
+  display: block;
+  width: 100%;
+  min-height: 18rem;
+  font-family: monospace;
+  margin-block: .75rem;
+}
