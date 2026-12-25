@@ -251,6 +251,11 @@ def parser():
         help="Share a selected recording",
     )
     p.add_argument(
+        "--share-timeline",
+        action="store_true",
+        help="Share sanitized session history including task and message routing",
+    )
+    p.add_argument(
         "--share-audit",
         action="store_true",
         help="Share event names, task IDs and timestamps",

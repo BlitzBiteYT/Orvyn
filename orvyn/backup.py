@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 9
+        db.execute("PRAGMA user_version").fetchone()[0] == 10
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -102,6 +102,11 @@ def verify(db):
     )
     config(db)
     require(
+        db.execute("SELECT 1 FROM timeline_meta WHERE id=1 AND bytes=0").fetchone()
+        and not db.execute("SELECT 1 FROM timeline").fetchone(),
+        "Invalid timeline in snapshot.",
+    )
+    require(
         not db.execute("""SELECT 1 FROM devices
         UNION ALL SELECT 1 FROM inbox_keys
         UNION ALL SELECT 1 FROM plugins
@@ -131,6 +136,8 @@ def export(db, path):
         # Keep seat and workflow history, revoke all logins and outstanding capabilities.
         copy.executescript("""
           UPDATE hub SET lease=NULL;
+          DELETE FROM timeline;
+          UPDATE timeline_meta SET bytes=0,project=lower(hex(randomblob(16)));
           DELETE FROM recordings;
           DELETE FROM samples;
           DELETE FROM devices;
@@ -343,13 +350,14 @@ def restore(a):
                 6,
                 7,
                 8,
+                9,
             ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
                     db.execute("PRAGMA user_version").fetchone()[0]
-                    in ((5,) if header == LEGACY else (6, 7, 8)),
+                    in ((5,) if header == LEGACY else (6, 7, 8, 9)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)

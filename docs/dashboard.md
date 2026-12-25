@@ -2,12 +2,12 @@
 
 The workspace follows a single hub. Use the terminal or the [separate owner workspace](owner-workspace.md) for commands and decisions. The browser monitors that hub through a private, read-only link.
 
-## Install the review branch
+## Install Living Hub 2.0
 
 Use Python 3.10+, Git and tmux on Linux. On Termux install python, git, tmux and python-cryptography with pkg and use a virtual environment with system site packages. The viewer has no JavaScript build step or external assets. Install the backup extra for encrypted recordings and backup support.
 
 ```sh
-git clone --branch dashboard-redesign --single-branch https://github.com/BlitzBiteYT/Orvyn.git
+git clone --branch phase-9 --single-branch https://github.com/BlitzBiteYT/Orvyn.git
 cd Orvyn
 python -m venv .venv
 . .venv/bin/activate
@@ -38,10 +38,37 @@ Run `orvyn watch` and open the private link. Overview includes a team map. Choos
 
 - Orbit, Pixel, Vector and Echo represent W01–W04. Atlas is manager M01 and Pip is reserve R01. The avatars identify slots across sessions. An idle slot does not imply an authenticated account. Labels and activity reflect the last dashboard sample.
 - Select a robot to inspect its assigned task, model, context, account readings and any authorized Codex screen. Swipe the inspector to change workers. Session history uses abbreviated IDs and timestamps from up to 200 recent project sessions. The inspector shows up to six archived sessions and six checkpoints per worker. To compare the latest checkpoint with another commit, grant both full IDs using `--files`. The comparison covers the shared snapshots, so other work in the same revisions can appear. Working-tree files stay private.
-- Moving dots indicate ongoing assignments. Pulses mark observed assignment transitions. An outgoing pulse marks a start, and an incoming pulse marks work leaving the running state. The dots do not count network messages or prove work completed. Reading, testing, coding, thinking and reviewing depend on matching visible CLI progress text. These hints can be missed or misleading. Other running tasks show **Working**. A missing share is different from an idle worker. Inspect the task before intervening.
+- Atlas starts at the center. Live activity hints expire after five seconds without a new matching CLI observation. A static screen may still be connected. Check the task and provider timestamps separately. A status-only link cannot infer work from a screen. A lost screen never releases a task.
+- Select **Worker list** to navigate using Tab and Enter. Press Alt and an arrow key on a focused robot to reposition it. Reset view restores the zoom. Customize offers separate resets for appearance and position. Browser-local settings are scoped by project and origin. Each viewer uses its own layout during replay.
 - A flagged worker keeps working. A pulsing ring marks the context threshold, normally 90%. A worker that finishes waits for the captured team. The footer reports active participants in the batch. The refresh animation appears when the viewer observes a replacement session. Emergency stops and recovery holds freeze affected activity. A stop request requires separate confirmation in the hub. No animation sends control input or grants permission.
 - Drag robots to reposition them. Use the zoom buttons, pinch the dedicated map on touchscreens, or drag empty space while zoomed. Select the percentage to reset zoom. The fullscreen control uses browser support when available. Use **Customize** to change names, faces, eyes, accessories, animation speed, particle count, cables and the central rings. Positions and preferences save locally and follow the browser origin. Three layout slots are available. Use non-sensitive nicknames on shared devices.
 - Pause freezes the scene while the dashboard keeps polling. Auto follows the operating system’s reduced-motion preference. Reduced disables motion. Battery reduces updates and removes a ring. Full enables normal animation. Offscreen and hidden maps suspend animation. These settings do not affect scheduling, execution or capture.
+
+## Session replay
+
+Open a second terminal on the hub and run one of these commands. Each creates a private read-only viewer.
+
+| Command | Access |
+|---|---|
+| `orvyn watch --status-only` | Current project metadata without screens or session replay |
+| `orvyn watch --status-only --share-timeline` | Current metadata and recorded team activity without screens |
+| `orvyn watch --share-timeline --workers W01 W02` | Project-wide timeline plus authorized live screens for these two slots |
+| `orvyn watch --share-audit` | Recent audit summaries and default live screen access. Timeline access requires its own flag. |
+
+1. Open **Living Hub**. With timeline access, watch for directional message particles and task handoffs. W02 asking W03 for help keeps the task with W02. A reply and resolution appear separately. The live indicator shows a summary even with motion reduced.
+2. Choose **Session replay**. Select a hub lifetime. Use Previous, Next, Play session or the keyboard slider. Choose 0.25× through 4×. Uncheck **Compress waits over 5s** to retain long intervals. A task number narrows the details and jumps while the full scene stays intact.
+3. **Next handoff** finds assignments, submissions and resolution reviews. **Next failure** finds failing test, build and CI observations. Inspect a recorded avatar for its historical state. Missing or trimmed intervals and interrupted sessions are labelled. Playback pauses when the tab is hidden.
+4. **Return to live** waits for a newly polled snapshot before restoring the current scene. New live events are excluded from the replay already in progress. Reopen the session to include them. Live screen pixels are cleared during replay. An independently authorized recording can continue. Use **Playback** for encrypted terminal recordings.
+
+![Recorded Parallel assignment in Living Hub](images/desktop-session-replay.png)
+
+[Phone layout](images/mobile-session-replay.png)
+
+**Privacy and retention.** The hub automatically maintains a private rolling history even when no viewer is connected. The timeline opt-in shares all retained sessions, including prior attempts, task IDs, timing, worker identities, assistance routing, holds and check status. It excludes message bodies, private project memory, prompts, terminal text, Git paths and credentials. Other viewer features have separate grants. Stop the viewer to end access. Treat downloaded data as a separate copy.
+
+The hub keeps up to 10,000 observations with a 16 MiB accounting limit on compressed history plus estimated row overhead. SQLite indexes, free pages and other project data use additional disk. Each observation holds up to 500 current revision tasks. An incomplete scene cannot celebrate success. Each database transaction can contribute multiple labels to one observation. A complete snapshot at every position supports direct seeking without re-executing commands.
+
+**Check status.** A new passing set can trigger a short live celebration. The hub considers open approved tasks in the current revision. Relay needs passing tests for the current attempt, checkpoint and target. Parallel also needs passing build and required CI evidence on the exact candidate. Pending decisions, blocking assistance, stale inputs, stops, recovery and uncertainty suppress success. A task's latest recorded evidence cannot establish the current state of a remote branch. Repeat checks after target changes. Review and merge approval remain separate.
 
 ## Codex Live
 
@@ -140,7 +167,9 @@ Stop capture before running `orvyn recordings --delete "$RECORDING_ID"`. This pe
 
 ## Migration and rollback
 
-Schema 7 adds samples, task intervals and recording metadata under a transaction. Existing task IDs, sessions, permissions, holds and approvals remain intact. New observations start accumulating after upgrade. Older schema 5 and 6 portable backups migrate during verification or restore. Maintain sufficient private disk space for history. To roll back a manual upgrade, stop all writers, retain the new state separately, restore the complete pre-upgrade copy and matching clients, then review outstanding runs and revocations before resuming. The owner workspace advances the database to schema 8 and supports migration of schema 7 backups. Never point older code at schema 8.
+The first upgraded client migrates through schema 10. Stop every writer and [back up the full private home](parallel.md#install-or-upgrade) before upgrading. Update all clients together. On restart the hub captures current assignments and recovery flags. Historical states before this upgrade are unavailable. Portable snapshots exclude replay observations. A restored project gets a new local layout identifier and begins fresh history. Full filesystem copies may retain older history.
+
+To withdraw sharing, close the viewer and restart without `--share-timeline`. To downgrade, stop writers and restore the complete pre-upgrade state with matching code in a separate home. Reconcile worktrees, remote changes, revoked credentials and the latest deletion ledger before resuming. Never edit the schema number.
 
 ## Repeat the visual checks
 

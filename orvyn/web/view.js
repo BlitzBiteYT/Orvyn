@@ -572,16 +572,18 @@ function dependencies(tasks) {
 }
 
 async function poll() {
+  const started = performance.now();
   try {
     const response = await fetch("/frames", {
       headers: {
         Authorization: "Bearer " + key,
+        "X-Orvyn-Replay": timeline.replaying() ? "1" : "0",
         "X-Orvyn-Seen": [...panes.values()]
           .map((p) => p.revision)
           .filter(Boolean)
           .join(","),
       },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(4500),
     });
     if (response.status === 403) {
       prune([]);
@@ -604,6 +606,8 @@ async function poll() {
     }
     if (!response.ok) throw Error();
     const result = await response.json();
+    result.pollStart = started;
+    if (timeline.replaying()) result.frames = [];
     const {
       task,
       tasks,

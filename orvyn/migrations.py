@@ -1,4 +1,4 @@
-"""Schemas 3–9. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–10. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -137,6 +137,10 @@ def migrate(db, shared):
             for statement in SCHEMA9.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=9")
+        if version < 10:
+            for statement in SCHEMA10.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=10")
         db.commit()
     except BaseException:
         db.rollback()
@@ -265,4 +269,16 @@ CREATE TABLE IF NOT EXISTS resolutions(
  id INTEGER PRIMARY KEY, task INTEGER REFERENCES plans, version INTEGER, inputs TEXT,
  preview TEXT, digest TEXT UNIQUE, state TEXT, findings TEXT, candidate TEXT,
  UNIQUE(task,version));
+"""
+
+SCHEMA10 = """
+CREATE TABLE IF NOT EXISTS timeline(
+ id INTEGER PRIMARY KEY, session TEXT NOT NULL, position INTEGER NOT NULL,
+ stamp INTEGER NOT NULL, cues TEXT NOT NULL, scene BLOB NOT NULL,
+ fingerprint TEXT NOT NULL, success TEXT, size INTEGER NOT NULL,
+ UNIQUE(session,position));
+CREATE INDEX IF NOT EXISTS timeline_success ON timeline(success) WHERE success IS NOT NULL;
+CREATE TABLE IF NOT EXISTS timeline_meta(
+ id INTEGER PRIMARY KEY CHECK(id=1), project TEXT NOT NULL, bytes INTEGER DEFAULT 0);
+INSERT OR IGNORE INTO timeline_meta(id,project) VALUES(1,lower(hex(randomblob(16))));
 """

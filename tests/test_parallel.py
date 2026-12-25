@@ -448,6 +448,34 @@ class Parallel(unittest.TestCase):
         self.assertEqual(self.get("A")["checkpoint"], second)
         self.assertIsNone(self.get("A")["result"])
 
+    def test_timeline_all_required_evidence(self):
+        self.plan(MANIFEST[:2])
+        db = sqlite3.connect(self.p.root / "state/state.sqlite3")
+        self.addCleanup(db.close)
+
+        def celebrations():
+            return sum(
+                "checks.passed" in cues
+                for (cues,) in db.execute("SELECT cues FROM timeline")
+            )
+
+        for n, name in enumerate(("A", "B"), 1):
+            self.start(n, "W0" + str(n))
+            task = self.get(name)
+            file = Path(task["workspace"]) / task["paths"][0] / "mod"
+            file.parent.mkdir(parents=True)
+            file.write_text(name)
+            sha = self.push(task)
+            self.command(task, "checkpoint", sha, "--next", "check")
+            task = self.review(task, sha)
+            self.build(task)
+            self.ci(task, "fail")
+            self.assertEqual(celebrations(), 0)
+            self.ci(task)
+            self.assertEqual(celebrations(), int(n == 2))
+        self.ci(task)
+        self.assertEqual(celebrations(), 1)
+
     def test_external_target_and_failed_evidence_refresh(self):
         self.plan()
         self.start(1, "W01")

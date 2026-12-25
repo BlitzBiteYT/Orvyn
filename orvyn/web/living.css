@@ -706,3 +706,149 @@
   top: 0;
   z-index: 2;
 }
+/* Session navigation stays outside the transformed world. */
+#lhBar,
+.lhControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#lhBar,
+#lhPlayer,
+#lhList {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--edge);
+}
+#lhNotice {
+  margin-right: auto;
+  font: 13px monospace;
+  overflow-wrap: anywhere;
+  max-height: 5em;
+  overflow: auto;
+}
+#lhList:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  gap: 6px;
+}
+#lhList button {
+  text-align: left;
+  white-space: normal;
+  min-height: 44px;
+}
+#lhPlayer {
+  background: #111;
+  font-size: 13px;
+}
+#lhTime,
+#lhFacts,
+#lhHealth {
+  color: #ccc;
+  font: 12px/1.6 monospace;
+}
+#lhFacts {
+  white-space: pre-line;
+  max-height: 8em;
+  overflow: auto;
+  margin-bottom: 0;
+}
+#living #lhFilter {
+  width: 88px;
+}
+#lhSessions {
+  max-width: 100%;
+}
+#lhSeek {
+  width: 100%;
+  margin: 12px 0;
+  accent-color: white;
+  cursor: pointer;
+}
+#living .lhControls input[type="checkbox"] {
+  width: auto;
+}
+#living :focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+#living button:disabled {
+  opacity: 0.55;
+}
+#living.overview #lhBar,
+#living.overview #lhList,
+#lhCore > svg,
+#lhCore > b,
+#lhMode {
+  display: none;
+}
+.lhBot[data-state="Idle"] .lhEyes {
+  display: none;
+}
+.lhBot[data-state="Idle"] .lhSleep {
+  display: block;
+}
+.lhBot[data-state="Idle"] .lhFloat {
+  animation: lhRest 4s ease-in-out infinite;
+}
+@keyframes lhRest {
+  50% {
+    transform: translateY(3px);
+  }
+}
+.lhBurst {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+  background: white;
+  color: #080808;
+  padding: 6px 10px;
+  border-radius: 16px;
+  font: 600 12px monospace;
+}
+.lhCelebration {
+  top: 12px;
+  left: 12px;
+}
+.lhParticle {
+  top: 0;
+  left: 0;
+  opacity: 0;
+}
+.lhParticle:empty {
+  padding: 4px;
+  box-shadow: 0 0 12px #fff;
+}
+@container (max-width:480px) {
+  #lhBar,
+  #lhPlayer,
+  #lhList {
+    padding: 10px;
+  }
+  #lhNotice {
+    width: 100%;
+  }
+  #living .lhControls button,
+  #lhBar button {
+    min-height: 42px;
+  }
+}
+.lhHistory #summary,
+.lhHistory #health,
+.lhHistory #mode,
+.lhHistory #inbox {
+  display: none;
+}
+.lhHistory #lhPlayer {
+  border-left: 3px solid #ddd;
+}
+#lhHealth {
+  margin-left: auto;
+}
+.lhBubble {
+  bottom: 97%;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 10px 10px 10px 2px;
+  white-space: nowrap;
+}

@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import live
+from . import live, timeline
 from .accounts import roster
 from .dashboard import Dashboard
 from .store import Problem, connect, require
@@ -170,6 +170,7 @@ def serve_view(db, args):
         "/xterm.js": ("xterm.js", "text/javascript"),
         "/pages.js": ("pages.js", "text/javascript"),
         "/avatars.js": ("avatars.js", "text/javascript"),
+        "/timeline.js": ("timeline.js", "text/javascript"),
         "/living.js": ("living.js", "text/javascript"),
         "/living.css": ("living.css", "text/css"),
         "/view.js": ("view.js", "text/javascript"),
@@ -186,6 +187,9 @@ def serve_view(db, args):
                 body = (root / path).read_bytes()
             elif self.path.split("?")[0] in (
                 "/frames",
+                "/timeline/sessions",
+                "/timeline/events",
+                "/timeline/snapshot",
                 "/history",
                 "/activity",
                 "/operations",
@@ -232,9 +236,11 @@ def serve_view(db, args):
                     data = status(reader)
                     for row in data["tasks"]:
                         approved = reader.execute(
-                            "SELECT profile FROM assignments WHERE task=?", (row["id"],)
+                            "SELECT profile,slot FROM assignments WHERE task=?",
+                            (row["id"],),
                         ).fetchone()
                         if approved:
+                            row["planned_slot"] = approved[1]
                             profile = json.loads(approved[0])
                             row["requested"] = " · ".join(
                                 [
@@ -272,8 +278,15 @@ def serve_view(db, args):
 
                     theme = palette(reader, terminal=True)
                     notices = inbox(reader, "dashboard")
+                    history = timeline.latest(
+                        reader, dashboard.timeline, dashboard.timeline_prefix
+                    )
                     reader.rollback()
-                    visible = frames(reader, data)
+                    visible = (
+                        []
+                        if self.headers.get("X-Orvyn-Replay") == "1"
+                        else frames(reader, data)
+                    )
                     seen = set(self.headers.get("X-Orvyn-Seen", "")[:160].split(","))
                     for frame in visible:
                         if frame.get("revision") in seen:
@@ -311,6 +324,7 @@ def serve_view(db, args):
                             "candidate",
                             "tests",
                             "approval_state",
+                            "planned_slot",
                             "requested",
                         )
                     }
@@ -323,6 +337,7 @@ def serve_view(db, args):
                 )
                 body = json.dumps(
                     {
+                        "timeline": history,
                         "project": Path(data["repo"]).name,
                         "recording": list(captures),
                         "alerts": dashboard.warnings.copy(),

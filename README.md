@@ -2,9 +2,9 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 8 · Intelligent Collaboration · Python 3.10+ · MIT**
+**Phase 9 · Living Hub 2.0 · Python 3.10+ · MIT**
 
-[Phase 8 setup and walkthrough](docs/collaboration.md) · [Owner workspace](docs/owner-workspace.md)
+[Session replay and screen permissions](docs/dashboard.md#session-replay) · [Phase 8 setup and walkthrough](docs/collaboration.md) · [Owner workspace](docs/owner-workspace.md)
 
 Choose specialist roles in Worker Models, compare assignments before approval and use Collaboration for task questions, decisions, project memory and independent review of Git conflict resolutions. Run `orvyn collab --help` for the private CLI. Staging a reviewed patch still requires a separate merge decision.
 
@@ -28,7 +28,9 @@ Use `orvyn simulate --config examples/scenario.json` from this checkout to try f
 
 Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private status page, or run `orvyn watch --status-only` directly. [Living Hub](docs/dashboard.md#living-hub) shows the team as six animated robots on Overview and in a dedicated view. Select a robot for its assignment, usage, authorized CLI and checkpoint details. Choose **4 → 1** or run `orvyn watch --codex` for live, read-only Codex CLI screens. Local assignments appear automatically. Paired workers opt in over SSH. Cloud jobs without a CLI show status. Use `orvyn watch --workers W01 W03` to limit the screens on Overview. Authorize Git snapshots, event history and encrypted playback separately. Changes uses green additions and red deletions with explicit signs. See the [dashboard guide](docs/dashboard.md) for the 17 views, SSH forwarding, capture safety, usage charts and named layouts.
 
-This branch migrates to **schema 9**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
+Run `orvyn watch --share-timeline` to follow recorded handoffs in Living Hub. Add `--status-only` for a screen-free viewer. The timeline shares the timing and participants of task exchanges. Keep the link private.
+
+This branch migrates to **schema 10**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
 ## Operations
 

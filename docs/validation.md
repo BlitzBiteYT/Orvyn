@@ -1,3 +1,22 @@
+# Phase 9 development validation
+
+[Living Hub 2.0 guide](dashboard.md#session-replay) · [Implementation plan](roadmap/phase-9-master-plan.md) · [Acceptance criteria](roadmap/phase-9.md)
+
+The phase-9 branch builds on `e0493aa`. On Linux x86_64 with Python 3.12, Git, tmux, Playwright and Chromium, all **144 discovered tests** passed across development runs. The four original regression groups ran 72, 13, 6 and 47 cases. New coverage adds five timeline cases and a Parallel evidence case. Affected cases were rerun after fixes. The large upload and offline model tests ran with `ORVYN_LARGE_UPLOAD=1` and `ORVYN_TEST_MODEL=qwen2.5-coder:1.5b` on a local Ollama instance with cloud disabled.
+
+| Check | Observed result |
+|---|---|
+| Replay | Two passes over a real local assignment with a failing test, corrected checkpoint and review. Keyboard seek and jump controls worked. Worker, task version, attempt, job count, Git refs and local position stayed unchanged. |
+| Access | Audit-only links could not read timeline routes. Separate viewers could not reuse session handles. Private checkpoint text and raw run IDs were absent. Two authenticated Parallel workers produced one question and reply pair even with a retried question. |
+| Checks | A failing Relay check produced no live celebration. The first pass produced one and the repeated pass produced none. Two Parallel tasks required passing tests, build and candidate CI before a success event. |
+| Recovery and retention | Restart preserved the prior session. A schema 9 fixture kept its assignment through migration. Portable export removed replay data and changed the layout identifier. Rollback of an uncommitted transaction and bounded retention were checked. |
+| Interface | Verified 320, 390, 768 and 1440 CSS pixel widths and reduced motion. The gallery exercised desktop and phone replay, real local tmux screens, recording playback, stops and recovery. The installed wheel served the script and authenticated sessions endpoint. |
+| Performance | A local Chromium run over 10,000 synthetic one-task checkpoints measured 69.4 ms p95 across 50 distributed seeks, from slider input to the matching event label. This is a development-host measurement. |
+
+The gallery fixture checks the Parallel launch reservation before the running state. Browser tests use visible locators so the viewer retains its strict script policy. Run `python -m unittest discover -v`, `ruff check orvyn tests`, `ruff format --check orvyn tests` and `node --check` on the modified viewer scripts. For a focused run use `python -m unittest tests.test_timeline tests.test_living tests.test_live tests.test_parallel.Parallel.test_timeline_all_required_evidence -v`. Follow the [gallery procedure](dashboard.md#repeat-the-visual-checks) to regenerate the synthetic screenshots.
+
+Physical Termux performance, long-running device power use, production SSH and live connected Codex sessions remain field checks. The automated tests use a simulated paired transport and controlled CLI progress for those paths. The history uses one compressed snapshot per visible transaction instead of the proposed periodic baseline plus deltas. Each retained position is independently seekable. The replay starts at the first observation after upgrade.
+
 # Phase 8 validation
 
 See the [pre-merge audit](phase-8-audit.md) for the latest regression results, live Ollama review and remaining field checks.

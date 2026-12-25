@@ -281,6 +281,7 @@ with tempfile.TemporaryDirectory() as td:
             "--files",
             second,
             "--share-audit",
+            "--share-timeline",
             "--playback",
             recording["id"],
         )
@@ -339,6 +340,19 @@ with tempfile.TemporaryDirectory() as td:
                         name,
                     )
                     shot(page, label + "-" + name.lower())
+                    if name == "Living Hub":
+                        page.click("#lhReplay")
+                        page.click("#lhJump")
+                        page.locator("#lhFacts", has_text="launching").wait_for(
+                            timeout=6000
+                        )
+                        page.click("#lhNext")
+                        page.locator("#lhFacts", has_text="running").wait_for(
+                            timeout=6000
+                        )
+                        shot(page, label + "-session-replay")
+                        page.click("#lhReturn")
+                        page.wait_for_selector("#lhPlayer", state="hidden")
                     if name == "Tasks":
                         page.locator(".ticket").first.click()
                         page.locator("dialog", has_text="Plan approved").wait_for(

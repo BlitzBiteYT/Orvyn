@@ -14,24 +14,53 @@ const living = (() => {
     profiles: {},
     positions: {},
   };
-  const storage = "orvyn.living.v1";
-  let settings = structuredClone(defaults);
-  try {
-    Object.assign(settings, JSON.parse(localStorage.getItem(storage)));
-  } catch {}
-  // Ignore invalid browser-local layout data without preventing dashboard startup.
-  if (!settings.profiles || typeof settings.profiles !== "object")
-    settings.profiles = {};
-  if (!settings.positions || typeof settings.positions !== "object")
-    settings.positions = {};
-  for (const id of slots) {
-    const pos = settings.positions[id];
-    if (
-      !Array.isArray(pos) ||
-      pos.length !== 2 ||
-      !pos.every((v) => Number.isFinite(v) && v >= 0 && v <= 1)
-    )
-      delete settings.positions[id];
+  let storage, savedView;
+  function validated(input) {
+    const result = structuredClone(defaults);
+    for (const [name, choices] of Object.entries({
+      speed: ["0.5", "1", "1.5", "2"],
+      density: ["0", "1", "2", "3"],
+      motion: ["Auto", "Full", "Battery", "Reduced"],
+      wire: ["Curved", "Straight"],
+      core: ["Minimal", "Orbit"],
+    })) {
+      if (choices.includes(input?.[name])) result[name] = input[name];
+    }
+    for (const id of slots) {
+      const pos = input?.positions?.[id];
+      if (Array.isArray(pos) && pos.length === 2 && pos.every(Number.isFinite))
+        result.positions[id] = pos.map((n, i) =>
+          Math.max(i ? 0.12 : 0.13, Math.min(i ? 0.82 : 0.87, n)),
+        );
+      const p = input?.profiles?.[id];
+      if (p) {
+        const profile = (result.profiles[id] = {});
+        if (typeof p.name === "string") profile.name = p.name.slice(0, 14);
+        if (shapes.includes(p.shape)) profile.shape = p.shape;
+        if (accessories.includes(p.hat)) profile.hat = p.hat;
+        if (["Auto", "Round", "Bars", "Happy", "Sharp"].includes(p.eyes))
+          profile.eyes = p.eyes;
+      }
+    }
+    return result;
+  }
+  let settings = validated();
+  function preferences(project) {
+    const name = "orvyn.living.v2." + project;
+    if (name === storage) return;
+    storage = name;
+    settings = validated();
+    try {
+      const legacy = "orvyn.living.v1";
+      const old = localStorage.getItem(legacy);
+      settings = validated(JSON.parse(localStorage.getItem(name) ?? old));
+      if (old && !localStorage.getItem(name)) {
+        localStorage.setItem(name, JSON.stringify(settings));
+        const presets = localStorage.getItem("orvyn.living.layouts");
+        if (presets) localStorage.setItem(name + ".layouts", presets);
+        localStorage.removeItem(legacy);
+      }
+    } catch {}
   }
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const nodes = new Map();
@@ -49,7 +78,9 @@ const living = (() => {
     refreshUntil = 0;
   function activity(frame, p) {
     if (!frame.geo) return;
-    if (frame.unchanged) return p.activity;
+    if (frame.unchanged)
+      return performance.now() - p.observed < 5000 ? p.activity : undefined;
+    p.observed = performance.now();
     // Only a live CLI progress line with a timer and interrupt hint indicates activity.
     const match = frame.screen
       ?.replace(/\x1b\[[0-9:;]*m/g, "")
@@ -60,7 +91,7 @@ const living = (() => {
     return (p.activity = value === "editing" ? "coding" : value);
   }
   function state(id) {
-    const tasks = data.tasks.filter((t) => t.worker === id),
+    const tasks = data.tasks.filter((t) => (t.worker || t.planned_slot) === id),
       t =
         tasks.find((t) =>
           ["running", "launching", "reporting", "offered"].includes(t.state),
@@ -82,7 +113,11 @@ const living = (() => {
       if (
         job?.state === "failed" ||
         t?.state === "changes" ||
-        (t?.tests === false && !running)
+        t?.tests === false ||
+        t?.ci === false ||
+        t?.build === false ||
+        t?.ci_status?.passed === 0 ||
+        t?.build_status?.passed === 0
       )
         return "Failed";
       if (
@@ -93,6 +128,13 @@ const living = (() => {
         (f.source === "Local" || nodes.get(id).seen)
       )
         return "Disconnected";
+      if (t?.blocked && !running) return "Assistance hold";
+      if (
+        running &&
+        job &&
+        (!job.observed || Date.now() / 1000 - job.observed > 300)
+      )
+        return "Unknown";
       if (running && f?.activity)
         return f.activity[0].toUpperCase() + f.activity.slice(1);
       if (running) return "Working";
@@ -102,6 +144,7 @@ const living = (() => {
       if (id === "M01") return "Manager";
       return (
         {
+          approved: "Approved",
           done: "Completed",
           submitted: "Awaiting review",
           reporting: "Reporting",
@@ -127,6 +170,39 @@ const living = (() => {
       if (!dragged) inspect(id);
     });
     el.className = "lhBot";
+    el.title = "Select to inspect · Alt + arrows to move";
+    el.onkeydown = (e) => {
+      if (!e.altKey || !e.key.startsWith("Arrow") || savedView) return;
+      e.preventDefault();
+      const x = el.offsetLeft / field.clientWidth,
+        y = el.offsetTop / field.clientHeight;
+      settings.positions[id] = [
+        Math.max(
+          0.13,
+          Math.min(
+            0.87,
+            x +
+              (e.key === "ArrowRight"
+                ? 0.03
+                : e.key === "ArrowLeft"
+                  ? -0.03
+                  : 0),
+          ),
+        ),
+        Math.max(
+          0.12,
+          Math.min(
+            0.82,
+            y +
+              (e.key === "ArrowDown" ? 0.03 : e.key === "ArrowUp" ? -0.03 : 0),
+          ),
+        ),
+      ];
+      save();
+      layout();
+    };
+    const item = button(id, () => inspect(id));
+    $("List").append(item);
     el.dataset.slot = id;
     el.innerHTML =
       '<div class="lhFace"><div class="lhDrawing"></div><span class="lhMark"></span></div><div class="lhLabel"><b></b><span></span></div><div class="lhTask"></div><div class="lhMeters"></div>';
@@ -134,6 +210,7 @@ const living = (() => {
     $("World").append(el);
     nodes.set(id, {
       el,
+      item,
       wire,
       i,
       id,
@@ -145,16 +222,24 @@ const living = (() => {
     const { el, wire, i, id } = n,
       profile = settings.profiles[id] || {};
     const { s, t, m, f, status, running, stop } = state(id);
-    if (!f) n.seen = false;
-    else if (f.geo) n.seen = true;
+    if (!f || n.attempt !== t?.attempt) n.seen = false;
+    n.attempt = t?.attempt;
+    if (f?.geo) n.seen = true;
     const blocked = offline || stop || data.task.recovery || !data.task.online;
-    if (n.session && s?.parent === n.session && s.session !== n.session) {
+    if (
+      !savedView &&
+      n.session &&
+      s?.parent === n.session &&
+      s.session !== n.session
+    ) {
       n.refresh = clock + 2400;
       refreshUntil = n.refresh;
     }
     // A change in attempt can be observed between polls without an idle frame.
     const assignment = t && t.id + "-" + t.attempt;
     if (
+      !savedView &&
+      !data.timeline?.shared &&
       n.status &&
       (n.running !== running || (running && assignment !== n.assignment)) &&
       !blocked
@@ -162,12 +247,10 @@ const living = (() => {
       n.pulse = clock + 1700;
       n.incoming = !running;
     }
-    if (n.status && n.status !== "Completed" && status === "Completed")
-      n.success = clock + 2400;
+
     if (blocked) {
       n.pulse = 0;
       n.refresh = 0;
-      n.success = 0;
     }
     Object.assign(n, {
       running,
@@ -184,8 +267,22 @@ const living = (() => {
     const label = profile.name || shapes[i];
     el.querySelector("b").textContent = id + " · " + label;
     el.querySelector(".lhLabel span").textContent = status;
+    const description = [
+      id,
+      label,
+      status,
+      t && "T" + t.id,
+      t?.blocked && "Assistance hold",
+      f?.activity && "CLI hint",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (n.item.textContent !== description) n.item.textContent = description;
+    el.setAttribute("aria-label", description);
     el.querySelector(".lhTask").textContent = t
-      ? taskName(t)
+      ? data.historical
+        ? "T" + t.id + " · Attempt " + t.attempt
+        : taskName(t)
       : id === "M01"
         ? "Team coordination"
         : status === "Reserve"
@@ -219,7 +316,7 @@ const living = (() => {
       "busy",
       running &&
         !blocked &&
-        !["Disconnected", "Failed", "Uncertain"].includes(status),
+        !["Disconnected", "Unknown", "Failed", "Uncertain"].includes(status),
     );
     el.querySelector(".lhMark").textContent = blocked
       ? "Ⅱ"
@@ -247,28 +344,31 @@ const living = (() => {
     [0.81, 0.23],
     [0.19, 0.72],
     [0.81, 0.72],
-    [0.5, 0.145],
+    [0.5, 0.45],
     [0.5, 0.8],
   ];
   const narrow = [
-    [0.21, 0.26],
-    [0.79, 0.26],
-    [0.21, 0.635],
-    [0.79, 0.635],
-    [0.5, 0.087],
-    [0.5, 0.824],
+    [0.21, 0.16],
+    [0.79, 0.16],
+    [0.21, 0.68],
+    [0.79, 0.68],
+    [0.5, 0.435],
+    [0.5, 0.84],
   ];
   function layout() {
     const w = $("World").clientWidth,
       h = $("World").clientHeight;
     if (!w || !h) return;
     const small = w < 680;
+    const [mx, my] = settings.positions.M01 || (small ? narrow : wide)[4];
+    $("Core").style.left = mx * 100 + "%";
+    $("Core").style.top = my * 100 + "%";
     for (const n of nodes.values()) {
       const [a, b] = settings.positions[n.id] || (small ? narrow : wide)[n.i];
       const x = a * w,
         y = b * h,
-        cx = w / 2,
-        cy = h * 0.475,
+        cx = w * mx,
+        cy = h * my,
         dx = x - cx,
         dy = y - cy;
       n.el.style.left = x + "px";
@@ -341,6 +441,7 @@ const living = (() => {
     }
     if (origin.gap) return;
     if (origin.el) {
+      if (savedView) return;
       const userPos = [
         (origin.left + dx / zoom) / field.clientWidth,
         (origin.top + dy / zoom) / field.clientHeight,
@@ -373,21 +474,21 @@ const living = (() => {
   function frame(time) {
     animation = requestAnimationFrame(frame);
     const dt = time - last;
-    if (dt < (settings.motion === "Battery" ? 80 : 30)) return;
+    if (dt < (settings.motion === "Battery" ? 80 : 33)) return;
     last = time;
     clock += Math.min(dt, 100) * Number(settings.speed);
     for (const n of nodes.values()) {
       const pulse = n.pulse > clock;
       n.el.classList.toggle("refresh", n.refresh > clock);
-      n.el.classList.toggle("success", n.success > clock);
+
       n.wire.classList.toggle("pulse", pulse);
       n.dots.forEach((dot, i) => {
         const moving =
           !n.blocked &&
           n.length &&
-          ((pulse && i === 0) ||
-            (n.wire.classList.contains("flow") &&
-              i < Number(settings.density)));
+          pulse &&
+          i === 0 &&
+          Number(settings.density) > 0;
         if (!moving) {
           dot.style.display = "none";
           return;
@@ -426,11 +527,13 @@ const living = (() => {
     root.style.setProperty("--speed", settings.speed);
     $("Motion").textContent = paused ? "Resume" : "Pause";
     if (still) {
+      clearEffects();
       cancelAnimationFrame(animation);
       animation = 0;
     } else if (!animation) animation = requestAnimationFrame(frame);
   }
   function save() {
+    if (savedView) return;
     try {
       localStorage.setItem(storage, JSON.stringify(settings));
     } catch {
@@ -483,7 +586,7 @@ const living = (() => {
     const sample = E("div");
     sample.id = "lhSample";
     sample.innerHTML = robot(i, profile);
-    const presets = "orvyn.living.layouts";
+    const presets = storage + ".layouts";
     let layouts = {};
     try {
       layouts = JSON.parse(localStorage.getItem(presets)) || {};
@@ -541,13 +644,20 @@ const living = (() => {
         }),
         button("Load", () => {
           if (layouts[preset.value]) {
-            settings = structuredClone(layouts[preset.value]);
+            settings = validated(layouts[preset.value]);
+            layout();
             save();
             render();
             customize(id);
           } else note.textContent = "Empty layout.";
         }),
       ),
+      button("Reset appearance", () => {
+        settings.profiles = {};
+        save();
+        render();
+        customize(id);
+      }),
       button("Reset positions", () => {
         settings.positions = {};
         save();
@@ -590,6 +700,7 @@ const living = (() => {
     );
     $("Dialog").showModal();
     detail();
+    if (savedView) return;
     api("/commits")
       .then(({ checkpoints, refs, sessions }) => {
         if (!history.isConnected) return;
@@ -685,22 +796,47 @@ const living = (() => {
   }
   function detail() {
     const { t, tasks, s, m, f, status } = state(selected);
+    if (savedView) {
+      $("Info").replaceChildren(
+        E("p", "Recorded state · " + status),
+        ...tasks.map((t) =>
+          E("p", "T" + t.id + " · " + t.state + " · Attempt " + t.attempt),
+        ),
+        E("p", "Return to live to inspect an authorized screen."),
+      );
+      return;
+    }
     const p = f?.geo && panes.get(selected);
-    const sig = JSON.stringify([status, tasks, s, m, !!p, f?.paused]);
+    const sig = JSON.stringify([
+      status,
+      tasks,
+      s,
+      m,
+      !!p,
+      f?.paused,
+      f?.source,
+      !!f?.activity,
+    ]);
     if (sig !== signature) {
       signature = sig;
       const info = $("Info");
       info.replaceChildren(
         row(
-          status,
+          status + (f?.activity ? " · Observed CLI hint" : ""),
           t?.requested || t?.model || m?.role || "",
           p
             ? f.source + " CLI"
             : f?.paused
               ? "Sensitive screen hidden"
-              : t
-                ? providerLabel(t)
-                : "No CLI",
+              : f && !f.geo
+                ? "Stale or unavailable · screen cleared"
+                : data.view === "status"
+                  ? "Status only · screen not shared"
+                  : t?.cloud_status
+                    ? "Cloud · no CLI"
+                    : t
+                      ? providerLabel(t)
+                      : "No CLI",
         ),
         row(
           "Context",
@@ -798,7 +934,10 @@ const living = (() => {
   };
   function render() {
     if (!data || root.hidden) return;
-    if (!nodes.size) slots.forEach(add);
+    if (!nodes.size) {
+      slots.forEach(add);
+      layout();
+    }
     for (const n of nodes.values()) paint(n);
     const count = [...nodes.values()].filter((n) => n.running).length;
     const { task, tasks, context, operations } = data;
@@ -837,6 +976,16 @@ const living = (() => {
     motion();
   }
   function update(next, page) {
+    preferences(next.timeline?.project || "local");
+    if (timeline.update(next, page)) return;
+    if (
+      !next.timeline?.passed ||
+      !next.task.online ||
+      next.operations.stops.length ||
+      next.task.recovery
+    ) {
+      root.querySelector(".lhCelebration")?.remove();
+    }
     root.classList.toggle("overview", page === "Overview");
     if (page !== "Living Hub" && page !== "Overview") exitFull();
     if (next !== data) offline = false;
@@ -849,6 +998,7 @@ const living = (() => {
     motion();
   }
   function disconnect() {
+    if (timeline.lost()) return;
     offline = true;
     close();
     render();
@@ -860,6 +1010,10 @@ const living = (() => {
     root.classList.remove("expanded");
   }
   function clear() {
+    timeline.reset();
+    endReplay();
+    clearEffects();
+    $("List").replaceChildren();
     exitFull();
     close();
     root.hidden = true;
@@ -879,5 +1033,166 @@ const living = (() => {
   document.addEventListener("visibilitychange", motion);
   reduced.addEventListener("change", motion);
   new ResizeObserver(layout).observe($("World"));
-  return { update, close, clear, disconnect, activity };
+  $("ListToggle").onclick = () => {
+    $("List").hidden = !$("List").hidden;
+    $("ListToggle").setAttribute("aria-expanded", String(!$("List").hidden));
+  };
+  function clearEffects() {
+    for (const el of root.querySelectorAll(".lhBurst")) el.remove();
+    for (const n of nodes.values()) {
+      n.pulse = 0;
+      n.refresh = 0;
+    }
+  }
+  function cue(item, latest) {
+    if (
+      root.classList.contains("still") ||
+      root.hidden ||
+      !data.task.online ||
+      document.hidden ||
+      data.operations.stops.length ||
+      data.task.recovery
+    )
+      return;
+    for (const c of item.cues) {
+      if (
+        c.kind === "checks.passed" &&
+        latest &&
+        !savedView &&
+        item.scene.passed
+      ) {
+        const badge = E(
+          "strong",
+          "✓ All required checks passed",
+          "lhBurst lhCelebration",
+        );
+        field.append(badge);
+        badge.animate(
+          [
+            { opacity: 0, transform: "translateY(8px)" },
+            { opacity: 1, offset: 0.15 },
+            { opacity: 1, offset: 0.8 },
+            { opacity: 0 },
+          ],
+          2400,
+        ).onfinish = () => badge.remove();
+        continue;
+      }
+      const task = item.scene.tasks.find((t) => t.id === c.task);
+      const handoff = c.kind === "assigned";
+      const source = nodes.get(
+        handoff
+          ? c.from && c.from !== task?.worker
+            ? c.from
+            : "M01"
+          : c.sender,
+      )?.el;
+      const dest = nodes.get(handoff ? task?.worker : c.recipient)?.el;
+      if (
+        !source ||
+        !dest ||
+        source === dest ||
+        ![
+          "assigned",
+          "assistance.ask",
+          "assistance.reply",
+          "assistance.escalate",
+        ].includes(c.kind)
+      )
+        continue;
+      const count = handoff ? 1 : Number(settings.density);
+      if (!handoff && root.querySelectorAll(".lhBubble").length < 2) {
+        const bubble = E(
+          "span",
+          "T" +
+            c.task +
+            " · " +
+            {
+              "assistance.ask": "Question",
+              "assistance.reply": "Reply",
+              "assistance.escalate": "Escalated",
+            }[c.kind],
+          "lhBurst lhBubble",
+        );
+        source.append(bubble);
+        bubble.animate(
+          [
+            { opacity: 0 },
+            { opacity: 1, offset: 0.12 },
+            { opacity: 1, offset: 0.8 },
+            { opacity: 0 },
+          ],
+          1800,
+        ).onfinish = () => bubble.remove();
+      }
+      for (
+        let i = 0;
+        i < count && root.querySelectorAll(".lhBurst").length < 12;
+        i++
+      ) {
+        const el = E("span", handoff ? "T" + c.task : "", "lhBurst lhParticle");
+        $("World").append(el);
+        const point = (node) =>
+          "translate(" + node.offsetLeft + "px," + node.offsetTop + "px)";
+        el.animate(
+          [
+            { transform: point(source), opacity: 0 },
+            { opacity: 1, offset: 0.2 },
+            { opacity: 1, offset: 0.8 },
+            { transform: point(dest), opacity: 0 },
+          ],
+          { duration: 1100, delay: i * 130 },
+        ).onfinish = () => el.remove();
+      }
+    }
+  }
+  function beginReplay() {
+    close();
+    clearEffects();
+    savedView = { pan, zoom };
+    prune([]);
+    document.body.classList.add("lhHistory");
+    replay({
+      historical: true,
+      tasks: [],
+      operations: { stops: [] },
+      context: { batch: [], sessions: [] },
+      mode: "Replay",
+      members: [],
+      frames: [],
+      task: { online: false },
+    });
+  }
+  function replay(next, item) {
+    offline = false;
+    if (!item) clearEffects();
+    data = next;
+    render();
+    if (item) cue(item, false);
+  }
+  function endReplay() {
+    if (!savedView) return;
+    close();
+    clearEffects();
+    document.body.classList.remove("lhHistory");
+    ({ pan, zoom } = savedView);
+    savedView = null;
+    for (const n of nodes.values()) {
+      n.status = null;
+      n.session = null;
+      n.seen = false;
+    }
+    layout();
+  }
+  return {
+    update,
+    close,
+    clear,
+    disconnect,
+    activity,
+    cue,
+    beginReplay,
+    replay,
+    endReplay,
+  };
 })();

@@ -2,6 +2,7 @@
 
 import difflib
 import re
+import secrets
 import shutil
 from pathlib import Path
 
@@ -87,12 +88,19 @@ class Dashboard:
         self.trees = {sha: tree(self.repo, sha) for sha in args.files}
         self.playback = set(args.playback)
         self.audit = args.share_audit
+        self.timeline_prefix = secrets.token_hex(12)
+        self.timeline = getattr(args, "share_timeline", False)
         self.warnings = {}
 
     def read(self, db, route, q):
         def rows(sql):
             return [dict(r) for r in db.execute(sql)]
 
+        if route.startswith("/timeline/"):
+            from . import timeline
+
+            require(self.timeline, "Private timeline")
+            return timeline.read(db, route, q, self.timeline_prefix)
         if route == "/history":
             return metrics.history(db, int(q["days"]))
         if route == "/activity":

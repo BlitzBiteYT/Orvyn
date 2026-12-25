@@ -57,6 +57,65 @@
             ⛶
           </button>
         </div>
+        <div id="lhBar">
+          <span id="lhNotice" role="status"
+            >Live · Waiting for observations</span
+          >
+          <button
+            id="lhListToggle"
+            aria-expanded="false"
+            aria-controls="lhList"
+          >
+            Worker list
+          </button>
+          <button id="lhReplay" hidden>Session replay</button>
+          <button id="lhReturn" hidden>Return to live</button>
+        </div>
+        <div id="lhList" hidden aria-label="Worker list"></div>
+        <section id="lhPlayer" hidden aria-label="Session replay">
+          <div class="lhControls">
+            <strong>REPLAY</strong>
+            <select id="lhSessions" aria-label="Hub session"></select>
+            <button id="lhOlder">Older</button
+            ><button id="lhNewer">Newer</button>
+            <span id="lhHealth"></span>
+          </div>
+          <input
+            id="lhSeek"
+            type="range"
+            aria-label="Recorded event"
+            min="0"
+            max="0"
+            value="0"
+          />
+          <div class="lhControls">
+            <button id="lhPrev">Previous</button
+            ><button id="lhPlay">Play session</button
+            ><button id="lhNext">Next</button>
+            <select id="lhRate" aria-label="Playback speed">
+              <option value=".25">0.25×</option>
+              <option value=".5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+            </select>
+            <label
+              ><input type="checkbox" id="lhSkip" checked /> Compress waits over
+              5s</label
+            >
+            <input
+              id="lhFilter"
+              type="number"
+              min="1"
+              placeholder="Task #"
+              aria-label="Task number"
+            />
+            <button id="lhJump">Next handoff</button
+            ><button id="lhFail">Next failure</button>
+          </div>
+          <p id="lhTime"></p>
+          <p id="lhFacts"></p>
+        </section>
         <div id="lhField">
           <div id="lhWorld">
             <svg id="lhWires" aria-hidden="true"></svg>
@@ -162,6 +221,7 @@
     <script src="/xterm.js"></script>
     <script src="/pages.js"></script>
     <script src="/avatars.js"></script>
+    <script src="/timeline.js"></script>
     <script src="/living.js"></script>
     <script src="/view.js"></script>
   </body>

@@ -112,6 +112,29 @@ class Collaboration(unittest.TestCase):
             channel.send(key, {"op": "approve", "id": 1})
         self.assertEqual(len(store.tasks(self.db)), 2)
         self.assertFalse(self.db.execute("SELECT * FROM permissions").fetchall())
+        timeline = [
+            cue
+            for r in self.db.execute("SELECT cues FROM timeline ORDER BY id")
+            for cue in json.loads(r[0])
+            if cue["kind"].startswith("assistance.")
+        ]
+        self.assertEqual(
+            timeline,
+            [
+                {
+                    "kind": "assistance.ask",
+                    "task": 1,
+                    "sender": "W02",
+                    "recipient": "W03",
+                },
+                {
+                    "kind": "assistance.reply",
+                    "task": 1,
+                    "sender": "W03",
+                    "recipient": "W02",
+                },
+            ],
+        )
         self.call("revoke-inbox", task=1)
         with self.assertRaises(store.Problem):
             channel.send(key, {"op": "thread"})
