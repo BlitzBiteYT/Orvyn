@@ -1,3 +1,16 @@
+# Phase 8 development validation
+
+[Collaboration guide](collaboration.md) · Implementation at [279edb5](https://github.com/BlitzBiteYT/Orvyn/commit/279edb5f48625f253dfef441dcd70d54fb275d3f)
+
+Linux x86_64, Python 3.12.14, Git 2.56.1, tmux 3.5a and headless Chromium 156. The unmodified Phase 7 baseline passed 122 tests and skipped two. During implementation the four regression groups ran 42, 23, 39 and 29 cases. The additional paired-device test and the optional 500 MB upload test passed separately. Across 134 discovered tests, 133 passed and the real Ollama test remained unrun. The nine collaboration cases passed again after the final inbox and UI changes. Ruff lint and formatting checks and the owner JavaScript syntax check passed.
+
+- Migrated a disposable schema 8 hub from commit 3c8fd3a with a conversation and an approved task. Checked foreign keys, exported a capability-scrubbed snapshot and confirmed the previous client refused schema 9.
+- Exercised task blocking and recovery, a 390-pixel-wide owner workspace, project separation, deleted memory after restoring old rows, and worker messaging through a local socket and a simulated SSH transport with separate device keys.
+- Used real Git commits and worktrees with a controlled AI response. Checked rejection, changed target, changed reviewer, wrong PIN, an interruption after ref creation, idempotent recovery, Parallel candidate parents and Relay re-checkpointing.
+- Live AI review, a production SSH host, protected-branch landing and physical Termux behavior still need field verification. No live model was provisioned for the Ollama test.
+
+Reproduce the regular checks with `python -m unittest discover -v`, `ruff check orvyn tests`, `ruff format --check orvyn tests` and `node --check orvyn/web/owner.js`. Use `ORVYN_LARGE_UPLOAD=1` for the large disk test. Only set `ORVYN_TEST_MODEL` for a provisioned offline model.
+
 # Living Hub validation
 
 - Linux x86_64, headless Chromium, Python 3.12 and tmux. All 106 existing tests passed across four test groups, including the local Ollama check with smollm2:135m. The additional Living Hub browser test passed separately. After UI fixes, all six tests in `python -m unittest tests.test_living tests.test_dashboard -v` passed.
