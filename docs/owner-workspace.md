@@ -1,5 +1,7 @@
 # Owner workspace
 
+See [Develop](develop.md) for private project drafts, the Linux runner, preview annotations and recovery.
+
 See [Phase 8 collaboration](collaboration.md) for specialist profiles, recommendations, questions, memory and conflict review.
 
 ## Install the branch

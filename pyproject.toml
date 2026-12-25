@@ -23,3 +23,4 @@ packages = ["orvyn", "orvyn.web"]
 
 [project.optional-dependencies]
 backup = ["cryptography>=42"]
+preview = ["playwright>=1.50,<2"]

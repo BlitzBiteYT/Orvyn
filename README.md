@@ -2,7 +2,9 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 9 · Living Hub 2.0 · Python 3.10+ · MIT**
+**Phase 10 · Built-in Development Environment · Python 3.10+ · MIT**
+
+[Develop](docs/develop.md) opens verified project revisions in the private owner workspace. Edit drafts, preview a page, annotate an element for Manager Chat, compare screenshots, run tests and restore checkpoints. Project execution requires a supported Linux sandbox.
 
 [Session replay and screen permissions](docs/dashboard.md#session-replay) · [Phase 8 setup and walkthrough](docs/collaboration.md) · [Owner workspace](docs/owner-workspace.md)
 
@@ -30,7 +32,7 @@ Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private sta
 
 Run `orvyn watch --share-timeline` to follow recorded handoffs in Living Hub. Add `--status-only` for a screen-free viewer. The timeline shares the timing and participants of task exchanges. Keep the link private.
 
-This branch migrates to **schema 10**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
+This branch migrates to **schema 11**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
 ## Operations
 

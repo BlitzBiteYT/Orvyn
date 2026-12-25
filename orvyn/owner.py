@@ -122,6 +122,8 @@ class Session:
         self.cancel = threading.Event()
         self.busy = threading.Lock()
         self.attempts = 0
+        self.jobs = {}
+        self.dev_lock = threading.Lock()
 
     def auth(self, headers, action):
         with self.lock:
@@ -186,6 +188,17 @@ class Session:
                 "Approval expired. Review again.",
             )
 
+        if data["id"] == "develop":
+            from . import develop
+
+            payload = data["payload"]
+            require(
+                develop.digest(develop.encode(payload).encode()) == data["digest"],
+                "Changed action.",
+            )
+            with self.dev_lock:
+                authorized()
+                return develop.service(db, self, payload, authorized, True)
         if isinstance(data["id"], str) and data["id"].startswith("apply-"):
             from .resolutions import perform
 
@@ -203,6 +216,35 @@ class Session:
 
 def api(db, s, a, d):
     n = d.get("id")
+    if a == "develop":
+        from . import develop
+
+        lease = config(db)["lease"]
+
+        def authorize():
+            require(
+                s.connected
+                and time.monotonic() < s.expires
+                and config(db)["lease"] == lease,
+                "Session expired.",
+            )
+            access.local(db, SimpleNamespace(command="workspace"))
+
+        authorize()
+        if d.get("op") in ("poll", "input", "close"):
+            return develop.service(db, s, d, authorize)
+        with s.dev_lock:
+            return develop.service(db, s, d, authorize)
+    if a == "challenge" and n == "develop":
+        from . import develop
+
+        require(d["payload"]["op"] in develop.SENSITIVE, "Invalid action.")
+        digest = develop.digest(develop.encode(d["payload"]).encode())
+        with s.lock:
+            nonce = secrets.token_urlsafe(24)
+            s.lease = config(db)["lease"]
+            s.challenge = (n, digest, nonce, time.monotonic())
+        return {"nonce": nonce, "digest": digest}
     if a == "state":
         return state(db, n)
     if a == "conversation":
@@ -320,6 +362,10 @@ def server(port=0, pin=None):
                 "/owner.js",
                 "/owner.css",
                 "/avatars.js",
+                "/develop.js",
+                "/develop.css",
+                "/xterm.js",
+                "/xterm.css",
             ):
                 return self.reply(status=404)
             file = Path(__file__).with_name("web") / (
@@ -353,13 +399,17 @@ def server(port=0, pin=None):
                 login = session.auth(self.headers, a)
                 size = int(self.headers["Content-Length"])
                 require(
-                    0 <= size <= attachments.CHUNK
+                    0
+                    <= size
+                    <= (7 * attachments.CHUNK if a == "develop" else attachments.CHUNK)
                     and "Transfer-Encoding" not in self.headers,
                     "Request too large.",
                 )
                 raw = self.rfile.read(size)
                 require(len(raw) == size, "Truncated request.")
                 if a == "logout":
+                    for job in list(session.jobs.values()):
+                        job.stop()
                     self.reply()
                     self.send_data({"result": None})
                     return
@@ -442,7 +492,19 @@ def server(port=0, pin=None):
                     }
                 )
 
-    http = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class OwnerServer(ThreadingHTTPServer):
+        def server_close(self):
+            session.expires = 0
+            session.cancel.set()
+            jobs = list(session.jobs.values())
+            for job in jobs:
+                job.stop("interrupted")
+            deadline = time.monotonic() + 3
+            for job in jobs:
+                job.done.wait(max(0, deadline - time.monotonic()))
+            super().server_close()
+
+    http = OwnerServer(("127.0.0.1", port), Handler)
     http.link = f"http://127.0.0.1:{http.server_port}/#{session.token}"
     return http
 

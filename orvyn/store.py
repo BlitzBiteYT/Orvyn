@@ -114,8 +114,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 10, "This database requires a newer Orvyn.")
-    if version < 10:
+    require(version <= 11, "This database requires a newer Orvyn.")
+    if version < 11:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -262,6 +262,7 @@ def serve(db):
             )
             if hold:
                 hold_recovery(db)
+            db.execute("UPDATE dev_runs SET state='interrupted' WHERE state='running'")
             db.execute("UPDATE notices SET state='unknown' WHERE state='sending'")
             from .knowledge import reconcile
 

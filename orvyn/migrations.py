@@ -1,4 +1,4 @@
-"""Schemas 3–10. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–11. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -141,6 +141,10 @@ def migrate(db, shared):
             for statement in SCHEMA10.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=10")
+        if version < 11:
+            for statement in SCHEMA11.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=11")
         db.commit()
     except BaseException:
         db.rollback()
@@ -281,4 +285,15 @@ CREATE INDEX IF NOT EXISTS timeline_success ON timeline(success) WHERE success I
 CREATE TABLE IF NOT EXISTS timeline_meta(
  id INTEGER PRIMARY KEY CHECK(id=1), project TEXT NOT NULL, bytes INTEGER DEFAULT 0);
 INSERT OR IGNORE INTO timeline_meta(id,project) VALUES(1,lower(hex(randomblob(16))));
+"""
+
+SCHEMA11 = """
+CREATE TABLE IF NOT EXISTS dev_blobs(hash TEXT PRIMARY KEY, body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS dev_revisions(id INTEGER PRIMARY KEY, parent INTEGER, source TEXT NOT NULL,
+ tree TEXT NOT NULL, digest TEXT NOT NULL, kind TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS dev_profiles(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, argv TEXT NOT NULL, digest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dev_runs(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, profile INTEGER,
+ kind TEXT NOT NULL, state TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
+ elapsed REAL, code INTEGER, output TEXT, environment TEXT);
+CREATE TABLE IF NOT EXISTS dev_publications(revision INTEGER PRIMARY KEY, branch TEXT UNIQUE, sha TEXT, state TEXT);
 """

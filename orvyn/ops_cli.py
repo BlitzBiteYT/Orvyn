@@ -87,9 +87,13 @@ def options(add):
     s = sub("backup", "Encrypted snapshot policy and delivery history")
     s.add_parser("keygen")
     s.add_parser("list")
-    s.add_parser("run").add_argument(
-        "--reason", choices=("manual", "pre-update"), default="manual"
+    p = s.add_parser("run")
+    p.add_argument(
+        "--private",
+        action="store_true",
+        help="Include owner drafts in a local-only encrypted snapshot under ORVYN_HOME/updates",
     )
+    p.add_argument("--reason", choices=("manual", "pre-update"), default="manual")
     s.add_parser("completion").add_argument("enable", choices=("on", "off"))
     s.add_parser("remove").add_argument("name")
     p = s.add_parser("add")

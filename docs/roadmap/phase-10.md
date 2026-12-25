@@ -1,6 +1,6 @@
 # Phase 10 — Built-in Development Environment
 
-**Proposed** · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
+[Owner guide](../develop.md) · [Implementation plan](phase-10-master-plan.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
 
 Let an owner inspect a worker’s change, try it in a preview and send targeted feedback from the same workspace.
 

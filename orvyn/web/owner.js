@@ -26,6 +26,7 @@ const tabs = [
     "Files",
     "Approvals",
     "Collaboration",
+    "Develop",
   ],
   ids = ["W01", "W02", "W03", "W04", "M01", "R01"],
   name = (s) => avatars.shapes[ids.indexOf(s)],
@@ -141,7 +142,9 @@ function render() {
   ].filter(Boolean);
   app.innerHTML = `<header><div class="logo">Orvyn</div>${tag("OWNER")}<nav>${tabs.map((t) => btn("nav", t, t, tab === t ? "active" : "")).join("")}</nav><div class="row">${btn("stop", "■ Stop all")}${btn("logout", "Sign out", "", "bare")}</div></header>
  <main>${holds.length ? `<div class="notice">${esc(holds.join(" / "))}</div>` : ""}<div class="between top"><div><div class="eyebrow">${esc(D.project)} &nbsp; / &nbsp; ${esc(D.target)} &nbsp; / &nbsp; ${D.mode} ${D.offline ? " · Offline" : ""}</div><h1>${tab}</h1></div><div class="row">${tab === "Manager Chat" ? btn("new", "＋ New chat", "", "primary") + btn("draft", "Write plan") : tab === "Worker Models" ? btn("refresh", "Refresh models") + btn("all", "Apply to workers") : tab === "Files" ? btn("upload", "＋ Upload files", "", "primary") : tab === "Team Presets" ? btn("savePreset", "＋ Save current team", "", "primary") : btn("reload", "↻ Refresh queue")}</div></div>
- ${[chat, models, presets, files, approvals, collaboration][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+ ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>'][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+  if (tab === "Develop")
+    import("./develop.js").then((m) => m.mount()).catch(fail);
   $("#picker").onchange = (e) => upload(e.target.files).catch(fail);
   if ($("#thread")) $("#thread").scrollTop = $("#thread").scrollHeight;
 }
@@ -403,9 +406,11 @@ function bindHold(r) {
     if (!e.isTrusted || e.repeat || attempt) return;
     if (e.pointerId !== undefined) hold.setPointerCapture(e.pointerId);
     const marker = (attempt = {});
-    const data = { id: r.id, digest: r.digest };
+    const data = { id: r.id, digest: r.digest, payload: r.payload };
     try {
-      const nonce = await api("challenge", data);
+      const challenge = await api("challenge", data);
+      if (r.payload) data.digest = challenge.digest;
+      const nonce = r.payload ? challenge.nonce : challenge;
       if (attempt !== marker || !modal.open) return;
       hold.classList.add("holding");
       timer = setTimeout(async () => {
@@ -418,12 +423,13 @@ function bindHold(r) {
           return;
         hold.disabled = true;
         try {
-          await api("approve", {
+          const result = await api("approve", {
             ...data,
             nonce,
             pin: pin ? $("#pin").value : "",
           });
           closeDialog();
+          if (r.done) return await r.done(result);
           await reload();
           notice(
             typeof r.id === "string"

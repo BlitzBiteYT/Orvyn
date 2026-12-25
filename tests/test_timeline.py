@@ -120,7 +120,7 @@ class Timeline(unittest.TestCase):
             "DROP TABLE timeline; DROP TABLE timeline_meta; PRAGMA user_version=9;"
         )
         migrations.migrate(db, store.SHARED_SCHEMA)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
         self.assertFalse(db.execute("SELECT * FROM timeline").fetchall())
         self.p.boot()
         self.assertEqual(

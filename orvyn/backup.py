@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 10
+        db.execute("PRAGMA user_version").fetchone()[0] == 11
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -101,6 +101,22 @@ def verify(db):
         "Unexpected database trigger.",
     )
     config(db)
+    from . import develop
+
+    for key, body in db.execute("SELECT hash,body FROM dev_blobs"):
+        require(develop.digest(body) == key, "Damaged owner content.")
+    for text, key in db.execute("SELECT tree,digest FROM dev_revisions"):
+        require(develop.digest(text.encode()) == key, "Damaged owner revision.")
+        tree = json.loads(text)
+        develop.validate(tree)
+        for mode, oid in tree.values():
+            require(
+                mode in ("100644", "100755")
+                and db.execute(
+                    "SELECT 1 FROM dev_blobs WHERE hash=?", (oid,)
+                ).fetchone(),
+                "Incomplete owner content.",
+            )
     require(
         db.execute("SELECT 1 FROM timeline_meta WHERE id=1 AND bytes=0").fetchone()
         and not db.execute("SELECT 1 FROM timeline").fetchone(),
@@ -125,7 +141,7 @@ def verify(db):
     )
 
 
-def export(db, path):
+def export(db, path, *, private=False):
     with closing(sqlite3.connect(path)) as copy:
         db.backup(copy, pages=128)
         from .knowledge import reconcile
@@ -133,6 +149,18 @@ def export(db, path):
         reconcile(copy)
         copy.commit()
         copy.execute("PRAGMA secure_delete=ON")
+        # Restoring a snapshot never grants command execution.
+        copy.execute("DELETE FROM dev_profiles")
+        copy.execute("UPDATE dev_runs SET profile=NULL")
+        if not private:
+            for table in (
+                "dev_blobs",
+                "dev_revisions",
+                "dev_runs",
+                "dev_publications",
+            ):
+                copy.execute(f"DELETE FROM {table}")
+        copy.execute("UPDATE dev_runs SET state='interrupted' WHERE state='running'")
         # Keep seat and workflow history, revoke all logins and outstanding capabilities.
         copy.executescript("""
           UPDATE hub SET lease=NULL;
@@ -268,7 +296,7 @@ def snapshot(db, automatic=False, reason="manual", *, private=False):
             aes = cipher()
             nonce = secrets.token_bytes(12)
             plain = Path(folder) / "snapshot"
-            export(db, plain)
+            export(db, plain, private=private)
             require(
                 plain.stat().st_size <= LIMIT, "Database exceeds portable backup limit."
             )
@@ -352,13 +380,14 @@ def restore(a):
                 7,
                 8,
                 9,
+                10,
             ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
                     db.execute("PRAGMA user_version").fetchone()[0]
-                    in ((5,) if header == LEGACY else (6, 7, 8, 9)),
+                    in ((5,) if header == LEGACY else (6, 7, 8, 9, 10)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)
@@ -384,7 +413,7 @@ def restore(a):
 
 def command(db, a):
     if a.action == "run":
-        return snapshot(db, reason=a.reason)
+        return snapshot(db, reason=a.reason, private=getattr(a, "private", False))
     if a.action == "list":
         return json.dumps(
             {

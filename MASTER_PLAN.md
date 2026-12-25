@@ -8,7 +8,7 @@
 
 ## Proposed roadmap
 
-Phase 8 implements Intelligent Collaboration. See its [detailed plan](docs/roadmap/phase-8-master-plan.md) and [release audit](docs/phase-8-audit.md). Phase 9 adds [Living Hub session replay](docs/dashboard.md#session-replay). See the [implementation plan](docs/roadmap/phase-9-master-plan.md) and [pre-merge audit](docs/phase-9-audit.md). The later plans describe future work. Their acceptance checks are targets for implementation.
+Phase 8 implements Intelligent Collaboration. See its [detailed plan](docs/roadmap/phase-8-master-plan.md) and [release audit](docs/phase-8-audit.md). Phase 9 adds [Living Hub session replay](docs/dashboard.md#session-replay). See the [implementation plan](docs/roadmap/phase-9-master-plan.md) and [pre-merge audit](docs/phase-9-audit.md). Phase 10 adds the [private development environment](docs/develop.md). See the [implementation plan](docs/roadmap/phase-10-master-plan.md). Later phases describe future work. Their acceptance checks are targets for implementation.
 
 | Phase | Plan | Owner outcome |
 | --- | --- | --- |

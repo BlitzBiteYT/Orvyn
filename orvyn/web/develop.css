@@ -1,0 +1,183 @@
+#develop {
+  --accent: #96e9cd;
+  min-width: 0;
+}
+#develop .workbar,
+#develop .row {
+  gap: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+#develop .workbar {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  margin-bottom: 14px;
+}
+#develop .workbar strong,
+.dev-sha {
+  color: var(--accent);
+  font: 14px monospace;
+}
+#develop .workbar strong {
+  margin-right: auto;
+}
+#develop button {
+  padding: 7px 12px;
+}
+#develop .dev-grid {
+  display: grid;
+  grid-template-columns: minmax(190px, 24%) minmax(0, 1fr);
+  gap: 14px;
+}
+#develop .pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+#develop article,
+#develop aside,
+#develop section,
+#develop figure {
+  min-width: 0;
+  margin: 0;
+}
+#develop aside {
+  max-height: 70vh;
+  overflow: auto;
+}
+#develop aside button {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  display: block;
+  width: 100%;
+  overflow-wrap: anywhere;
+  font: 13px/1.6 monospace;
+}
+#develop aside button:hover,
+#develop aside button.chosen {
+  background: #19312b;
+  color: var(--accent);
+}
+#develop .editor {
+  display: flex;
+  min-height: 50vh;
+  background: #0b0c0e;
+  border: 1px solid #303235;
+  border-radius: 8px;
+  overflow: hidden;
+}
+#develop .editor pre,
+#develop .editor textarea {
+  padding: 12px;
+  white-space: pre;
+  overflow: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  font: 14px/22px monospace;
+  tab-size: 4;
+  min-height: 52vh;
+  height: 52vh;
+  resize: none;
+}
+#develop .editor pre {
+  flex: none;
+  text-align: right;
+  overflow: hidden;
+  color: #858993;
+  background: #141618;
+}
+#develop .editor textarea {
+  width: 100%;
+  color: #d8f2ea;
+  background: transparent;
+}
+#develop .history {
+  border-left: 2px solid #3d685d;
+  padding: 0 0 18px 16px;
+  margin-left: 8px;
+  overflow-wrap: anywhere;
+}
+#develop .history::before {
+  content: "●";
+  color: var(--accent);
+  float: left;
+  margin-left: -23px;
+  background: var(--panel);
+}
+.dev-log,
+.dev-diff {
+  max-height: 46vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.6 monospace;
+  background: #090b0c;
+  padding: 12px;
+}
+.dev-diff b {
+  color: #99eac8;
+}
+.dev-diff i {
+  font-style: normal;
+  color: #ff9f9f;
+}
+#develop img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid #343434;
+  margin: 10px auto;
+}
+#develop img.inspect {
+  cursor: crosshair;
+  outline: 2px solid var(--accent);
+}
+#develop .stack {
+  gap: 12px;
+}
+#develop input[type="number"] {
+  width: 95px;
+}
+#develop .term {
+  overflow: auto;
+  border: 1px solid var(--line);
+  padding: 8px;
+  background: #000;
+}
+#develop .term textarea {
+  min-height: 0;
+  padding: 0;
+}
+#develop details {
+  overflow-wrap: anywhere;
+}
+#develop small {
+  overflow-wrap: anywhere;
+}
+#develop .zoom {
+  overflow: auto;
+  max-height: 65vh;
+}
+#develop .zoom.full img {
+  max-width: none;
+}
+@media (max-width: 740px) {
+  #develop .dev-grid,
+  #develop .pair {
+    grid-template-columns: 100%;
+  }
+  #develop aside {
+    max-height: 25vh;
+  }
+  #develop .panel {
+    padding: 11px;
+  }
+  #develop .workbar strong {
+    width: 100%;
+  }
+}
+#develop img[hidden] {
+  display: none;
+}

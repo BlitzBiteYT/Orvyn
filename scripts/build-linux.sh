@@ -28,7 +28,7 @@ for name in ("LGPL-2.1", "GPL-3"):
         shutil.copy(path, notices / name)
 PY
 python -m PyInstaller --clean --noconfirm --onefile --name orvyn-linux-x86_64 \
-  --paths . --specpath build --add-data "$PWD/orvyn/web:orvyn/web" \
+  --paths . --specpath build --add-data "$PWD/orvyn/devchild.py:orvyn" --add-data "$PWD/orvyn/web:orvyn/web" \
   --add-data "$PWD/LICENSE:." --add-data "$PWD/build/notices:notices" scripts/standalone.py
 dist/orvyn-linux-x86_64 --version
 dist/orvyn-linux-x86_64 doctor
