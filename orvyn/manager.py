@@ -322,7 +322,10 @@ def ask(
             instruction += (
                 "Review risks, test coverage and dependencies. Do not make changes."
             )
+        from .connect.library import assigned
+
         info = {
+            "reviewed_skill_guidance_only": assigned(db, "M01"),
             "mode": cfg["mode"],
             "target": cfg["target"],
             "sources": sources,

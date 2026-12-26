@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 13
+        db.execute("PRAGMA user_version").fetchone()[0] == 14
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -125,6 +125,11 @@ def verify(db):
     require(
         not db.execute("""SELECT 1 FROM devices
         UNION ALL SELECT 1 FROM inbox_keys
+        UNION ALL SELECT 1 FROM cx_accounts
+        UNION ALL SELECT 1 FROM cx_grants
+        UNION ALL SELECT 1 FROM cx_assign
+        UNION ALL SELECT 1 FROM cx_rules WHERE enabled
+        UNION ALL SELECT 1 FROM cx_drafts
         UNION ALL SELECT 1 FROM plugins
         UNION ALL SELECT 1 FROM members WHERE binding IS NOT NULL OR fingerprint IS NOT NULL OR joined IS NOT NULL
         UNION ALL SELECT 1 FROM offers WHERE binding IS NOT NULL OR state='pending'
@@ -176,6 +181,15 @@ def export(db, path, *, private=False):
           DELETE FROM samples;
           DELETE FROM devices;
           DELETE FROM inbox_keys;
+          DELETE FROM settings WHERE name='cx_transfer' OR name GLOB 'cx_inventory_*';
+          DELETE FROM cx_grants;
+          DELETE FROM cx_accounts;
+          DELETE FROM cx_assign;
+          DELETE FROM cx_drafts;
+          UPDATE cx_rules SET enabled=0;
+          UPDATE cx_team SET generation=generation+1,revision=revision+1;
+          UPDATE cx_ops SET state='cancelled',reference=NULL WHERE state='queued';
+          UPDATE cx_ops SET state='unknown' WHERE state='sending';
           DELETE FROM plugins;
           DELETE FROM settings WHERE name='unlock' OR name LIKE 'file_%' OR name LIKE 'scope_%';
           UPDATE schedules SET enabled=0 WHERE via='ssh';

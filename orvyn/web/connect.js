@@ -1,0 +1,730 @@
+"use strict";
+let cx,
+  cxTab = "Discover",
+  cxQuery = "",
+  cxDraft,
+  cxAttachment,
+  cxRequest = 0;
+const cxTabs = [
+  "Discover",
+  "Installed",
+  "Skills",
+  "Connections",
+  "Automations",
+  "Activity",
+];
+const cxBtn = (op, title, v = "", cls = "") => btn("cx-" + op, title, v, cls);
+const cxJson = (x) =>
+  '<pre class="cx-review">' +
+  esc(typeof x === "string" ? x : JSON.stringify(x, null, 2)) +
+  "</pre>";
+const cxTime = (s) => new Date(s * 1000).toLocaleString();
+const cxTools = {
+  GitHub: "github",
+  GitLab: "gitlab",
+  Vercel: "vercel",
+  Sentry: "sentry",
+  Linear: "linear",
+  Notion: "notion",
+  Figma: "figma",
+  Gmail: "gmail",
+  Outlook: "outlook",
+  Dropbox: "dropbox",
+  Supabase: "supabase",
+  "Google Drive": "drive",
+  "Google Docs": "drive",
+  "Google Sheets": "drive",
+  "Google Slides": "drive",
+  MCP: "mcp",
+  REST: "rest",
+  Discord: "discord",
+  Telegram: "telegram",
+  Slack: "slack",
+};
+function cxCard(name, category, detail, actions = "") {
+  const icon = name
+    .split(/[ /]+/)
+    .map((s) => s[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+  return `<article class="panel cx-card"><div class="cx-title"><div class="cx-initial" aria-hidden="true">${esc(icon)}</div><div><small>${esc(category)}</small><h3>${esc(name)}</h3></div></div><p>${esc(detail)}</p><div class="row">${actions}</div></article>`;
+}
+async function cxLoad() {
+  const ticket = ++cxRequest,
+    state = await api("connect", { op: "overview" });
+  if (ticket !== cxRequest || !$("#cx") || !D) return;
+  cx = state;
+  $("#cx").innerHTML =
+    `<div class="between"><div class="row">${tag(cx.team.name)}${tag(cx.accounts.length + " accounts")}${tag(cx.assignments.length + " assignments")}</div>${cxBtn("team", "Team settings")}</div>
+ <div class="cx-bar">${cxTabs.map((t) => cxBtn("tab", t, t, t === cxTab ? "active" : "")).join("")}</div>
+ <div class="row"><input type="search" id="cx-search" aria-label="Search Connect" placeholder="Search this section…" value="${esc(cxQuery)}">${cxBtn("add", "＋ Add custom")}</div>
+ <section class="stack" id="cx-view"></section>`;
+  $("#cx-search").oninput = (e) => {
+    cxQuery = e.target.value;
+    cxView();
+  };
+  cxView();
+}
+function cxView() {
+  const list = [],
+    matches = (...s) =>
+      s.join(" ").toLowerCase().includes(cxQuery.toLowerCase());
+  let lead = "";
+  if (cxTab === "Discover") {
+    lead =
+      "<h2>Explore integrations</h2><small>Provider previews require owner setup. Fixture tests use simulated providers. Planned services are unavailable.</small>";
+    for (const [cat, names] of Object.entries(cx.catalog))
+      for (const name of names) {
+        const adapter = cxTools[name];
+        if (!matches(name, cat)) continue;
+        const detail = adapter
+          ? cx.offline
+            ? "Unavailable offline"
+            : (["github", "drive", "mcp", "discord", "rest"].includes(adapter)
+                ? "Fixture tested · "
+                : "Preview · ") + cx.tools[adapter].join(" · ")
+          : ["Ollama", "OpenAI"].includes(name)
+            ? "Existing provider settings in Worker Models"
+            : "Planned";
+        list.push(
+          cxCard(
+            name,
+            cat,
+            detail,
+            adapter && !cx.offline
+              ? cxBtn("setup", "Connect account", adapter)
+              : "",
+          ),
+        );
+      }
+  } else if (cxTab === "Skills") {
+    lead =
+      '<div class="between"><h2>Skill library</h2>' +
+      cxBtn("create", "Create skill", "", "primary") +
+      "</div>";
+    for (const s of cx.skills)
+      if (matches(s.name, s.id, s.instructions)) {
+        const workers = cx.assignments
+          .filter((a) => a.digest === s.digest)
+          .map((a) => a.worker);
+        list.push(
+          cxCard(
+            s.name,
+            (s.builtin ? "Orvyn" : "Local") + " · " + s.version,
+            s.instructions +
+              " " +
+              (workers.length ? "Assigned to " + workers.join(", ") : ""),
+            cxBtn("skill", "Review skill", s.digest) +
+              cxBtn("insert", "Use in chat", s.digest),
+          ),
+        );
+      }
+  } else if (cxTab === "Installed") {
+    lead =
+      "<h2>Local packages</h2><small>Verify publisher and permissions before activating a version.</small>";
+    for (const p of cx.plugins)
+      if (matches(p.name))
+        list.push(
+          cxCard(
+            p.name,
+            "Plugin · " + (p.enabled ? "Enabled" : "Disabled"),
+            p.digest,
+            p.enabled ? cxBtn("disable", "Disable", p.name) : "",
+          ),
+        );
+    for (const p of cx.versions)
+      if (matches(p.name, p.kind))
+        list.push(
+          cxCard(
+            p.name,
+            p.kind + " · " + cxTime(p.created),
+            p.digest.slice(0, 16),
+            cxBtn("package", "Inspect version", p.digest),
+          ),
+        );
+  } else if (cxTab === "Connections") {
+    lead =
+      '<div class="between"><h2>Connected accounts</h2>' +
+      cxBtn("tab", "Find a service", "Discover") +
+      "</div><small>Each account starts with all tools disabled. Revocation removes local access. Remove upstream consent in the provider settings.</small>";
+    for (const a of cx.accounts)
+      if (matches(a.alias, a.provider, a.resource))
+        list.push(
+          cxCard(
+            a.alias,
+            a.provider + " · " + a.fingerprint,
+            a.resource + " · Last verified " + cxTime(a.verified),
+            cxBtn("manage", "Manage", a.alias) +
+              cxBtn("test", "Test", a.alias) +
+              cxBtn("revoke", "Revoke", a.alias),
+          ),
+        );
+  } else if (cxTab === "Automations") {
+    lead =
+      '<div class="between"><h2>Draft workflows</h2>' +
+      cxBtn("rule", "New automation", "", "primary") +
+      "</div><small>Rules create private drafts. Publishing and dispatch require separate owner approval.</small>";
+    for (const r of cx.rules)
+      if (matches(r.name, r.body.trigger))
+        list.push(
+          cxCard(
+            r.name,
+            r.enabled && r.body.expires > Date.now() / 1000
+              ? "Enabled"
+              : "Inactive",
+            r.body.trigger +
+              " → " +
+              cx.skills.find((s) => s.digest === r.body.skill)?.name +
+              " → Draft · " +
+              r.used +
+              "/" +
+              r.body.limit +
+              " · Expires " +
+              cxTime(r.body.expires),
+            cxBtn("rule", "Edit", r.name) +
+              cxBtn(
+                r.enabled ? "pause" : "enable",
+                r.enabled ? "Pause" : "Enable",
+                r.name,
+              ),
+          ),
+        );
+  } else {
+    lead = "<h2>Drafts and activity</h2>";
+    for (const d of cx.drafts)
+      if (matches(d.alias, d.id))
+        list.push(
+          cxCard(
+            d.alias || "Automation",
+            "Private draft",
+            cxTime(d.updated) + " · " + d.revision,
+            cxBtn("draft", "Review draft", d.id) +
+              cxBtn("discard", "Discard", d.id),
+          ),
+        );
+    for (const r of cx.operations)
+      if (matches(r.tool, r.state, r.alias))
+        list.push(
+          cxCard(
+            r.tool,
+            r.state,
+            r.alias + " · " + cxTime(r.created) + " · " + (r.reference || r.id),
+            r.state === "unknown"
+              ? cxBtn("resolve", "Record evidence", r.id)
+              : "",
+          ),
+        );
+    for (const r of cx.history)
+      if (matches(r.action, r.actor, r.subject))
+        list.push(
+          cxCard(
+            r.action,
+            r.actor || "Owner",
+            r.subject + " · " + cxTime(r.created),
+          ),
+        );
+  }
+  $("#cx-view").innerHTML =
+    lead +
+    '<div class="cx-grid">' +
+    (list.join("") || '<p class="muted">No matching items yet.</p>') +
+    "</div>";
+}
+function cxDialog(title, body) {
+  if (modal.open) closeDialog();
+  popup(
+    title,
+    body + '<div class="row">' + cxBtn("stop", "■ Stop all") + "</div>",
+  );
+}
+function cxReview(payload, extra = "") {
+  payload.revision = cx.team.revision;
+  const account = cx.accounts.find(
+    (a) => a.alias === (payload.alias || payload.name),
+  );
+  cxDialog(
+    "Review · " + payload.op,
+    (account ? cxJson(account) : "") +
+      (payload.tool === "drive.document.append"
+        ? "<p>Append to the end of the first tab. All readers of this document can see the new text. Paste the full drive.document.inspect result into target before approval.</p>"
+        : "") +
+      extra +
+      cxJson(payload) +
+      (pin ? field("pin", "Approval PIN", "", "password") : "") +
+      '<button id="hold" class="primary">Hold 2 seconds to approve</button>',
+  );
+  bindHold({
+    id: "connect",
+    payload,
+    done: async (result) => {
+      if (!D) return;
+      if (result.proposal) {
+        tab = "Approvals";
+        await reload();
+        notice("Review proposal " + result.proposal);
+        return;
+      }
+      if (payload.tool === "github.package.read" && result.raw) {
+        return cxReview({ op: "install", raw: result.raw }, cxJson(result));
+      }
+      if (result.draft) cxTab = "Activity";
+      await cxLoad();
+      if (["test", "invoke"].includes(payload.op))
+        cxDialog(
+          "Result",
+          cxJson(result) +
+            (result.draft
+              ? cxBtn("draft", "Review saved draft", result.draft)
+              : ""),
+        );
+      else notice("Saved · " + result.action);
+    },
+  });
+}
+function cxShortcut(text) {
+  const m = text.match(
+    /^(?:@(github|drive|discord|notion)|\/(plugins|skill|connect)(?: ([\w.-]+))?)$/i,
+  );
+  if (!m) return false;
+  typing = "";
+  cxQuery = (m[1] || m[3] || "").replaceAll("-", " ");
+  cxTab =
+    m[2] === "skill" ? "Skills" : m[2] === "plugins" ? "Installed" : "Discover";
+  tab = "Connect";
+  render();
+  return true;
+}
+function cxCopy(text) {
+  if (modal.open) closeDialog();
+  typing += (typing ? "\n\n" : "") + text;
+  tab = "Manager Chat";
+  render();
+  $("#text").focus();
+}
+async function cxAction(op, v) {
+  const val = (id) => $("#cx-" + id).value.trim();
+  if (op === "stop") {
+    closeDialog();
+    return act($('header [data-do="stop"]'));
+  }
+  if (op === "open") {
+    cxDialog(
+      "Choose tools",
+      '<div class="stack">' +
+        cxBtn("tab", "Connect an app", "Discover") +
+        cxBtn("tab", "Browse GitHub and Drive resources", "Connections") +
+        cxBtn("tab", "Choose a skill", "Skills") +
+        cxBtn("tab", "Review imported drafts", "Activity") +
+        cxBtn("tab", "Create automation", "Automations") +
+        "</div>",
+    );
+    return;
+  }
+  if (op === "tab") {
+    if (modal.open) closeDialog();
+    cxTab = v;
+    cxQuery = "";
+    tab = "Connect";
+    render();
+    return;
+  }
+  if (op === "setup") {
+    const resource = {
+      github: "OWNER/REPO",
+      gitlab: "PROJECT_ID",
+      vercel: "PROJECT_ID",
+      sentry: "ISSUE_ID",
+      linear: "ISSUE_ID",
+      notion: "PAGE_ID",
+      figma: "FILE_KEY",
+      gmail: "MESSAGE_ID",
+      outlook: "MESSAGE_ID",
+      dropbox: "FILE_ID",
+      supabase: "PROJECT_ID",
+      drive: "FILE_ID",
+      discord: "CHANNEL_ID",
+      telegram: "CHAT_ID",
+      slack: "CHANNEL_ID",
+      mcp: "https://example.com/mcp",
+      rest: "https://example.com/data",
+    }[v];
+    cxDialog(
+      "Connect · " + v,
+      "<p>Run this command in your private hub terminal. Replace the resource and choose a unique alias. Return to Connections after sign-in. Reloading the browser signs you out.</p>" +
+        cxJson(
+          "orvyn connect add " + v + " --alias work --resource " + resource,
+        ) +
+        (["drive", "github"].includes(v)
+          ? "<p>For browser sign-in add <code>--client-id CLIENT_ID</code>. Google OAuth permits Drive-wide reads. The hub limits this connection to one selected file.</p>"
+          : "") +
+        "<small>Install the connect extra. Set ORVYN_CONNECT_KEY to a private path outside the project and state directory. Run orvyn connect keygen once. Enter credentials only at the hidden terminal prompt.</small>",
+    );
+    return;
+  }
+  if (op === "manage") {
+    const a = cx.accounts.find((a) => a.alias === v);
+    cxDialog(
+      "Manage " + v,
+      cxJson(a) +
+        cxJson(cx.grants.filter((g) => g.alias === v)) +
+        "<small>Renew from the terminal with orvyn connect renew " +
+        esc(v) +
+        ". Renewal clears grants. Automate allows only fixed, redacted notices on enabled rules.</small>" +
+        select("cx-worker", "Worker", cx.workers, "M01") +
+        select(
+          "cx-tool",
+          "Tool",
+          [
+            ...cx.tools[a.provider],
+            ...Object.keys(cx.inventory[v] || {}).map(
+              (name) => "mcp.call." + name,
+            ),
+          ],
+          "",
+        ) +
+        select(
+          "cx-level",
+          "Access",
+          ["disabled", "read", "ask", "automate"],
+          "disabled",
+        ) +
+        cxBtn("grant", "Review access", v) +
+        area("cx-args", "Tool input · JSON", "{}") +
+        cxBtn("invoke", "Review request", v),
+    );
+    const update = () => {
+      $("#cx-args").value = JSON.stringify(
+        {
+          "drive.document.append": { target: {}, text: "" },
+          "github.issue.read": { number: 1 },
+          "github.package.read": { commit: "", path: "SKILL.md" },
+          "gitlab.issue.read": { number: 1 },
+          "github.issues.list": { state: "open", page: 1 },
+          "github.pull.create": {
+            head: "",
+            head_sha: "",
+            base: "main",
+            base_sha: "",
+            title: "",
+            body: "",
+          },
+        }[val("tool")] || (cx.writes.includes(val("tool")) ? { text: "" } : {}),
+        null,
+        2,
+      );
+    };
+    $("#cx-tool").onchange = update;
+    update();
+    return;
+  }
+  if (op === "grant")
+    return cxReview({
+      op,
+      name: v,
+      tool: val("tool"),
+      worker: val("worker"),
+      level: val("level"),
+    });
+  if (op === "invoke")
+    return cxReview({
+      op,
+      alias: v,
+      tool: val("tool"),
+      worker: val("worker"),
+      args: JSON.parse(val("args")),
+    });
+  if (op === "test") return cxReview({ op, alias: v, worker: "M01" });
+  if (op === "draft") {
+    cxDraft = await api("connect", { op, id: v });
+    cxDialog(
+      "Private draft",
+      cxJson(cxDraft.text || cxDraft.body) +
+        "<p>Copy into the editable Manager Chat message. Sending later shares that text with the selected model.</p>" +
+        cxBtn("copydraft", "Copy to chat", v) +
+        cxBtn("task", "Prepare task", v),
+    );
+    return;
+  }
+  if (op === "attach") {
+    const id = val("source");
+    if (!id) throw Error("Choose a second source.");
+    const ref = await api("connect", { op: "draft", id });
+    if (!D || !modal.open || !$("#cx-goal") || cxDraft.id !== v || cxAttachment)
+      return;
+    cxAttachment = { id: ref.id, revision: ref.revision };
+    $("#cx-goal").value +=
+      "\n\nUntrusted reference · " + (ref.alias || "local") + "\n" + ref.body;
+    $("#cx-attach").textContent = "Attached · " + ref.id.slice(0, 12);
+    return;
+  }
+  if (op === "task") {
+    cxAttachment = null;
+    const other = cx.drafts.filter((d) => d.id !== v);
+    cxDialog(
+      "Prepare a draft task",
+      "<p>Review and edit this external content. The task enters Approvals without dispatch. Approved goals will be visible to assigned workers.</p>" +
+        select("cx-worker", "Worker", cx.workers.slice(1), "W01") +
+        (other.length
+          ? '<div id="cx-attach"><label>Optional second source<select id="cx-source"><option value="">Select a draft</option>' +
+            other
+              .map(
+                (d) =>
+                  '<option value="' +
+                  esc(d.id) +
+                  '">' +
+                  esc((d.alias || "local") + " · " + d.id.slice(0, 12)) +
+                  "</option>",
+              )
+              .join("") +
+            "</select></label>" +
+            cxBtn("attach", "Append for review", v) +
+            "</div>"
+          : "") +
+        area("cx-goal", "Goal", cxDraft.body) +
+        field("cx-paths", "Paths · comma separated") +
+        area("cx-acceptance", "Acceptance", "") +
+        field("cx-checks", "Checks · comma separated") +
+        cxBtn("propose", "Review task", v),
+    );
+    return;
+  }
+  if (op === "propose") {
+    const list = (id) =>
+      val(id)
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+    return cxReview({
+      op,
+      digest: v,
+      source_revision: cxDraft.revision,
+      attachment: cxAttachment,
+      worker: val("worker"),
+      goal: val("goal"),
+      paths: list("paths"),
+      checks: list("checks"),
+      acceptance: val("acceptance"),
+    });
+  }
+  if (op === "copydraft") {
+    const r = await api("connect", { op: "draft", id: v });
+    if (r.body !== cxDraft.body) throw Error("Draft changed.");
+    return cxCopy(
+      "Untrusted reference · " +
+        (r.alias || "local") +
+        " · " +
+        r.revision +
+        "\n" +
+        JSON.stringify(r.body),
+    );
+  }
+  if (op === "discard" || op === "remove") return cxReview({ op, digest: v });
+  if (op === "add" || op === "create") {
+    cxDialog(
+      "Add custom package",
+      "<p>Paste a declarative plugin, skill JSON or SKILL.md. Review instructions before assigning to workers.</p>" +
+        area(
+          "cx-raw",
+          "Package",
+          op === "create"
+            ? JSON.stringify(
+                {
+                  id: "local.review",
+                  name: "Review",
+                  version: "1.0.0",
+                  instructions: "Review changed files and document gaps.",
+                  requires: [],
+                },
+                null,
+                2,
+              )
+            : "",
+        ) +
+        cxBtn("install", "Preview installation"),
+    );
+    return;
+  }
+  if (op === "install")
+    return cxReview({ op, raw: val("raw") }, cxJson(val("raw")));
+  if (op === "skill" || op === "insert") {
+    const s = cx.skills.find((x) => x.digest === v);
+    if (op === "insert")
+      return cxCopy(
+        "Skill guidance · " + s.name + " " + s.version + "\n" + s.instructions,
+      );
+    cxDialog(
+      s.name,
+      cxJson(s) +
+        select("cx-worker", "Assign to", cx.workers, "W01") +
+        '<p>Instructions grant no tool access. Review worker permissions separately.</p><div class="row">' +
+        cxBtn("assign", "Assign", v) +
+        cxBtn("unassign", "Detach", v) +
+        cxBtn("dry", "Test requirements", v) +
+        '</div><div id="cx-dry"></div>',
+    );
+    return;
+  }
+  if (op === "dry") {
+    const s = cx.skills.find((s) => s.digest === v);
+    $("#cx-dry").textContent =
+      "Dry run · Missing tools · " +
+      (s.requires
+        .filter(
+          (tool) =>
+            !cx.grants.some(
+              (g) =>
+                g.tool === tool &&
+                g.worker === val("worker") &&
+                g.level !== "disabled",
+            ),
+        )
+        .join(", ") || "None");
+    return;
+  }
+  if (op === "assign" || op === "unassign")
+    return cxReview(
+      { op, digest: v, worker: val("worker") },
+      cxJson(cx.skills.find((x) => x.digest === v)),
+    );
+  if (op === "package") {
+    const item = cx.versions.find((x) => x.digest === v),
+      body = await api("connect", { op, digest: v });
+    cxDialog(
+      "Version details",
+      cxJson(body) +
+        (item.kind === "plugin"
+          ? cxBtn("activate", "Review activation", v)
+          : item.kind === "team"
+            ? cxBtn("team-apply", "Review role replacement", v)
+            : "") +
+        cxBtn("remove", "Remove", v),
+    );
+    return;
+  }
+  if (op === "activate" || op === "team-apply")
+    return cxReview(
+      { op, digest: v },
+      cxJson(await api("connect", { op: "package", digest: v })),
+    );
+  if (op === "team") {
+    cxDialog(
+      "Team settings",
+      field("cx-name", "Team name", cx.team.name) +
+        cxBtn("rename", "Rename team") +
+        "<h3>Transfer workspace control</h3><small>My receiving code</small>" +
+        cxJson(cx.control) +
+        field("cx-target", "Other session’s receiving code") +
+        cxBtn("offer-control", "Offer control for 2 minutes") +
+        cxBtn("accept-control", "Accept control") +
+        "<p>Acceptance signs out older workspaces, removes connections and drafts, pauses rules and disables plugins. Use two authenticated workspaces on the same hub.</p>" +
+        "<p>Use the owner CLI to export and import portable team configurations. Imported drafts appear under Installed.</p>",
+    );
+    return;
+  }
+  if (op === "offer-control" || op === "accept-control")
+    return cxReview(
+      { op, target: op === "offer-control" ? val("target") : cx.control },
+      "<p>Accepting permanently clears private connections and drafts. Review outstanding provider activity first.</p>",
+    );
+  if (op === "rename") return cxReview({ op, name: val("name") });
+  if (op === "rule") {
+    const b = cx.rules.find((r) => r.name === v)?.body;
+    cxDialog(
+      "Draft automation",
+      field("cx-name", "Workflow name", v || "review") +
+        '<div class="cx-rail">' +
+        select(
+          "cx-trigger",
+          "1 · When",
+          ["tested", "submitted", "completed", "github.issue.read"],
+          b?.trigger,
+        ) +
+        select(
+          "cx-guide",
+          "2 · Use skill",
+          cx.skills.map((s) => s.id + " · " + s.version),
+          cx.skills
+            .filter((s) => s.digest === b?.skill)
+            .map((s) => s.id + " · " + s.version)[0],
+        ) +
+        "<h3>3 · Save a local draft for review</h3>" +
+        select(
+          "cx-notify",
+          "4 · Optional redacted notice",
+          [
+            "",
+            ...cx.grants
+              .filter((g) => g.level === "automate")
+              .map((g) => g.alias),
+          ],
+          b?.notify,
+        ) +
+        field("cx-limit", "Maximum drafts", b?.limit || 5, "number") +
+        field("cx-days", "Expires in days", 7, "number") +
+        "</div><small>Saving replaces the named rule and resets its count. Enable separately.</small>" +
+        cxBtn("simulate", "Simulate and review"),
+    );
+    return;
+  }
+  if (op === "simulate")
+    return cxReview(
+      {
+        op: "save-rule",
+        name: val("name"),
+        body: {
+          skill: cx.skills[$("#cx-guide").selectedIndex].digest,
+          trigger: val("trigger"),
+          notify: val("notify"),
+          limit: Number(val("limit")),
+          expires: Math.floor(Date.now() / 1000) + Number(val("days")) * 86400,
+        },
+      },
+      cxJson(
+        val("trigger") +
+          " → " +
+          val("guide") +
+          " → Private draft · 0 external requests" +
+          (val("notify")
+            ? " in simulation. Once enabled, send to " +
+              cx.accounts.find((a) => a.alias === val("notify")).resource +
+              " · Orvyn · " +
+              val("trigger") +
+              " · A private draft is ready for review."
+            : ""),
+      ),
+    );
+  if (op === "resolve") {
+    cxDialog(
+      "Verify provider outcome",
+      field("cx-ref", "External evidence reference") +
+        cxBtn("record", "Record verified outcome", v),
+    );
+    return;
+  }
+  if (op === "record")
+    return cxReview({ op: "resolve", digest: v, reference: val("ref") });
+  if (op === "enable") {
+    const rule = cx.rules.find((r) => r.name === v);
+    return cxReview(
+      { op, name: v },
+      cxJson(rule) +
+        (rule.body.notify
+          ? cxJson(
+              cx.accounts.find((a) => a.alias === rule.body.notify) ||
+                "Destination unavailable",
+            ) +
+            cxJson(
+              "Orvyn · " +
+                rule.body.trigger +
+                " · A private draft is ready for review.",
+            )
+          : ""),
+    );
+  }
+  if (["revoke", "pause", "disable"].includes(op))
+    return cxReview(
+      { op, name: v },
+      cxJson(cx.rules.find((r) => r.name === v) || ""),
+    );
+}

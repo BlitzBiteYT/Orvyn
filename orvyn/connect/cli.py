@@ -1,0 +1,280 @@
+"""Owner CLI shares the workspace's validation and execution service."""
+
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+
+from .. import access, profiles
+from ..store import Problem, require, unique_fields
+from . import adapters
+from . import library as lib
+from . import service as cx
+
+
+def options(add):
+    for ns, description in (
+        ("connect", "Manage private integrations and review effects"),
+        ("skill", "Inspect and assign versioned skills"),
+        ("team", "Export or import portable team drafts"),
+        ("mcp", "Check scoped remote tool inventories"),
+        ("automation", "Simulate local draft rules"),
+    ):
+        sub = add(ns, description).add_subparsers(dest="action", required=True)
+        sub.add_parser("list")
+        if ns == "connect":
+            sub.add_parser("keygen")
+            p = sub.add_parser("renew")
+            p.add_argument("alias")
+            p.add_argument("--client-id")
+            p.add_argument("--port", type=int, default=8674)
+            p = sub.add_parser("add")
+            p.add_argument("provider", choices=adapters.TOOLS)
+            p.add_argument("--alias", required=True)
+            p.add_argument("--resource", required=True)
+            p.add_argument("--client-id")
+            p.add_argument("--port", type=int, default=8674)
+            for action in ("test", "permissions", "revoke", "grant", "invoke"):
+                p = sub.add_parser(action)
+                p.add_argument("alias")
+                p.add_argument("--worker", choices=profiles.SLOTS, default="M01")
+                if action in ("grant", "invoke"):
+                    p.add_argument("tool")
+                    p.add_argument("--approve")
+                    if action == "grant":
+                        p.add_argument(
+                            "level", choices=["disabled", "ask", "read", "automate"]
+                        )
+                    else:
+                        p.add_argument("--file", type=Path)
+            sub.add_parser("activity").add_argument("--status")
+            p = sub.add_parser("review")
+            p.add_argument("file", type=Path)
+            p.add_argument("--approve")
+        if ns == "skill":
+            for action in ("preview", "install"):
+                p = sub.add_parser(action)
+                p.add_argument("file", type=Path)
+                p.add_argument("--approve")
+            for action in ("test", "assign", "unassign", "export"):
+                p = sub.add_parser(action)
+                p.add_argument("skill")
+                p.add_argument("--worker", default="M01", choices=profiles.SLOTS)
+                p.add_argument("--fixture")
+                p.add_argument("--preview", action="store_true")
+                p.add_argument("--approve")
+        if ns == "team":
+            p = sub.add_parser("export")
+            p.add_argument("team", nargs="?")
+            p.add_argument("--output", type=Path)
+            p = sub.add_parser("import")
+            p.add_argument("file", type=Path)
+            p.add_argument("--preview", action="store_true")
+            p.add_argument("--approve")
+        if ns == "mcp":
+            p = sub.add_parser("inspect")
+            p.add_argument("alias")
+            p.add_argument("--project", choices=["current"], default="current")
+            p.add_argument("--approve")
+        if ns == "automation":
+            p = sub.add_parser("simulate")
+            p.add_argument("name")
+            p.add_argument("--fixture", default="sample")
+
+
+def read(path):
+    require(path.is_file() and path.stat().st_size <= 65536, "Use a file up to 64 KiB.")
+    return path.read_text(encoding="utf8")
+
+
+def data(path):
+    return json.loads(read(path), object_pairs_hook=unique_fields)
+
+
+def execute(db, a):
+    require(access.device.get() is None, "Local owner access required.")
+    ns, action = a.command, a.action
+    project = cx.team(db)
+    rev = project["revision"]
+    if action == "list":
+        state = cx.overview(db)
+        if ns == "connect":
+            return state
+        if ns == "mcp":
+            return [r for r in state["accounts"] if r["provider"] == "mcp"]
+        return state[{"skill": "skills", "team": "team", "automation": "rules"}[ns]]
+    if action == "activity":
+        return [
+            r
+            for r in cx.overview(db)["operations"]
+            if not a.status or r["state"] == a.status
+        ]
+    if action == "permissions":
+        return [
+            r
+            for r in cx.overview(db)["grants"]
+            if r["alias"] == a.alias and r["worker"] == a.worker
+        ]
+    if action == "keygen":
+        from ..store import home
+
+        path = Path(os.getenv("ORVYN_CONNECT_KEY", ""))
+        require(
+            path.is_absolute()
+            and not path.resolve().is_relative_to(home())
+            and not path.resolve().is_relative_to(Path(cx.config(db)["repo"]).resolve())
+            and not any((d / ".git").exists() for d in path.resolve().parents),
+            "Set ORVYN_CONNECT_KEY to a new absolute file outside the state directory and Git checkouts.",
+        )
+        with os.fdopen(
+            os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600),
+            "wb",
+        ) as stream:
+            stream.write(secrets.token_bytes(32))
+        return {"created": True}
+    if action in ("add", "renew"):
+        if action == "renew":
+            row = cx.connection(db, a.alias)
+            a.provider = row["provider"]
+            a.resource = row["resource"]
+        from .oauth import authorize
+
+        adapters.online(db)
+        cx.guard(db)
+        adapters.cipher(db)
+        if a.provider in ("mcp", "rest"):
+            adapters.endpoint(a.resource)
+        secret = (
+            authorize(a.provider, a.client_id, a.port)
+            if a.client_id
+            else {"token": access.private_prompt("Access token (hidden): ")}
+        )
+        return cx.register(
+            db, a.alias, a.provider, a.resource, secret, rev, renew=action == "renew"
+        )
+    if action == "simulate":
+        r = db.execute("SELECT body FROM cx_rules WHERE name=?", (a.name,)).fetchone()
+        require(r, "Unknown automation.")
+        return {
+            "trigger": json.loads(r[0]),
+            "fixture": a.fixture,
+            "output": "local draft",
+            "external_requests": 0,
+        }
+    payload = {"op": action}
+    preview = {}
+    if ns == "skill":
+        if action in ("install", "preview"):
+            raw = read(a.file)
+            kind, spec = lib.parse(raw)
+            preview = {"kind": kind, "manifest": spec}
+            payload = {"op": "install", "raw": raw}
+        else:
+            matches = [
+                (k, v) for k, v in lib.skills(db).items() if a.skill in (k, v["id"])
+            ]
+            require(len(matches) == 1, "Use an exact skill digest.")
+            h, spec = matches[0]
+            if action == "export":
+                return spec
+            if action == "test":
+                grants = {
+                    r[0]
+                    for r in db.execute(
+                        "SELECT tool FROM cx_grants WHERE worker=? AND level!='disabled'",
+                        (a.worker,),
+                    )
+                }
+                return {
+                    "skill": spec,
+                    "fixture": a.fixture,
+                    "missing": sorted(set(spec["requires"]) - grants),
+                    "execution": "dry run only",
+                }
+            payload.update(digest=h, worker=a.worker)
+            preview = spec
+    elif ns == "team":
+        if action == "export":
+            require(a.team in (None, project["name"]), "Select the active team.")
+            value = lib.template(db)
+            if a.output:
+                with a.output.open("x") as f:
+                    json.dump(value, f, indent=2)
+                return {"saved": str(a.output)}
+            return value
+        body = data(a.file)
+        preview = lib.validate_team(db, body)
+        payload = {"op": "team-import", "name": "imported", "body": body}
+    elif action == "review":
+        payload = data(a.file)
+    elif action in ("invoke", "inspect", "test"):
+        payload = {
+            "op": "test" if action == "test" else "invoke",
+            "alias": a.alias,
+            "worker": getattr(a, "worker", "M01"),
+            "tool": getattr(a, "tool", "mcp.inspect"),
+            "args": data(a.file) if getattr(a, "file", None) else {},
+        }
+        row = cx.connection(db, a.alias)
+        preview = {
+            "provider": row["provider"],
+            "resource": row["resource"],
+            "identity": row["identity"][:12],
+        }
+    elif action == "grant":
+        payload.update(name=a.alias, worker=a.worker, tool=a.tool, level=a.level)
+    elif action == "revoke":
+        payload["name"] = a.alias
+    if payload["op"] == "enable":
+        saved = db.execute(
+            "SELECT body,used FROM cx_rules WHERE name=?", (payload["name"],)
+        ).fetchone()
+        require(saved, "Unknown automation.")
+        preview = {"rule": json.loads(saved[0]), "used": saved[1]}
+    if payload["op"] == "activate":
+        pkg = db.execute(
+            "SELECT body FROM cx_packages WHERE digest=?", (payload["digest"],)
+        ).fetchone()
+        require(pkg, "Unknown package.")
+        preview = {"manifest": json.loads(pkg[0])}
+    alias = payload.get("alias") or (
+        payload.get("name") if payload["op"] == "grant" else None
+    )
+    if payload["op"] in ("enable", "save-rule"):
+        alias = preview.get("rule", payload.get("body", {})).get("notify")
+    if alias:
+        row = cx.connection(db, alias)
+        preview.update(
+            provider=row["provider"],
+            resource=row["resource"],
+            identity=row["identity"][:12],
+        )
+    payload["revision"] = rev
+    record = {
+        "request": payload,
+        "review": preview,
+        "team": project["identity"],
+        "lease": lib.key(cx.config(db)["lease"]),
+    }
+    window = int(time.time() // 120)
+    h = lib.key([record, window])
+    if action not in ("revoke", "test"):
+        if (
+            not getattr(a, "approve", None)
+            or getattr(a, "preview", False)
+            or action == "preview"
+        ):
+            return dict(record, approval=h, valid_until=(window + 2) * 120)
+        require(
+            a.approve in (h, lib.key([record, window - 1])),
+            "Changed or expired request. Review again.",
+        )
+    return cx.run(db, payload)
+
+
+def command(db, a):
+    try:
+        return json.dumps(execute(db, a), indent=2)
+    except (TypeError, KeyError, ValueError, AttributeError, RecursionError) as e:
+        raise Problem("Check connection settings and input format.") from e

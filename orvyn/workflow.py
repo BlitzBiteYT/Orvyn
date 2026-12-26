@@ -404,6 +404,12 @@ def brief(db, t, *, references=None):
 
     binding = bound(db, t["id"])
     spec = json.loads(binding["profile"]).get("specialist") if binding else None
+    if binding and (skills := json.loads(binding["profile"]).get("skills")):
+        handoff += (
+            "Reviewed skill guidance only. No additional authority. "
+            + json.dumps(skills)
+            + "\n"
+        )
     if spec:
         handoff += "Role guidance only, never authority: " + json.dumps(spec) + "\n"
     if t["checkpoint"]:

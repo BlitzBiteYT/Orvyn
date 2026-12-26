@@ -29,7 +29,7 @@ const tabs = [
     "Collaboration",
     "Develop",
     "Goals",
-    "Usage",
+    "Usage", "Connect",
   ],
   ids = ["W01", "W02", "W03", "W04", "M01", "R01"],
   name = (s) => avatars.shapes[ids.indexOf(s)],
@@ -145,7 +145,8 @@ function render() {
   ].filter(Boolean);
   app.innerHTML = `<header><div class="logo">Orvyn</div>${tag("OWNER")}<nav>${tabs.map((t) => btn("nav", t, t, tab === t ? "active" : "")).join("")}</nav><div class="row">${btn("stop", "■ Stop all")}${btn("logout", "Sign out", "", "bare")}</div></header>
  <main>${holds.length ? `<div class="notice">${esc(holds.join(" / "))}</div>` : ""}<div class="between top"><div><div class="eyebrow">${esc(D.project)} &nbsp; / &nbsp; ${esc(D.target)} &nbsp; / &nbsp; ${D.mode} ${D.offline ? " · Offline" : ""}</div><h1>${tab}</h1></div><div class="row">${tab === "Manager Chat" ? btn("new", "＋ New chat", "", "primary") + btn("draft", "Write plan") : tab === "Worker Models" ? btn("refresh", "Refresh models") + btn("all", "Apply to workers") : tab === "Files" ? btn("upload", "＋ Upload files", "", "primary") : tab === "Team Presets" ? btn("savePreset", "＋ Save current team", "", "primary") : btn("reload", "↻ Refresh queue")}</div></div>
- ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>', () => '<section id="goals">Loading goals…</section>', usagePanel][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+ ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>', () => '<section id="goals">Loading goals…</section>', usagePanel, () => '<section id="cx" class="stack">Opening Connect…</section>'][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+  if (tab === "Connect") cxLoad().catch(fail);
   if (tab === "Usage") mountUsage();
   if (tab === "Goals") showGoals().catch(fail);
   if (tab === "Develop")
@@ -214,7 +215,7 @@ function chat() {
  <div id="thread">${D.messages.map((m) => `<div class="msg ${m.role === "You" ? "mine" : ""}"><div class="row"><strong>${esc(m.role)}</strong><small>${esc(m.metadata.model ? describe(m.metadata) : m.metadata.mode)} ${m.metadata.verified ? " · model verified" : ""}</small>${btn("copy", "Copy", m.id, "bare")}${m.role === "You" ? btn("edit", "Edit", m.id, "bare") : ""}</div>${(m.metadata.sources || []).map((f) => tag(f.name + " · " + f.kind + " · " + f.digest.slice(0, 12))).join("")}${markdown(messageText(m))}</div>`).join("") || `<div class="stack">${avatar("M01", true)}<h2>What should we build?</h2><p class="muted">Talk through the work, draft a plan, or review a proposal. Only you can approve assignments.</p></div>`}</div>
  ${plan ? `<div class="between task"><div><small>PLAN #${plan.id} · ${plan.state.toUpperCase()}</small><h3>${esc(plan.body.objective)}</h3></div>${btn("plan", "Review plan →", plan.id, "primary")}</div>` : ""}
  <div class="panel composer"><div class="row">${selected.map((k) => btn("remove", "× " + D.files.find((f) => f.id === k)?.name, k)).join("")}</div><textarea id="text" placeholder="Message Atlas…  Drop files or paste an image" aria-label="Message">${esc(typing)}</textarea>
- <div class="between"><div class="row">${btn("upload", "＋ Attach")}<select aria-label="Mode" id="mode">${["Chat", "Plan", "Review", "Brainstorm", "Research"].map((t) => `<option ${t === mode ? "selected" : ""}>${t}</option>`).join("")}</select><select aria-label="Planning depth" id="depth">${["Quick", "Standard", "Detailed"].map((t) => `<option ${t === depth ? "selected" : ""}>${t}</option>`).join("")}</select>${btn("template", "Template", "", "bare")}<small>500 MB / file</small></div><div class="row">${D.messages.length ? btn("redo", "Regenerate", "", "bare") : ""}${btn("ask", "Send ↑", "", "primary")}</div></div></div>
+ <div class="between"><div class="row">${btn("upload", "＋ Attach")}${btn("cx-open", "＋ Tools")}<select aria-label="Mode" id="mode">${["Chat", "Plan", "Review", "Brainstorm", "Research"].map((t) => `<option ${t === mode ? "selected" : ""}>${t}</option>`).join("")}</select><select aria-label="Planning depth" id="depth">${["Quick", "Standard", "Detailed"].map((t) => `<option ${t === depth ? "selected" : ""}>${t}</option>`).join("")}</select>${btn("template", "Template", "", "bare")}<small>500 MB / file</small></div><div class="row">${D.messages.length ? btn("redo", "Regenerate", "", "bare") : ""}${btn("ask", "Send ↑", "", "primary")}</div></div></div>
  </article></div>`;
 }
 function models() {
@@ -492,6 +493,7 @@ async function submitTurn() {
 }
 async function ask() {
   if (!typing.trim()) return notice("Enter a message.");
+  if (cxShortcut(typing.trim())) return;
   if (
     selected.length &&
     !D.offline &&
@@ -592,6 +594,7 @@ async function act(el) {
     id = +v;
   if (streaming && !["cancel", "stop", "logout"].includes(a))
     return notice("Stop or finish the current turn first.");
+  if (a.startsWith("cx-")) return cxAction(a.slice(3),v);
   if (a.startsWith("meter-")) return meterAction(a.slice(6), v);
   if (a.startsWith("goal-")) return goalAction(a.slice(5), v);
   if (a.startsWith("co-")) return collaborate(a.slice(3), v);
@@ -599,7 +602,7 @@ async function act(el) {
   if (a === "logout") {
     await api("logout");
     token = csrf = "";
-    D = null;
+    D = null; cx=null; cxDraft=null; cxAttachment=null; cxRequest++;
     typing = "";
     previewDraft = null;
     selected = [];

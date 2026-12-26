@@ -1,4 +1,4 @@
-"""Schemas 3–13. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–14. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -153,6 +153,10 @@ def migrate(db, shared):
             for statement in SCHEMA13.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=13")
+        if version < 14:
+            for statement in SCHEMA14.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=14")
         db.commit()
     except BaseException:
         db.rollback()
@@ -363,4 +367,18 @@ INSERT OR IGNORE INTO meter_operations(run,worker,account,model,source,started,r
  coalesce(g.created,cast(strftime('%s',a.created) AS INTEGER)),g.reserved,g.actual,g.receipt,
  CASE WHEN g.actual IS NOT NULL THEN coalesce(g.finished,g.created) END,g.finished
  FROM attempts a LEFT JOIN goal_actions g USING(run);
+"""
+
+SCHEMA14 = """
+CREATE TABLE IF NOT EXISTS cx_team(id INTEGER PRIMARY KEY CHECK(id=1),identity TEXT UNIQUE,name TEXT,generation INTEGER,revision INTEGER);
+INSERT OR IGNORE INTO cx_team VALUES(1,lower(hex(randomblob(16))),'Default',1,0);
+CREATE TABLE IF NOT EXISTS cx_accounts(alias TEXT PRIMARY KEY,provider TEXT,resource TEXT,identity TEXT,credential BLOB,version TEXT,verified INTEGER);
+CREATE TABLE IF NOT EXISTS cx_grants(alias TEXT REFERENCES cx_accounts ON DELETE CASCADE,worker TEXT,tool TEXT,level TEXT,PRIMARY KEY(alias,worker,tool));
+CREATE TABLE IF NOT EXISTS cx_packages(digest TEXT PRIMARY KEY,kind TEXT,name TEXT,version TEXT,body TEXT,created INTEGER,UNIQUE(kind,name,version));
+CREATE TABLE IF NOT EXISTS cx_assign(worker TEXT,digest TEXT REFERENCES cx_packages,PRIMARY KEY(worker,digest));
+CREATE TABLE IF NOT EXISTS cx_ops(id TEXT PRIMARY KEY,alias TEXT,worker TEXT,tool TEXT,state TEXT,created INTEGER,reference TEXT);
+CREATE TABLE IF NOT EXISTS cx_drafts(id TEXT PRIMARY KEY,alias TEXT,revision TEXT,body TEXT,updated INTEGER);
+CREATE TABLE IF NOT EXISTS cx_rules(name TEXT PRIMARY KEY,body TEXT,enabled INTEGER,used INTEGER);
+CREATE TABLE IF NOT EXISTS cx_seen(id TEXT PRIMARY KEY,created INTEGER);
+CREATE TABLE IF NOT EXISTS cx_log(id INTEGER PRIMARY KEY,created INTEGER,actor TEXT,action TEXT,subject TEXT);
 """

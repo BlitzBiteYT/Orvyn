@@ -2,7 +2,9 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 12 · Usage and Cost Intelligence · Python 3.10+ · MIT**
+**Phase 14 · Orvyn Connect preview · Python 3.10+ · MIT**
+
+[Orvyn Connect](docs/connect.md) adds the private app catalog, scoped connections, worker skills and draft automations. Review the setup and provider limits before upgrading to schema 14.
 
 [Usage and costs](docs/insights.md) adds private worker history, dated prices, spending approvals and model comparisons. Open **Usage** in the owner workspace or run `orvyn insights summary`. Hard limits block external providers without a guaranteed maximum.
 

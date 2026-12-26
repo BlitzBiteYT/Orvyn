@@ -114,8 +114,8 @@ def connect(create=False):
     if create:
         db.executescript(SCHEMA)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    require(version <= 13, "This database requires a newer Orvyn.")
-    if version < 13:
+    require(version <= 14, "This database requires a newer Orvyn.")
+    if version < 14:
         from .migrations import migrate
 
         migrate(db, SHARED_SCHEMA)
@@ -172,6 +172,15 @@ def event(db, action, *, task_id=None, **details):
         (task_id, action, json.dumps(history), details.get("run")),
     ).lastrowid
     log(db, seq, action, task_id, details)
+    if (
+        action in ("submitted", "tested", "completed")
+        and db.execute("SELECT 1 FROM cx_rules WHERE enabled=1").fetchone()
+        and not config(db)["recovery"]
+        and not db.execute("SELECT 1 FROM stops").fetchone()
+    ):
+        from .connect.service import trigger
+
+        trigger(db, action, str(seq))
 
 
 def hold_recovery(db):
@@ -212,9 +221,10 @@ def online(db):
 def write(db, *, admin=False, recover=False, lease=None):
     db.execute("BEGIN IMMEDIATE")
     try:
-        from .access import validate_device
+        from .access import validate_device, verify_workspace
 
         validate_device(db)
+        verify_workspace(db)
         if not admin:
             cfg = config(db)
             require(online(db), "Hub offline. Start orvyn hub in a separate terminal.")
@@ -265,6 +275,7 @@ def serve(db):
             db.execute(
                 "UPDATE dev_runs SET state='interrupted' WHERE state IN ('running','revoked')"
             )
+            db.execute("UPDATE cx_ops SET state='unknown' WHERE state='sending'")
             db.execute("UPDATE notices SET state='unknown' WHERE state='sending'")
             from .knowledge import reconcile
 
@@ -272,6 +283,9 @@ def serve(db):
             from .overnight import restart
 
             restart(db)
+            db.execute(
+                "UPDATE cx_ops SET state='cancelled',reference=NULL WHERE state='queued'"
+            )
             db.execute("DELETE FROM inbox_keys")
             db.execute("UPDATE hub SET lease=?", (lease,))
             event(db, "hub.started", recovery=hold)
@@ -293,7 +307,15 @@ def serve(db):
         except (OSError, Problem):
             channel = None
         stop = threading.Event()
-        for kind in ("delivery", "limits", "schedule", "backup", "plugins", "context"):
+        for kind in (
+            "delivery",
+            "limits",
+            "schedule",
+            "backup",
+            "plugins",
+            "context",
+            "connect",
+        ):
             threading.Thread(target=service, args=(stop, kind), daemon=True).start()
         try:
             if sys.stdout.isatty():

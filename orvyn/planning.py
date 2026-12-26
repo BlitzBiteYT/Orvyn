@@ -132,37 +132,41 @@ def propose(db, chat, body, parent=None, *, expected=None):
     cfg = config(db)
     base = git.head(cfg, cfg["target"])
     with write(db, lease=cfg["lease"]):
-        require(
-            db.execute(
-                "SELECT 1 FROM conversations WHERE id=? AND NOT archived", (chat,)
-            ).fetchone(),
-            "Select an active conversation.",
-        )
-        if expected is not None:
-            require(
-                expected == revision_marker(db, chat),
-                "The conversation has a newer decision. Review it before replanning.",
-            )
-        validate(db, body)
-        if parent:
-            old = get(db, parent)
-            require(
-                old["chat"] == chat and old["state"] != "approved", "Invalid parent."
-            )
+        return save_proposal(db, chat, body, base, parent, expected)
+
+
+def save_proposal(db, chat, body, base, parent=None, expected=None):
+    """Insert a draft inside the existing authorized write transaction."""
+    require(db.in_transaction, "Draft requires a writer.")
+    require(
         db.execute(
-            "UPDATE proposals SET state='superseded' WHERE chat=? AND state='pending'",
-            (chat,),
+            "SELECT 1 FROM conversations WHERE id=? AND NOT archived", (chat,)
+        ).fetchone(),
+        "Select an active conversation.",
+    )
+    if expected is not None:
+        require(
+            expected == revision_marker(db, chat),
+            "The conversation has a newer decision. Review it before replanning.",
         )
-        snap = snapshot(db, body, base, chat)
-        digest = hashlib.sha256(encode([body, snap]).encode()).hexdigest()
-        n = db.execute(
-            "INSERT INTO proposals(chat,parent,body,snapshot,digest,state) VALUES(?,?,?,?,?,'pending')",
-            (chat, parent, encode(body), encode(snap), digest),
-        ).lastrowid
-        advice = {i["name"]: specialists.recommend(db, i) for i in body["tasks"]}
-        db.execute("INSERT INTO advice VALUES(?,?)", (n, encode(advice)))
-        event(db, "proposal.created", number=n, digest=digest)
-        return n
+    validate(db, body)
+    if parent:
+        old = get(db, parent)
+        require(old["chat"] == chat and old["state"] != "approved", "Invalid parent.")
+    db.execute(
+        "UPDATE proposals SET state='superseded' WHERE chat=? AND state='pending'",
+        (chat,),
+    )
+    snap = snapshot(db, body, base, chat)
+    digest = hashlib.sha256(encode([body, snap]).encode()).hexdigest()
+    n = db.execute(
+        "INSERT INTO proposals(chat,parent,body,snapshot,digest,state) VALUES(?,?,?,?,?,'pending')",
+        (chat, parent, encode(body), encode(snap), digest),
+    ).lastrowid
+    advice = {i["name"]: specialists.recommend(db, i) for i in body["tasks"]}
+    db.execute("INSERT INTO advice VALUES(?,?)", (n, encode(advice)))
+    event(db, "proposal.created", number=n, digest=digest)
+    return n
 
 
 def reject(db, n, reason, revise):

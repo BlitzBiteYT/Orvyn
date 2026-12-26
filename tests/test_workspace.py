@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import zipfile
+from contextlib import ExitStack
 from http.client import HTTPConnection
 from unittest.mock import patch
 
@@ -110,7 +111,9 @@ class Workspace(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.enterContext(patch.dict(os.environ))
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(os.environ))
         self.p = Pilot(tmp.name)
         self.addCleanup(self.p.stop)
         self.db = setup(self.p)
@@ -236,7 +239,7 @@ class Workspace(unittest.TestCase):
             attachments.drop(db, k)
 
     def test_session(self):
-        srv = self.enterContext(owner.server())
+        srv = self.stack.enter_context(owner.server())
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
         link, key = srv.link.split("/#")
@@ -329,7 +332,7 @@ class Workspace(unittest.TestCase):
             from playwright.sync_api import sync_playwright
         except ImportError:
             self.skipTest("Playwright unavailable")
-        srv = self.enterContext(owner.server())
+        srv = self.stack.enter_context(owner.server())
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
         with sync_playwright() as api:

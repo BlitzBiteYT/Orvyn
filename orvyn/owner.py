@@ -110,6 +110,8 @@ def state(db, n):
 
 class Session:
     def __init__(self, pin):
+        self.control = secrets.token_hex(16)
+        self.generation = None
         self.pin = pin
         self.token = secrets.token_urlsafe(32)
         self.csrf = secrets.token_urlsafe(32)
@@ -188,7 +190,7 @@ class Session:
                 "Approval expired. Review again.",
             )
 
-        if data["id"] in ("develop", "goal", "insights"):
+        if data["id"] in ("develop", "goal", "insights", "connect"):
             from . import develop
 
             payload = data["payload"]
@@ -198,6 +200,14 @@ class Session:
             )
             with self.dev_lock:
                 authorized()
+                if data["id"] == "connect":
+                    from .connect.service import run
+
+                    if payload["op"] in ("offer-control", "accept-control"):
+                        from .connect.handoff import transfer
+
+                        return transfer(db, self, payload, authorized)
+                    return run(db, payload, authorized)
                 if data["id"] == "insights":
                     from . import metering
 
@@ -255,6 +265,22 @@ def api(db, s, a, d):
             return develop.service(db, s, d, authorize)
         with s.dev_lock:
             return develop.service(db, s, d, authorize)
+    if a == "connect":
+        from .connect import service as cx
+
+        require(s.connected and s.expires > time.monotonic(), "Session expired.")
+        access.local(db, SimpleNamespace(command="workspace"))
+        if d["op"] == "overview":
+            return dict(cx.overview(db), control=s.control)
+        if d["op"] == "draft":
+            return cx.draft(db, d["id"])
+        if d["op"] == "package":
+            item = db.execute(
+                "SELECT body FROM cx_packages WHERE digest=?", (d["digest"],)
+            ).fetchone()
+            require(item, "Unknown package.")
+            return json.loads(item[0])
+        require(False, "Confirm the exact request first.")
     if a == "insights":
         from . import insights, metering
 
@@ -276,14 +302,17 @@ def api(db, s, a, d):
             return goals.draft(db, d["plan"])
         require(d["op"] in ("pause", "disarm"), "Confirm this goal operation.")
         return goals.transition(db, d["op"], d["digest"])
-    if a == "challenge" and n in ("develop", "goal", "insights"):
+    if a == "challenge" and n in ("develop", "goal", "insights", "connect"):
         from . import develop
+        from .connect.service import ACTIONS
 
         require(
             d["payload"]["op"]
             in (
                 develop.SENSITIVE
                 if n == "develop"
+                else (*ACTIONS, "offer-control", "accept-control")
+                if n == "connect"
                 else ("rates", "budget")
                 if n == "insights"
                 else ("arm", "approve", "resume", "document")
@@ -381,6 +410,8 @@ def api(db, s, a, d):
 
 def server(port=0, pin=None):
     session = Session(pin)
+    with closing(connect()) as db:
+        session.generation = db.execute("SELECT generation FROM cx_team").fetchone()[0]
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -411,6 +442,8 @@ def server(port=0, pin=None):
             if not self.trusted() or self.path not in (
                 "/",
                 "/owner.js",
+                "/connect.js",
+                "/connect.css",
                 "/owner.css",
                 "/avatars.js",
                 "/develop.js",
@@ -467,6 +500,8 @@ def server(port=0, pin=None):
                 require(session.expires > time.monotonic(), "Session expired.")
                 access.actor.set("owner/workspace")
                 with closing(connect()) as db:
+                    access.workspace_generation.set(session.generation)
+                    access.verify_workspace(db)
                     if a == "stop":
                         requested = json.loads(raw, object_pairs_hook=unique_fields)
                         require(isinstance(requested, dict), "Invalid stop request.")

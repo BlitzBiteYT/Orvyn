@@ -167,6 +167,10 @@ def emergency(db, scope, clear=False):
             db.execute(
                 "INSERT OR IGNORE INTO stops VALUES(?,?)", (scope, int(time.time()))
             )
+            db.execute("UPDATE cx_team SET revision=revision+1")
+            db.execute(
+                "UPDATE cx_ops SET state='cancelled',reference=NULL WHERE state='queued'"
+            )
             # Revocation survives a fast clear between supervisor heartbeats.
             db.execute(
                 """UPDATE dev_runs SET state='revoked' WHERE state='running'

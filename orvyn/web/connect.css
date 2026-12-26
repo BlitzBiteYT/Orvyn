@@ -1,0 +1,85 @@
+#cx {
+  min-width: 0;
+  gap: 18px;
+}
+.cx-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr));
+  gap: 12px;
+}
+.cx-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.cx-card .row:last-child {
+  margin-top: auto;
+}
+.cx-card h3 {
+  letter-spacing: -0.2px;
+  font-size: 17px;
+}
+.cx-card p {
+  font-size: 14px;
+  color: #bbb;
+}
+.cx-initial {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #203832;
+  color: #acf2d7;
+  font-weight: 650;
+}
+.cx-title {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.cx-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cx-bar button.active {
+  background: #d9f7e9;
+  color: #111;
+}
+#cx-search {
+  flex: 1;
+  min-width: min(100%, 200px);
+}
+#cx pre,
+.cx-review {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 12px;
+  background: #080808;
+  border: 1px solid #303030;
+  border-radius: 10px;
+}
+.cx-rail {
+  border-left: 2px solid #8cd3b5;
+  padding-left: 16px;
+  display: grid;
+  gap: 15px;
+}
+#cx-raw {
+  min-height: 225px;
+  font-family: monospace;
+}
+@media (max-width: 520px) {
+  .cx-bar {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .cx-card {
+    padding: 14px;
+  }
+}

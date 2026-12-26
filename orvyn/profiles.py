@@ -252,11 +252,14 @@ def snapshot(db, slot):
     p = profile(db, slot)
     m = member(db, slot)
     permission = ops.permission(db, slot)
+    from .connect.library import assigned
     from .specialists import get
 
+    skills = assigned(db, slot)
     specialist = get(db, slot)
     return dict(
         p,
+        **({"skills": skills} if skills else {}),
         **({"specialist": specialist} if specialist else {}),
         account=m["workspace"] if m else "Local",
         identity=hashlib.sha256(m["binding"].encode()).hexdigest()
@@ -329,7 +332,9 @@ def guard(db, t, slot, kind, model):
         "Account, policy or model changed. Review again.",
     )
     require(
-        live.get("specialist") == p.get("specialist"), "Specialist changed. Replan."
+        live.get("skills") == p.get("skills")
+        and live.get("specialist") == p.get("specialist"),
+        "Specialist changed. Replan.",
     )
     require(live["enabled"], "Worker disabled.")
     if kind == "ollama":

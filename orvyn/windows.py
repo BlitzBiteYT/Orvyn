@@ -427,6 +427,10 @@ def service(stop, kind):
                         last_seq = seq
                         generate(db)
                     prepare(db)
+                elif kind == "connect":
+                    from .connect.service import deliver
+
+                    deliver(db)
                 elif kind == "plugins":
                     try:
                         from .plugins import process

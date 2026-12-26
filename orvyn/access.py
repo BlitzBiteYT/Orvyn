@@ -18,6 +18,18 @@ from pathlib import Path
 from .operations import permission, save, setting
 from .store import Problem, event, home, require, write
 
+workspace_generation = ContextVar("workspace_generation", default=None)
+
+
+def verify_workspace(db):
+    expected = workspace_generation.get()
+    if expected is not None:
+        require(
+            db.execute("SELECT generation FROM cx_team").fetchone()[0] == expected,
+            "Workspace control transferred. Sign in again.",
+        )
+
+
 actor = ContextVar("actor", default="owner")
 device = ContextVar("device", default=None)
 

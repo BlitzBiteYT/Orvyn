@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "name": "queue-summary",
+  "version": "1.0.0",
+  "on": "manual",
+  "metric": "tasks",
+  "minimum": 0,
+  "permissions": {
+    "repository": true,
+    "files": [],
+    "network": [],
+    "notifications": []
+  }
+}

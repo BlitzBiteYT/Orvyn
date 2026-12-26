@@ -455,7 +455,7 @@ class Goals(unittest.TestCase):
             PRAGMA user_version=11;
         """)
         p.boot()
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 14)
         self.assertEqual(p.status()["task"]["state"], "approved")
         self.assertTrue(p.status()["recovery"])
         self.assertIsNone(goals.latest(self.db))

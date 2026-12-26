@@ -556,7 +556,7 @@ class Meter(unittest.TestCase):
             ).fetchone()
         )
         migrations.migrate(db, store.SHARED_SCHEMA)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 14)
 
     def test_context_disconnect_and_compaction(self):
         from orvyn import context

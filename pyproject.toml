@@ -16,11 +16,12 @@ dependencies = []
 orvyn = "orvyn.cli:main"
 
 [tool.setuptools]
-packages = ["orvyn", "orvyn.web"]
+packages = ["orvyn", "orvyn.web", "orvyn.connect"]
 
 [tool.setuptools.package-data]
 "orvyn.web" = ["*"]
 
 [project.optional-dependencies]
+connect = ["cryptography>=42"]
 backup = ["cryptography>=42"]
 preview = ["playwright>=1.50,<2"]

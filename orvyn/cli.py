@@ -48,7 +48,9 @@ def parser():
         return p
 
     from . import goals, insights
+    from .connect import cli as cx
 
+    cx.options(add)
     insights.options(add)
     goals.options(add)
     ops_cli.options(add)
@@ -547,6 +549,10 @@ def dispatch(db, a):
         return command(db, a)
     policy.guard(a)
     name = a.command
+    if name in ("connect", "skill", "team", "mcp", "automation"):
+        from .connect.cli import command
+
+        return command(db, a)
     if name in ("insights", "rates") or (
         name == "budget" and a.action in ("preview", "approve")
     ):

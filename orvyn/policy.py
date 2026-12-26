@@ -82,6 +82,11 @@ def guard(a):
     allowed = name in {
         "goal",
         "insights",
+        "connect",
+        "skill",
+        "team",
+        "automation",
+        "mcp",
         "rates",
         "stop",
         "clear-stop",
