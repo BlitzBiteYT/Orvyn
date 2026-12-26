@@ -1,6 +1,6 @@
 # Usage and Cost Intelligence
 
-[Phase 12 requirements](roadmap/phase-12.md) · [Implementation plan](roadmap/phase-12-master-plan.md) · [Legacy limits](operations.md#budgets-and-repair-limits) · [Overnight runs](goals.md)
+[Release audit](phase-12-audit.md) · [Phase 12 requirements](roadmap/phase-12.md) · [Implementation plan](roadmap/phase-12-master-plan.md) · [Legacy limits](operations.md#budgets-and-repair-limits) · [Overnight runs](goals.md)
 
 ## Start here
 
@@ -22,12 +22,12 @@ Read **known tokens** alongside missing operations and origin counts. A broken f
 
 | Source | Evidence | Limits |
 | --- | --- | --- |
-| Managed Codex and owner App Server turns | Last matching cumulative input, cached input and output on a new thread at return | Resumed threads, incomplete counters and unsupported client versions may lack a reading. Compare against the installed client before relying on estimates. Current occupancy stays separate. |
+| Managed Codex and owner App Server turns | Last matching monotone cumulative input, cached input and output on a new thread at return | Resumed threads, incomplete counters and unsupported client versions may lack a reading. Compare against the installed client before relying on estimates. Current occupancy stays separate. |
 | Local Ollama | Returned prompt and evaluation counts on successful calls | Local compute and electricity have no API charge in this ledger. No inference is triggered by viewing reports. |
 | Manual, tmux, paired, Cloud and one-shot CLI | Assignment history and explicit owner imports | No terminal scraping or guessed provider totals. No automatic provider receipts. |
 | Account windows | Existing authorized account requests | Run `orvyn usage W01` or `orvyn usage --all` on a connected hub. Refresh after a reset, error, disconnect or five minutes. Unknown account IDs remain unallocated. |
 
-An opaque account alias appears only where identity evidence is available. A paired alias identifies the binding. Several unknown accounts cannot be distinguished. Keep a separate private home per project. Orvyn cannot enforce spending from other clients or hubs.
+Workspace and quota bucket labels in Usage are opaque. Use the account command to inspect authorized account details. An opaque account alias appears only where identity evidence is available. A paired alias identifies the binding. Several unknown accounts cannot be distinguished. Keep a separate private home per project. Orvyn cannot enforce spending from other clients or hubs.
 
 To fill a gap, import a private JSON array with `orvyn insights import readings.json`. Use a real operation ID and an epoch timestamp from the source.
 
@@ -51,7 +51,7 @@ orvyn rates approve "$DIGEST"
 orvyn rates list
 ```
 
-Review the exact preview digest. Use distinct intervals for price changes. Overlaps are rejected. Previously recorded entries retain their original rate or unpriced status. The example reading costs USD 0.025. Detail amounts are exact trillionths of the currency unit, with units ordered as uncached input, cached input and output. The summary displays decimal currency values. Use the exact source and model ID. Omit a rate when tiered fees or category rules cannot be expressed by this schedule.
+Review the exact preview digest. Use distinct intervals for price changes. Overlaps are rejected. Previously recorded entries retain their original rate or unpriced status. The example reading costs USD 0.025. Detail amounts are exact trillionths of the currency unit, with units ordered as uncached input, cached input and output. The summary displays decimal currency values. Use the exact source and model ID. Manager Fast turns use `codex-fast`. For an all-time run, compare the original USD receipt to a fully priced estimate in `original_minus_estimate_usd`. The `cost_by_origin` breakdown separates measurements reported by the provider, owner imports and estimates. Omit a rate when tiered fees or category rules cannot be expressed by this schedule.
 
 ## Authorize spending
 
@@ -66,28 +66,34 @@ orvyn budget preview limit.json
 orvyn budget approve "$DIGEST"
 ```
 
-Review the previous policy and replacement. The owner browser requires the hold and configured PIN. Disarm active goals before policy changes. Existing `budget set`, `budget spent`, usage, duration, context and stop checks remain independent. A legacy clear does not clear a Phase 12 policy.
+Review the previous policy and replacement. Changing a policy invalidates launch approval for pending assignments. Check the provider before resolving them. Draft a fresh goal if the policy changes after drafting. The owner browser requires the hold and configured PIN. Disarm active goals before policy changes. Existing `budget set`, `budget spent`, usage, duration, context and stop checks remain independent. A legacy clear does not clear a Phase 12 policy.
 
 - **warn** records reservations and sends local threshold notices without blocking starts.
 - **estimate** reserves at least the configured amount per external assignment or manager turn. The largest applicable reserve wins, including any higher goal estimate. Actual charges can exceed this allowance. Review any work already in progress before enabling it.
-- **hard** refuses external connectors without an enforceable maximum. Currently only local Ollama has a known zero API ceiling. A subscription percentage, estimate or owner attestation cannot guarantee an external cap.
+- **hard** refuses external connectors without an enforceable maximum. Reconcile outstanding external operations first. Currently only local Ollama has a known zero API ceiling. A subscription percentage, estimate or owner attestation cannot guarantee an external cap.
 - **off** deactivates this scope after review. History remains available.
+
+A managed context compaction is a separate request named `compact-RUN_ID`. If the budget cannot fund it, the client skips the request. The threshold flag stays in effect. Check unresolved work under `insights reconcile`. An operation without a reservation amount appears as an unknown charge. Legacy reading-only caps still require positive headroom. Their checks include unsettled reservations and charges settled since the last reading. Keep owner readings and receipts consistent.
+
+Warnings appear under Usage and in the local terminal inbox. Use the revision, period start in UTC seconds and threshold from the warning history with `orvyn insights acknowledge "$REVISION" "$START" 80`. Acknowledging a warning leaves all limits and reservations intact.
 
 Use `orvyn goal settle "$RUN" 32 "$REFERENCE"` for an original goal turn, or `orvyn insights settle "$RUN" 32 "$REFERENCE"` for other reconciled work. One opaque reference covers one operation. Verify the provider outcome first, including interrupted manager turns. Use zero only with evidence. Never submit credentials. A late correction uses `orvyn insights adjust "$RUN" -10 "$CREDIT_REF" --reason refund`. The adjustment is a new entry and cannot refund more than the original net charge. Goal call and repair allowances remain unchanged. Keep provider-side billing controls enabled.
 
 ## Comparisons and forecasts
 
-Before dispatch, run `orvyn insights classify 1 regression-small`. Choose a shared label only for genuinely comparable tasks with the same size band, gates, execution mode and effort. Inspect `orvyn insights compare --family regression-small --period all`. Unclassified tasks, incomplete chains and mixed models cannot support a recommendation. The recorded outcome is the first check result per attempt. Latency includes operator and publication waits through that check. Reviewed receipts cover cost comparisons. Adjustments appear separately in financial reports.
+Before dispatch, run `orvyn insights classify 1 regression-small`. Choose a shared label only for genuinely comparable tasks with the same size band, gates, execution mode and effort. Inspect `orvyn insights compare --family regression-small --period all`. Unclassified tasks, incomplete chains and mixed models cannot support a recommendation. The recorded outcome is the first check result per attempt. Latency includes operator and publication waits through that check. Reviewed receipts cover cost comparisons. Adjustments appear separately in financial reports and contribute to the original task’s net cost and goal balance.
 
-The report includes sample size, first-pass and eventual success, repair fraction, Wilson intervals and p10/median/p90 times. Recommendations need at least 20 tasks per model, 90% receipt coverage and conservative resampled savings and success bounds. Choose any changes manually through Worker Models and repeat required approvals.
+The report includes sample size, first-pass and eventual success, repair fraction, Wilson intervals and p10/median/p90 times. Recommendations need at least 20 priced tasks per model, 90% receipt coverage and conservative resampled savings and success bounds. Choose any changes manually through Worker Models and repeat required approvals.
 
-Next-wave simulation uses 500 deterministic samples and stops at dependencies or publication boundaries. Time ranges require 20 observations. Treat results with fewer than 50 held-out cases as experimental. Context ranges require six fresh, stable samples covering two minutes. Uncertainty ranges have no dispatch or refresh authority. Check the live queue for binding holds.
+The completion estimate uses comparable project history even when a goal filter hides earlier tasks. Next-wave simulation uses 500 deterministic samples and stops at dependencies or publication boundaries. Time ranges require 20 observations. Treat results with fewer than 50 held-out cases as experimental. Context ranges require six fresh, stable samples covering two minutes. Uncertainty ranges have no dispatch or refresh authority. Check the live queue for binding holds.
 
 ## Upgrade, recovery and limits
 
+If you tested an unreleased Phase 12 build, preserve that private state before upgrading. Preview and approve policies again if their old review digests cannot be verified. Use the matching build for historical backup verification.
+
 Stop all writers, back up the entire private state directory and preserve worktrees before upgrading every client together. Schema 13 links earlier goal reservations and receipts by run. Earlier attempts have no reconstructed token counts. Verify balances and restored holds on a disposable copy. Backups retain financial history and strip unapproved policy reviews. Recheck external activity after restoration before resuming.
 
-Set `ORVYN_INSIGHTS_DISABLE` to a comma-separated list of `capture,presentation,recommendations` on relevant clients for a restricted rollout. These switches leave the spending gate active. Detailed measurements and their minute summaries persist in the private database. Monitor file size and the existing backup limit. For downgrade, stop and reconcile all work, preserve the upgraded database and restore the matching earlier code and pre-upgrade snapshot. Never lower the schema version manually.
+Set `ORVYN_INSIGHTS_DISABLE` to a comma-separated list of `capture,presentation,recommendations` on relevant clients for a restricted rollout. These switches leave the spending gate active. Original measurements persist in the private database. To reduce chart storage for a settled run, use `orvyn insights compact "$RUN" --days 90`. Repeat while `repeat` is true. This combines older minute summaries into 15-minute intervals, retaining at least 90 days of minute history. Original sequences, category counts, price references and receipts remain available for late data and reconciliation. Monitor file size and the existing backup limit. For downgrade, stop and reconcile all work, preserve the upgraded database and restore the matching earlier code and pre-upgrade snapshot. Never lower the schema version manually.
 
 ## Validation scope
 
