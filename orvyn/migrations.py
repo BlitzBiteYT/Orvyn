@@ -339,6 +339,7 @@ CREATE TABLE IF NOT EXISTS meter_operations(
  run TEXT PRIMARY KEY,worker TEXT,account TEXT,model TEXT,source TEXT,started INTEGER,
  reserved INTEGER,actual INTEGER,receipt TEXT UNIQUE,settled INTEGER,revision TEXT,
  finished INTEGER,outcome TEXT,family TEXT,corrects TEXT REFERENCES meter_operations,reason TEXT);
+CREATE INDEX IF NOT EXISTS meter_corrects ON meter_operations(corrects) WHERE corrects IS NOT NULL;
 CREATE INDEX IF NOT EXISTS meter_time ON meter_operations(started);
 CREATE INDEX IF NOT EXISTS meter_open ON meter_operations(actual,settled);
 CREATE TABLE IF NOT EXISTS usage_events(

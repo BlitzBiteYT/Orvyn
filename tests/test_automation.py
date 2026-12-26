@@ -202,12 +202,33 @@ class Automation(unittest.TestCase):
 
     def test_ambiguous_launch_and_manual_cancel(self):
         p = self.p
+        policy = p.root / "budget.json"
+        policy.write_text(
+            json.dumps(
+                {
+                    "scope": "project",
+                    "mode": "estimate",
+                    "currency": "USD",
+                    "period": "month",
+                    "zone": "UTC",
+                    "warnings": [50],
+                    "cents": 50,
+                    "reserve": 50,
+                }
+            )
+        )
+        key = json.loads(p.cli("budget", "preview", policy))["digest"]
+        p.cli("budget", "approve", key)
         t = self.cloud_job()
         p.env["DROP"] = "1"
         self.assertIn("uncertain", self.launch(t, fail=True))
         p.stop(crash=True)
         p.boot()
         self.launch(t, fail=True)
+        p.cli("insights", "settle", t["run"], "0", "premature", fail=True)
+        self.assertEqual(
+            json.loads(p.cli("insights", "reconcile"))["budgets"][0]["pending"], 50
+        )
         self.provider("bind", t, "--cloud", "task_fixture")
         self.assertIn("pending", self.provider("sync", t))
         p.cli("recover", "--approve", "--run", t["run"], "--outcome", "running")
@@ -227,6 +248,11 @@ class Automation(unittest.TestCase):
         )
         self.assertEqual(self.task()["state"], "paused")
         self.provider("sync", t, fail=True)
+        p.cli("insights", "settle", t["run"], "32", "fixture")
+        p.cli("insights", "settle", t["run"], "32", "fixture", fail=True)
+        self.assertEqual(
+            json.loads(p.cli("insights", "summary"))["budgets"][0]["available"], 18
+        )
 
     def test_metered_turn(self):
         p = self.p
@@ -301,6 +327,8 @@ class Automation(unittest.TestCase):
         sid = p.status()["context"]["sessions"][0]["session"]
         self.provider("local", t, "--context-events", fail=True)
         self.assertEqual(self.task()["provider_job"]["compact"], "completed")
+        ops = json.loads(p.cli("insights", "reconcile"))["operations"]
+        self.assertIn("compact-" + t["run"], [op["run"] for op in ops])
         snapshot = p.status()["context"]
         self.assertTrue(snapshot["hold"])
         self.assertEqual(snapshot["sessions"][0]["percent"], 30)

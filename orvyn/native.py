@@ -62,6 +62,46 @@ def flush(db, j, samples):
     samples.clear()
 
 
+def reserve_compaction(db, j):
+    from . import metering, operations
+
+    # This is a separate optional provider request. Losing the transport
+    # must leave a durable obligation without causing an automatic retry.
+    try:
+        with write(db):
+            fresh = job(db, j["run"])
+            require(
+                fresh["state"] == "running" and not fresh["cancel"], "Turn changed."
+            )
+            parent = db.execute(
+                "SELECT * FROM meter_operations WHERE run=?", (j["run"],)
+            ).fetchone()
+            metering.check(db, j["run"])
+            operations.gate(
+                db,
+                parent["worker"],
+                current(db, j["run"])["id"],
+                reserved=True,
+                run=j["run"],
+            )
+            key = "compact-" + j["run"]
+            metering.reserve(
+                db,
+                key,
+                parent["worker"],
+                parent["model"],
+                parent["source"],
+                family="compaction",
+            )
+            db.execute(
+                "UPDATE meter_operations SET account=? WHERE run=?",
+                (parent["account"], key),
+            )
+        return True
+    except Problem:
+        return False
+
+
 def compact(server, thread):
     # Do not interrupt a running turn. An accepted request is not evidence of completion.
     server.deadline = time.monotonic() + 90
@@ -256,6 +296,8 @@ def run(db, args):
 
 
 def monitor(db, server, j, events, telemetry, workspace, *, new_thread=False):
+    from . import metering
+
     totals = None
     interrupted = False
     samples = []
@@ -291,7 +333,7 @@ def monitor(db, server, j, events, telemetry, workspace, *, new_thread=False):
             and p.get("turnId") == j["turn"]
             and isinstance(p.get("tokenUsage"), dict)
         ):
-            totals = p["tokenUsage"].get("total")
+            totals = metering.counter(totals, p["tokenUsage"].get("total"))
         if telemetry and method == "thread/tokenUsage/updated":
             value = reading(j, msg)
             if value:
@@ -307,8 +349,6 @@ def monitor(db, server, j, events, telemetry, workspace, *, new_thread=False):
             while not online(db):
                 time.sleep(0.5)
             flush(db, j, samples)
-            from . import metering
-
             metering.capture(db, j["run"], totals)
             compacted = None
             if (
@@ -323,7 +363,11 @@ def monitor(db, server, j, events, telemetry, workspace, *, new_thread=False):
                     "SELECT flagged FROM sessions WHERE id=?", (j["session"],)
                 ).fetchone()[0]
             ):
-                compacted = compact(server, j["thread"])
+                compacted = (
+                    compact(server, j["thread"])
+                    if reserve_compaction(db, j)
+                    else "unavailable"
+                )
             return complete_turn(db, j, state, workspace, compacted)
 
 

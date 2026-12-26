@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -64,14 +65,37 @@ def bounds(period, name, at):
     return int(start.timestamp()), int(end.timestamp())
 
 
+def review_key(kind, body, parent, nonce):
+    # Keep the nonce with the commitment so even identical previews are one-use.
+    return nonce + hash_text(json.dumps([kind, body, parent, nonce]))[:32]
+
+
+def reviewed(r):
+    require(
+        r
+        and r["digest"]
+        == review_key(r["kind"], r["body"], r["parent"], r["digest"][:32]),
+        "Review changed or missing. Review again.",
+    )
+    p = json.loads(r["body"])
+    validate(r["kind"], p)
+    return p
+
+
 def active(db):
-    return [
-        dict(json.loads(r["body"]), revision=r["digest"])
-        for r in db.execute(
-            "SELECT * FROM meter_reviews WHERE kind='budget' AND approved IS NOT NULL ORDER BY rowid DESC"
-        )
-        if ops.setting(db, "meter_" + json.loads(r["body"])["scope"]) == r["digest"]
-    ]
+    policies = []
+    for scope in ("hub", "project"):
+        key = ops.setting(db, "meter_" + scope)
+        if key is None:
+            continue
+        r = db.execute(
+            "SELECT * FROM meter_reviews WHERE kind='budget' AND approved IS NOT NULL AND digest=?",
+            (key,),
+        ).fetchone()
+        p = reviewed(r)
+        require(p["scope"] == scope, "Invalid spending policy scope.")
+        policies.append(dict(p, revision=key))
+    return policies
 
 
 def validate(kind, p):
@@ -130,7 +154,7 @@ def preview(db, kind, p):
     validate(kind, p)
     parent = ops.setting(db, "meter_" + p["scope"]) if kind == "budget" else None
     body = json.dumps(p, sort_keys=True)
-    key = hash_text(json.dumps([kind, body, parent, secrets.token_hex(16)]))
+    key = review_key(kind, body, parent, secrets.token_hex(16))
     db.execute(
         "INSERT INTO meter_reviews VALUES(?,?,?,?,NULL,NULL)", (key, kind, body, parent)
     )
@@ -150,8 +174,7 @@ def approve(db, kind, key):
         (key, kind),
     ).fetchone()
     require(r, "Review a fresh proposal.")
-    p = json.loads(r["body"])
-    validate(kind, p)
+    p = reviewed(r)
     if kind == "budget":
         name = "meter_" + p["scope"]
         require(ops.setting(db, name) == r["parent"], "Policy changed. Review again.")
@@ -161,6 +184,13 @@ def approve(db, kind, key):
             ).fetchone(),
             "Disarm the goal before changing spending policy.",
         )
+        if p["mode"] == "hard":
+            require(
+                not db.execute(
+                    "SELECT 1 FROM meter_operations WHERE actual IS NULL"
+                ).fetchone(),
+                "Reconcile outstanding operations before enabling a hard budget.",
+            )
         ops.save(db, name, key)
     else:
         require(
@@ -193,9 +223,9 @@ def approve(db, kind, key):
 
 def balance(db, p):
     start, end = bounds(p["period"], p["zone"], now())
-    spent, pending = db.execute(
+    spent, pending, unknown = db.execute(
         """SELECT coalesce(sum(CASE WHEN settled>=? AND settled<? THEN actual END),0),
-        coalesce(sum(CASE WHEN actual IS NULL THEN reserved END),0) FROM meter_operations""",
+        coalesce(sum(CASE WHEN actual IS NULL THEN reserved END),0), count(CASE WHEN actual IS NULL AND coalesce(reserved,0)=0 THEN 1 END) FROM meter_operations""",
         (start, end),
     ).fetchone()
     return dict(
@@ -204,8 +234,21 @@ def balance(db, p):
         end=end,
         spent=spent,
         pending=pending,
-        available=p["cents"] - spent - pending,
+        unquantified=unknown,
+        available=p["cents"] - max(0, spent) - pending,
     )
+
+
+def status(db):
+    # Inspection and emergency controls stay usable if the launcher fails closed.
+    try:
+        return [balance(db, p) for p in active(db)]
+    except (Problem, ValueError, sqlite3.Error):
+        return [
+            {
+                "error": "Spending policy unavailable. Check authorization before starting work."
+            }
+        ]
 
 
 def alerts(db):
@@ -219,6 +262,24 @@ def alerts(db):
                 (p["revision"], b["start"], n, now()),
             ).rowcount:
                 event(db, "meter.warning", scope=p["scope"], threshold=n)
+
+
+def legacy(db, extra, *, goal_reserve=None):
+    for b in db.execute("SELECT * FROM budgets WHERE cents IS NOT NULL"):
+        meter = db.execute(
+            "SELECT * FROM spending WHERE scope=?", (b["scope"],)
+        ).fetchone()
+        require(meter and 0 <= now() - meter["observed"] < 300, "Refresh spending.")
+        outstanding = db.execute(
+            """SELECT coalesce(sum(coalesce(actual,reserved)),0)
+          FROM meter_operations WHERE actual IS NULL OR settled>=?""",
+            (meter["observed"],),
+        ).fetchone()[0]
+        require(
+            goal_reserve != 0
+            and meter["cents"] + max(0, outstanding) + extra <= b["cents"],
+            "Project spending cap needs a per-turn reservation and remaining balance.",
+        )
 
 
 def reserve(db, run, worker, model, source, *, maximum=None, family=None):
@@ -238,6 +299,9 @@ def reserve(db, run, worker, model, source, *, maximum=None, family=None):
         else max((p["reserve"] for p in scopes), default=0)
     )
     require(number(amount), "Invalid maximum.")
+    if maximum != 0:
+        # A legacy reading-only allowance still needs positive headroom.
+        legacy(db, amount or 1)
     for p in scopes:
         require(
             p["mode"] != "hard" or maximum is not None,
@@ -276,18 +340,20 @@ def reserve(db, run, worker, model, source, *, maximum=None, family=None):
 
 
 def check(db, run):
-    for p in active(db):
+    scopes = [p for p in active(db) if p["mode"] != "off"]
+    r = db.execute("SELECT * FROM meter_operations WHERE run=?", (run,)).fetchone()
+    require(
+        r
+        and sorted(json.loads(r["revision"] or "[]"))
+        == sorted(p["revision"] for p in scopes)
+        and (r["actual"] is None or r["source"] == "ollama"),
+        "Spending authorization changed or already settled.",
+    )
+    if r["source"] != "ollama":
+        legacy(db, 0 if r["reserved"] else 1)
+    for p in scopes:
         if p["mode"] in ("hard", "estimate"):
-            r = db.execute(
-                "SELECT * FROM meter_operations WHERE run=?", (run,)
-            ).fetchone()
-            require(
-                r
-                and p["revision"] in json.loads(r["revision"] or "[]")
-                and (r["actual"] is None or r["source"] == "ollama")
-                and balance(db, p)["available"] >= 0,
-                "Spending authorization changed or exhausted.",
-            )
+            require(balance(db, p)["available"] >= 0, "Spending allowance exhausted.")
 
 
 def manager(db, model, source="codex", worker="M01"):
@@ -337,6 +403,13 @@ def adjust(db, run, cents, reference, reason):
         "SELECT coalesce(sum(actual),0) FROM meter_operations WHERE corrects=?", (run,)
     ).fetchone()[0]
     require(row["actual"] + prior + cents >= 0, "Refund exceeds original charge.")
+    require(
+        not db.execute(
+            "SELECT 1 FROM meter_operations WHERE receipt=?",
+            (hash_text(reference.strip()),),
+        ).fetchone(),
+        "Duplicate receipt.",
+    )
     key = "adjustment-" + secrets.token_hex(12)
     db.execute(
         """INSERT INTO meter_operations(run,worker,account,model,source,started,reserved,corrects,reason)
@@ -352,9 +425,74 @@ def adjust(db, run, cents, reference, reason):
             reason,
         ),
     )
-    settle(db, key, cents, hash_text(reference), correction=True)
+    settle(db, key, cents, hash_text(reference.strip()), correction=True)
     event(db, "meter.adjusted")
     return key
+
+
+def compact(db, run, days):
+    """Compact derived chart samples only. Preserve original evidence and keys."""
+    require(
+        type(days) is int and days >= 90, "Keep at least 90 days of minute summaries."
+    )
+    require(
+        db.execute(
+            "SELECT 1 FROM meter_operations WHERE run=? AND actual IS NOT NULL AND corrects IS NULL",
+            (run,),
+        ).fetchone(),
+        "Choose a settled operation.",
+    )
+    cutoff = (now() - days * 86400) // 900 * 900
+    name = "meter_compact_" + run
+    start = max(946684800, ops.setting(db, name, 0))
+    if cutoff <= start:
+        return {"merged": 0, "repeat": False}
+    # Quarter-hour boundaries align with modern civil-day and hour offsets.
+    merged = 0
+    rows = db.execute(
+        "SELECT * FROM usage_rollups WHERE run=? AND stamp>=? AND stamp<? AND stamp%900<>0 ORDER BY stamp LIMIT 5001",
+        (run, start, cutoff),
+    ).fetchall()
+    if len(rows) > 5000:
+        cutoff = rows[-1]["stamp"] // 900 * 900
+    for row in rows:
+        stamp = row["stamp"] // 900 * 900
+        if stamp >= cutoff:
+            break
+        prev = db.execute(
+            "SELECT * FROM usage_rollups WHERE run=? AND stamp=? AND currency=?",
+            (run, stamp, row["currency"]),
+        ).fetchone()
+
+        def combine(key, entry=row, prior=prev):
+            if entry[key] is None:
+                return None
+            return int(entry[key]) + (int(prior[key]) if prior else 0)
+
+        amount = combine("amount")
+        db.execute(
+            "INSERT OR REPLACE INTO usage_rollups VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                run,
+                stamp,
+                row["origin"],
+                row["currency"],
+                combine("tokens"),
+                str(amount) if amount is not None else None,
+                combine("measurements"),
+                combine("uncached"),
+                combine("cached"),
+                combine("output"),
+            ),
+        )
+        db.execute(
+            "DELETE FROM usage_rollups WHERE run=? AND stamp=? AND currency=?",
+            (run, row["stamp"], row["currency"]),
+        )
+        merged += 1
+    ops.save(db, name, cutoff)
+    event(db, "meter.compacted")
+    return {"merged": merged, "before": cutoff, "repeat": len(rows) > 5000}
 
 
 def record(db, run, seq, stamp, kind, counts, origin="provider"):
@@ -373,7 +511,7 @@ def record(db, run, seq, stamp, kind, counts, origin="provider"):
         "Invalid usage. Expected input, included cached input and output.",
     )
     op = db.execute("SELECT * FROM meter_operations WHERE run=?", (run,)).fetchone()
-    require(op, "Unknown operation.")
+    require(op and not op["corrects"], "Unknown operation or adjustment.")
     prev = db.execute(
         "SELECT * FROM usage_events WHERE run=? AND seq=?", (run, seq)
     ).fetchone()
@@ -399,6 +537,7 @@ def record(db, run, seq, stamp, kind, counts, origin="provider"):
         "INSERT INTO usage_events VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)",
         (run, seq, stamp, kind, origin, *counts, rate and rate[0]),
     )
+    cutoff = ops.setting(db, "meter_compact_" + run, 0)
     for r in db.execute(
         "SELECT * FROM usage_events WHERE run=? AND seq>=? ORDER BY seq LIMIT 2",
         (run, seq),
@@ -425,7 +564,8 @@ def record(db, run, seq, stamp, kind, counts, origin="provider"):
         )
         # Minute boundaries preserve civil periods in modern IANA zones.
         # Use Python integers for exact totals beyond SQLite's 64-bit range.
-        minute = r["stamp"] // 60 * 60
+        step = 900 if 946684800 <= r["stamp"] < cutoff else 60
+        minute = r["stamp"] // step * step
         bucket = db.execute(
             "SELECT * FROM usage_rollups WHERE run=? AND stamp=? AND currency=?",
             (run, minute, currency),
@@ -479,6 +619,29 @@ def units(db, r):
         "Counter reset or reversed time. Reconcile the stream.",
     )
     return i - c, c, o
+
+
+def counter(previous, current):
+    """Require monotone fresh-thread categories. An ambiguous stream stays unavailable."""
+    if previous is False or not isinstance(current, dict):
+        return False
+
+    def categories(u):
+        i, c, o = (
+            u.get(k) for k in ("inputTokens", "cachedInputTokens", "outputTokens")
+        )
+        if not all(map(number, (i, c, o))) or c > i:
+            return None
+        return i - c, c, o
+
+    values = categories(current)
+    if (
+        not values
+        or previous
+        and any(a < b for a, b in zip(values, categories(previous)))
+    ):
+        return False
+    return current
 
 
 def capture(db, run, u):

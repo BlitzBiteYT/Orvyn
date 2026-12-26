@@ -88,24 +88,12 @@ def history(db, task):
 
 
 def funding(db, p, extra):
-    for b in db.execute("SELECT * FROM budgets WHERE cents IS NOT NULL"):
-        meter = db.execute(
-            "SELECT * FROM spending WHERE scope=?", (b["scope"],)
-        ).fetchone()
-        require(
-            meter and 0 <= goals.now() - meter["observed"] < 300, "Refresh spending."
-        )
-        outstanding = db.execute(
-            "SELECT coalesce(sum(coalesce(actual,reserved)),0) FROM goal_actions WHERE actual IS NULL OR created>=?",
-            (meter["observed"],),
-        ).fetchone()[0]
-        require(
-            p["reserve"] and meter["cents"] + outstanding + extra <= b["cents"],
-            "Project spending cap needs a per-turn reservation and remaining balance.",
-        )
+    from . import metering
+
+    metering.legacy(db, extra, goal_reserve=p["reserve"])
 
 
-def eligible(db, g, p, m, previous=None):
+def eligible(db, g, p, m, previous=None, *, reserved=False):
     require(
         goals.now() < g["deadline"] - p["finish_seconds"],
         "Finishing existing work only.",
@@ -150,7 +138,7 @@ def eligible(db, g, p, m, previous=None):
         calls < p["calls"] and cents + p["reserve"] <= p["cents"],
         "Goal budget exhausted.",
     )
-    funding(db, p, p["reserve"])
+    funding(db, p, 0 if reserved else p["reserve"])
     prior = history(db, n)
     failed = db.execute("SELECT failures FROM repairs WHERE task=?", (n,)).fetchone()
     if failed:
@@ -195,7 +183,7 @@ def guard_start(db, args, t, worker, kind, run=None):
         p = json.loads(g["body"])["plan"]
     else:
         p = live(db, g)
-    cycle = eligible(db, g, p, m, t)
+    cycle = eligible(db, g, p, m, t, reserved=bool(run))
     if run:
         db.execute(
             """INSERT INTO goal_actions(run,goal,task,worker,cycle,generation,state,reserved,created)

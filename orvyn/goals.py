@@ -4,6 +4,7 @@ import difflib
 import json
 import os
 import re
+import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -339,7 +340,9 @@ def snapshot(db, p):
         ready = {k for k, v in graph.items() if not v}
         require(ready, "Milestones conflict with task dependencies.")
         graph = {k: v - ready for k, v in graph.items() if k not in ready}
+    revisions = [ops.setting(db, "meter_" + scope) for scope in ("hub", "project")]
     return {
+        **({"spending_revisions": revisions} if any(revisions) else {}),
         "budgets": [
             dict(b) for b in db.execute("SELECT * FROM budgets ORDER BY scope")
         ],
@@ -361,7 +364,13 @@ def interrupt(db, g, state, reason):
     ).fetchall():
         ops.restrict(db, t, "goal")
     event(db, "goal." + state, number=g["id"])
-    archive(db, g["id"])
+    try:
+        archive(db, g["id"])
+    except sqlite3.OperationalError as exc:
+        if "meter_operations" not in str(exc):
+            raise
+        # Do not roll back a stop because the optional report could not be built.
+        event(db, "goal.report_unavailable", number=g["id"])
 
 
 def archive(db, number):
@@ -623,7 +632,9 @@ def ledger(db, g):
     if json.loads(g["body"])["plan"]["milestones"][0].get("handoff"):
         return 0, 0
     return db.execute(
-        "SELECT count(*),coalesce(sum(coalesce(actual,reserved)),0) FROM goal_actions WHERE goal=?",
+        """SELECT count(*),coalesce(sum(coalesce(a.actual,a.reserved) +
+           coalesce((SELECT sum(c.actual) FROM meter_operations c WHERE c.corrects=a.run),0)),0)
+           FROM goal_actions a WHERE a.goal=?""",
         (g["id"],),
     ).fetchone()
 
@@ -648,7 +659,7 @@ def report(db, number=None):
             diagnosis=ops.setting(db, "goal_diagnosis_" + a["run"]),
         )
         for a in db.execute(
-            """SELECT a.*,j.state provider,j.turn,x.branch,x.start_sha,g.digest FROM goal_actions a JOIN attempts x USING(run) JOIN goals g ON g.id=a.goal LEFT JOIN jobs j USING(run)
+            """SELECT a.*,coalesce((SELECT sum(actual) FROM meter_operations WHERE corrects=a.run),0) AS correction_cents,j.state provider,j.turn,x.branch,x.start_sha,g.digest FROM goal_actions a JOIN attempts x USING(run) JOIN goals g ON g.id=a.goal LEFT JOIN jobs j USING(run)
         WHERE a.goal=? ORDER BY a.rowid""",
             (g["id"],),
         )
@@ -714,10 +725,12 @@ def report(db, number=None):
                 else "Check dependencies and launch limits",
             }
         )
+
     from . import metering
 
+    balances = metering.status(db)
     return {
-        "spending_policies": [metering.balance(db, p) for p in metering.active(db)],
+        "spending_policies": balances,
         "id": g["id"],
         "digest": g["digest"],
         "state": g["state"],
@@ -733,7 +746,8 @@ def report(db, number=None):
         "calls_left": p["calls"] - calls,
         "committed_cents": cents,
         "unsettled_cents": sum(a["reserved"] for a in actions if a["actual"] is None),
-        "actual_cents": sum(a["actual"] for a in actions if a["actual"] is not None)
+        "actual_cents": cents
+        - sum(a["reserved"] for a in actions if a["actual"] is None)
         if any(a["actual"] is not None for a in actions)
         else None,
         "unknown_charges": sum(a["actual"] is None for a in actions),
@@ -936,13 +950,13 @@ def command(db, a):
                 and plain(a.receipt)
                 and db.execute(
                     "UPDATE goal_actions SET actual=?,receipt=? WHERE run=? AND actual IS NULL AND state NOT IN ('dispatch','testing','unknown')",
-                    (a.cents, digest(a.receipt.encode()), a.run),
+                    (a.cents, digest(a.receipt.strip().encode()), a.run),
                 ).rowcount,
                 "Use an unsettled returned attempt and nonnegative cents.",
             )
             from . import metering
 
-            metering.settle(db, a.run, a.cents, digest(a.receipt.encode()))
+            metering.settle(db, a.run, a.cents, digest(a.receipt.strip().encode()))
             event(db, "goal.settled", run=a.run)
         result = report(db)
     else:

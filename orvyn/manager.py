@@ -120,7 +120,10 @@ def codex(db, p, prompt, emit, check, meta, files):
         with write(db):
             check()
             operation = metering.manager(
-                db, result["model"], worker=p.get("meter_worker", "M01")
+                db,
+                result["model"],
+                "codex-fast" if p["speed"] == "fast" else "codex",
+                worker=p.get("meter_worker", "M01"),
             )
             db.execute(
                 "UPDATE meter_operations SET account=? WHERE run=?",
@@ -168,7 +171,7 @@ def codex(db, p, prompt, emit, check, meta, files):
                     and arg.get("threadId") == thread
                     and isinstance(arg.get("tokenUsage"), dict)
                 ):
-                    totals = arg["tokenUsage"].get("total")
+                    totals = metering.counter(totals, arg["tokenUsage"].get("total"))
                 usage = native.reading({"thread": thread, "turn": turn}, msg)
                 if usage:
                     meta["usage"] = usage

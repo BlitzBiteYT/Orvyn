@@ -315,3 +315,271 @@ class Meter(unittest.TestCase):
         self.assertEqual(
             r["total"]["categories"], {"uncached": 300, "cached": 0, "output": 0}
         )
+
+    def test_local_month_replay_after_restart(self):
+        db = self.db
+        t = date("2025-04-01T04:00:00")
+        rate = {
+            "model": "fixture",
+            "source": "managed",
+            "currency": "USD",
+            "input": 1000000,
+            "cached": 0,
+            "output": 0,
+            "start": 0,
+            "end": t,
+            "reference": "fixture",
+        }
+        self.enable("rates", rate)
+        for worker in ("W01", "W02"):
+            m.reserve(db, worker, worker, "fixture", "managed")
+            m.record(db, worker, 1, t - 2, "cumulative", [10, 0, 0])
+        self.enable("rates", dict(rate, start=t, end=t + 60, input=2000000))
+        for worker in ("W01", "W02"):
+            m.record(db, worker, 3, t, "cumulative", [30, 0, 0])
+        db.commit()
+        db.close()
+        db = connect(self.path)
+        self.addCleanup(db.close)
+        db.execute("BEGIN IMMEDIATE")
+        for worker in ("W01", "W02"):
+            for n in (2, 1, 3, 2):
+                m.record(db, worker, n, t + n - 3, "cumulative", [10 * n, 0, 0])
+        for at, total in [(t - 1, 40), (t, 20)]:
+            r = insights.summary(db, {"at": at, "zone": "America/New_York"})
+            self.assertEqual(r["total"]["tokens"], total)
+            self.assertEqual(sum(w["tokens"] for w in r["workers"].values()), total)
+            self.assertEqual(r["total"]["estimates"], {"USD": "0.00004"})
+
+    def test_policy_commitment_and_revocation(self):
+        db = self.db
+        key = m.preview(db, "budget", policy())["digest"]
+        db.execute("UPDATE meter_reviews SET body=?", (json.dumps(policy("off")),))
+        with self.assertRaises(store.Problem):
+            m.approve(db, "budget", key)
+        self.enable("budget", policy())
+        self.enable("budget", dict(policy(), scope="hub"))
+        m.reserve(db, "one", "W01", "fixture", "manual")
+        m.check(db, "one")
+        self.enable("budget", policy("off"))
+        with self.assertRaises(store.Problem):
+            m.check(db, "one")
+        db.execute("DELETE FROM meter_reviews")
+        with self.assertRaises(store.Problem):
+            m.reserve(db, "two", "W02", "fixture", "manual")
+
+    def test_cross_scope_and_late_settlement(self):
+        db = self.db
+        self.enable("budget", policy())
+        db.execute("INSERT INTO budgets(scope,cents) VALUES('project',100)")
+        db.execute("INSERT INTO spending VALUES('project',30,?)", (m.now(),))
+        m.reserve(db, "manager-1", "M01", "m", "codex")
+        m.check(db, "manager-1")
+        with self.assertRaises(store.Problem):
+            m.reserve(db, "w", "W01", "m", "managed")
+        db.execute("UPDATE meter_operations SET started=1")
+        m.settle(db, "manager-1", 32, m.hash_text("one"))
+        with self.assertRaises(store.Problem):
+            m.reserve(db, "w", "W01", "m", "managed")
+        with self.assertRaises(store.Problem):
+            m.adjust(db, "manager-1", 1, " one ", "duplicate")
+        self.assertEqual(
+            db.execute("SELECT count(*) FROM meter_operations").fetchone()[0], 1
+        )
+
+    def test_manager_lock_and_unknown_job(self):
+        from orvyn import context
+
+        db = self.db
+        with (
+            patch("orvyn.context.home", return_value=self.path.parent),
+            context.manager_lock(),
+            self.assertRaises(store.Problem),
+            insights.lock_managers(["manager-1"]),
+        ):
+            self.fail("live turn released")
+        db.execute(
+            "INSERT INTO jobs(run,provider,workspace,version,state) VALUES('r','managed','local','fixture','unknown')"
+        )
+        for run in ("r", "compact-r"):
+            with self.assertRaises(store.Problem):
+                insights.idle(db, run)
+
+    def test_owner_challenge_and_expiry(self):
+        from orvyn import owner
+
+        db = self.db
+        s = owner.Session(None)
+        with self.assertRaises(store.Problem):
+            s.auth({"Authorization": "Bearer viewer"}, "insights")
+        s.connected = True
+        payload = {
+            "op": "budget",
+            "digest": m.preview(db, "budget", policy())["digest"],
+        }
+        data = {"id": "insights", "payload": payload}
+        data.update(owner.api(db, s, "challenge", data))
+        with patch("time.monotonic", return_value=s.challenge[3] + 3):
+            with self.assertRaisesRegex(store.Problem, "Changed action"):
+                s.confirm(db, dict(data, payload=dict(payload, op="rates")))
+            with self.assertRaises(store.Problem):
+                s.confirm(db, data)
+        self.assertFalse(m.active(db))
+        s.expires = 0
+        with self.assertRaises(store.Problem):
+            owner.api(db, s, "insights", {"op": "summary"})
+
+    def test_cost_coverage_and_corrections(self):
+        from orvyn import goals
+
+        db = self.db
+        self.assertFalse(
+            forecasts.recommendation(
+                [(10, True)] * 18 + [(None, True)] * 2, [(20, True)] * 20
+            )
+        )
+        db.execute(
+            "INSERT INTO plans(id,goal,draft,author,base,state) VALUES(1,'test','test','fixture','base','running')"
+        )
+        db.execute(
+            "INSERT INTO attempts(run,worker,model,source,task,number) VALUES('r','W01','fixture','managed',1,1)"
+        )
+        db.execute(
+            "INSERT INTO goal_actions(run,goal,task,worker,cycle,generation,state,reserved,actual,created) VALUES('r',1,1,'W01',0,1,'passed',50,40,1)"
+        )
+        m.reserve(db, "r", "W01", "fixture", "managed", family="small")
+        db.execute("UPDATE meter_operations SET finished=started+10,outcome='passed'")
+        m.settle(db, "r", 40, "receipt")
+        m.adjust(db, "r", 20, "added", "charge")
+        g = {"id": 1, "body": json.dumps({"plan": {"milestones": [{}]}})}
+        self.assertEqual(tuple(goals.ledger(db, g)), (1, 60))
+        self.assertFalse(insights.summary(db, {})["models"])
+        db.execute("UPDATE plans SET state='done'")
+        result = insights.summary(db, {"goal": 1})
+        self.assertEqual(result["models"][0]["attested_cents_per_success"], 60)
+        self.assertEqual(result["total"]["attested_cents"], 60)
+
+    def test_compacted_late_counter_and_replay(self):
+        db = self.db
+        t = date("2020-01-01T00:00:00")
+        m.reserve(db, "r", "W01", "m", "managed")
+        for n in (1, 3):
+            m.record(db, "r", n, t + n * 60, "cumulative", [n * 10, 0, 0])
+        with self.assertRaises(store.Problem):
+            m.compact(db, "r", 90)
+        m.settle(db, "r", 0, "free")
+        self.assertEqual(m.compact(db, "r", 90)["merged"], 2)
+        m.record(db, "r", 2, t + 120, "cumulative", [20, 0, 0])
+        self.assertFalse(m.record(db, "r", 1, t + 60, "cumulative", [10, 0, 0]))
+        self.assertEqual(
+            db.execute("SELECT count(*) FROM usage_rollups").fetchone()[0], 1
+        )
+        result = insights.summary(db, {"at": t})
+        self.assertEqual(result["total"]["tokens"], 30)
+        self.assertEqual(result["workers"]["W01"]["history"], {"2020-01-01": 30})
+        self.assertEqual(result["operations"][0]["event_count"], 3)
+
+    def test_alerts_and_unenforceable_prior_turn(self):
+        db = self.db
+        m.reserve(db, "old", "W01", "m", "managed")
+        with self.assertRaises(store.Problem):
+            self.enable("budget", policy("hard"))
+        self.enable("budget", policy())
+        self.assertEqual(insights.summary(db, {})["budgets"][0]["unquantified"], 1)
+        m.settle(db, "old", 520, "bill")
+        with self.assertRaises(store.Problem):
+            m.reserve(db, "new", "W02", "m", "managed")
+        alert = insights.warnings(db)[0]
+        args = [alert[k] for k in ("revision", "start", "threshold")]
+        first = insights.acknowledge(db, *args)
+        self.assertEqual(first, insights.acknowledge(db, *args))
+        self.assertEqual(insights.warnings(db)[0]["acknowledged"], first)
+        self.assertEqual(len(insights.warnings(db)), 4)
+
+    def test_regressing_counters_and_quota_redaction(self):
+        first = {"inputTokens": 20, "cachedInputTokens": 2, "outputTokens": 10}
+        self.assertEqual(m.counter(None, first), first)
+        invalid = m.counter(first, dict(first, inputTokens=18))
+        self.assertFalse(m.counter(invalid, first))
+        db = self.db
+        stamp = m.now()
+        db.execute(
+            """INSERT INTO members(slot,role,workspace,enabled,observed,last_seen,reading)
+          VALUES('W01','worker','sensitive-workspace',1,?,?,?)""",
+            (
+                stamp,
+                stamp,
+                json.dumps(
+                    [
+                        {
+                            "used": 15,
+                            "reset": None,
+                            "bucket": "sensitive-bucket",
+                            "extra": "sensitive-extra",
+                        }
+                    ]
+                ),
+            ),
+        )
+        with (
+            patch("socket.socket", side_effect=AssertionError("network")),
+            patch("subprocess.Popen", side_effect=AssertionError("process")),
+        ):
+            for action in (
+                "summary",
+                "workers",
+                "costs",
+                "compare",
+                "forecast",
+                "reconcile",
+            ):
+                self.assertNotIn(
+                    "sensitive", json.dumps(insights.summary(db, {"action": action}))
+                )
+
+    def test_interrupted_upgrade_is_atomic(self):
+        db = self.db
+        db.execute("DROP TABLE budget_alerts")
+        db.execute("PRAGMA user_version=12")
+        db.commit()
+        with (
+            patch.object(
+                migrations, "SCHEMA13", migrations.SCHEMA13 + "INVALID STATEMENT;"
+            ),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            migrations.migrate(db, store.SHARED_SCHEMA)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+        self.assertIsNone(
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='budget_alerts'"
+            ).fetchone()
+        )
+        migrations.migrate(db, store.SHARED_SCHEMA)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+
+    def test_context_disconnect_and_compaction(self):
+        from orvyn import context
+
+        db = self.db
+        db.execute(
+            "INSERT INTO plans(id,goal,draft,author,base,state,run) VALUES(1,'g','d','f','b','running','r')"
+        )
+        db.execute(
+            "INSERT INTO attempts(run,task,number,worker,source,model) VALUES('r',1,1,'W01','managed','fixture')"
+        )
+        db.execute(
+            "INSERT INTO jobs(run,provider,workspace,version,state,observed) VALUES('r','managed','local','fixture','running',?)",
+            (m.now(),),
+        )
+        context.assigned(db, "W01", "r")
+        s = context.session(db, "W01")
+        db.execute("UPDATE sessions SET used=150,window=1000,signal='codex-last'")
+        for n in range(6):
+            context.record_reading(
+                db, s, "r", 100 + 10 * n, 1000, "codex-last", m.now() - 150 + 30 * n, 90
+            )
+        self.assertEqual(forecasts.context_ranges(db)[0]["samples"], 6)
+        for state, compact in [("unknown", None), ("running", "completed")]:
+            db.execute("UPDATE jobs SET state=?,compact=?", (state, compact))
+            self.assertFalse(forecasts.context_ranges(db))

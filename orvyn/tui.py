@@ -90,9 +90,18 @@ def hub(db, width, height, offset):
     section(
         "SPENDING",
         [
-            f"{b['scope']} · {b['mode']} · {b['available']}¢ available · {b['pending']}¢ reserved"
-            for b in (metering.balance(db, p) for p in metering.active(db))
-            if b["mode"] != "off"
+            b.get("error")
+            or (
+                f"{b['scope']} · {b['mode']} · "
+                + (
+                    f"{b['unquantified']} charges unknown"
+                    if b["unquantified"]
+                    else f"{b['available']}¢ available"
+                )
+                + f" · {b['pending']}¢ reserved"
+            )
+            for b in metering.status(db)
+            if b.get("mode") != "off"
         ],
     )
     sessions = context.snapshot(db)

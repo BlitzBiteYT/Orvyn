@@ -1526,7 +1526,7 @@ async function refreshUsage() {
     ["Known tokens", fmt(t.tokens)],
     ["Estimated cost", prices(t)],
     ["Owner attested", money(t.attested_cents)],
-    ["Outstanding estimates", money(t.reserved_cents)],
+    ["Outstanding estimates", t.unquantified ? (t.reserved_cents ? money(t.reserved_cents)+" + " : "")+t.unquantified+" unknown" : money(t.reserved_cents)],
   ]
     .map(
       ([k, v]) =>
@@ -1549,22 +1549,23 @@ async function refreshUsage() {
      .join("") || "<p>No token readings in this period.</p>"
  }
  <small>Only observed periods appear. Missing measurements are excluded from totals.</small>
- <div class="meter-table"><table><thead><tr><th>Worker</th><th>Tokens</th><th>Uncached</th><th>Cached</th><th>Output</th><th>Estimate</th><th>Attested</th><th>Missing</th></tr></thead><tbody>${Object.entries(
+ <div class="meter-table"><table><thead><tr><th>Worker</th><th>Tokens</th><th>Uncached</th><th>Cached</th><th>Output</th><th>Estimate</th><th>Attested</th><th>Missing</th><th>Latest interval</th></tr></thead><tbody>${Object.entries(
    r.workers,
  )
    .map(
      ([w, g]) =>
-       `<tr><td>${esc(w)}</td><td>${fmt(g.tokens)}</td><td>${fmt(g.categories.uncached)}</td><td>${fmt(g.categories.cached)}</td><td>${fmt(g.categories.output)}</td><td>${prices(g)}</td><td>${money(g.attested_cents)}</td><td>${g.missing}</td></tr>`,
+       `<tr><td>${esc(w)}</td><td>${fmt(g.tokens)}</td><td>${fmt(g.categories.uncached)}</td><td>${fmt(g.categories.cached)}</td><td>${fmt(g.categories.output)}</td><td>${prices(g)}</td><td>${money(g.attested_cents)}</td><td>${g.missing}</td><td>${when(g.last_bucket)}</td></tr>`,
    )
    .join("")}</tbody></table></div></article>
- <article class="panel"><h2>Current limits · All assignments</h2>${r.budgets.map((b) => `<p>${esc(b.scope)} · ${esc(b.mode)} · ${money(b.available)} left · ${money(b.pending)} reserved · ${esc(b.zone)}</p>`).join("") || "<p>No Phase 12 spending policy. Existing project caps still apply.</p>"}
+ <article class="panel"><h2>Current limits · All assignments</h2>${r.budgets.map((b) => b.error ? esc(b.error) : `<p>${esc(b.scope)} · ${esc(b.mode)} · ${b.unquantified ? b.unquantified+" unknown charges · "+money(b.available)+" before those charges" : money(b.available)+" left"} · ${money(b.pending)} reserved · ${esc(b.zone)}</p>`).join("") || "<p>No Phase 12 spending policy. Existing project caps still apply.</p>"}
+ ${r.alerts.filter(a=>!a.acknowledged).map(a=>`<p>Warning · ${esc(a.threshold)}% committed · ${when(a.created)}</p>`).join("")}
  <small>Hard limits block external turns without an enforceable maximum.</small></article>
  <article class="panel"><h2>Account windows</h2>${r.quota.map(q=>`<h3>${esc(q.worker)} · ${esc(q.workspace)}</h3><small>${esc(q.status)} · ${when(q.observed)}</small>${(q.windows||[]).map(w=>`<p>${esc(w.bucket)} · ${esc(w.window)} · ${esc(w.used)}% used · Reset ${when(w.reset)}</p>`).join("")}`).join("") || "<p>No paired account readings.</p>"}</article>
  <article class="panel"><h2>Forecasts</h2><p>${r.completion.reason?esc(r.completion.reason):"Next wave · "+span(r.completion.seconds)+" · "+Math.round(r.completion.deadline_risk*100)+"% risk of missing the deadline"}</p>
  ${r.context.map(c=>`<p>${esc(c.worker)} · Time to ${c.threshold}% context · ${span(c.seconds)}</p>`).join("") || "<small>Context forecast unavailable. Check the active session and recent readings.</small>"}</article>
- <article class="panel"><h2>Model comparisons</h2>${r.models.map((g) => `<p>${esc(g.family)} · ${esc(g.model)} · ${g.tasks} tasks · ${Math.round(100 * g.success)}% passed · ${money(g.attested_cents_per_success)} per success</p>`).join("") || "<p>Classify tasks before dispatch to compare similar work.</p>"}
+ <article class="panel"><h2>Model comparisons</h2>${r.models.map((g) => `<p>${esc(g.family)} · ${esc(g.model)} · ${esc(g.source)} · ${g.tasks} tasks · ${g.priced} priced · ${Math.round(100 * g.success)}% passed · ${money(g.attested_cents_per_success)} per success</p>`).join("") || "<p>Classify tasks before dispatch to compare similar work.</p>"}
  <p>${esc(r.recommendations.join(" ") || "No supported model change.")}</p><small>${esc(r.forecast_note)}</small></article>
- ${details("Account windows · On-demand readings", r.quota)}${details("Forecasts and sample sizes", { context: r.context, models: r.models, completion: r.completion })}${details("Rates and warning history", { rates: r.rates, alerts: r.alerts })}${details("Operations and price evidence", r.operations)}
+ ${details("Account windows · On-demand readings", r.quota)}${details("Forecasts and sample sizes", { context: r.context, models: r.models, completion: r.completion })}${details("Cost by measurement source", t.cost_by_origin)}${details("Worker history", r.workers)}${details("Rates and warning history", { rates: r.rates, alerts: r.alerts })}${details("Operations and price evidence", r.operations)}
  <div class="actions">${r.offset ? btn("meter-page", "Previous", r.offset - 50) : ""}${r.offset + 50 < t.operations ? btn("meter-page", "Next", r.offset + 50) : ""}</div>`;
   body.querySelectorAll("details").forEach((node,i)=>{node.open=!!expanded[i]});
 }
