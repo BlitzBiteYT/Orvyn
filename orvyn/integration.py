@@ -307,7 +307,9 @@ def record(db, args):
             )
             t = wf.current(db, t["id"])
     if kind == "build":
-        source, command, output, passed = test(db, cfg, t, args, args.sha)
+        source, command, output, passed = test(
+            db, cfg, t, args, args.sha, isolated=True
+        )
         evidence = {"command": command, "output": output}
     elif args.local:
         evidence, passed = local_checks(db, cfg, t, args.local)

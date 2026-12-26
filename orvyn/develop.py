@@ -592,7 +592,7 @@ def publish(db, n, authorize):
 
 
 def overview(db):
-    from . import devrunner
+    from . import devrunner, goals
 
     n = current(db)
     source, tree = revision(db, n) if n else ({}, {})
@@ -621,6 +621,7 @@ def overview(db):
         "publications": rows("SELECT * FROM dev_publications"),
         "flags": sorted(f for f in FLAGS if enabled(f)),
         "runner": devrunner.capabilities(),
+        "goal_docs": goals.report(db)["documentation"] if goals.latest(db) else None,
     }
 
 

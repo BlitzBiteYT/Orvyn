@@ -9,7 +9,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import access, devrunner, git, knowledge, policy, profiles, scheduler, workflow
+from . import (
+    access,
+    devrunner,
+    git,
+    goal_quality,
+    knowledge,
+    policy,
+    profiles,
+    scheduler,
+    workflow,
+)
 from . import operations as ops
 from .develop import digest, encode
 from .store import Problem, config, event, require, tasks, unique_fields, write
@@ -137,7 +147,7 @@ def validate(p):
     for key, lo, hi in (
         ("seconds", 1, 86400),
         ("concurrency", 1, 4),
-        ("calls", 1, 400),
+        ("calls", 0, 400),
         ("repairs", 0, 3),
         ("cents", 0, 10**9),
         ("reserve", 0, 10**9),
@@ -168,7 +178,10 @@ def validate(p):
     for m in p["milestones"]:
         require(
             isinstance(m, dict)
-            and set(m) == {"task", "outcome", "depends", "worker", "model"}
+            and set(m) - {"successor_of", "handoff"}
+            == {"task", "outcome", "depends", "worker", "model"}
+            and type(m.get("successor_of", 0)) is int
+            and type(m.get("handoff", False)) is bool
             and plain(m["outcome"])
             and plain(m["model"])
             and m["worker"] in profiles.SLOTS[1:5],
@@ -188,6 +201,14 @@ def validate(p):
         ready = {k for k, v in graph.items() if not v}
         require(ready, "Missing or cyclic milestone dependency.")
         graph = {k: v - ready for k, v in graph.items() if k not in ready}
+    if any(m.get("handoff") for m in p["milestones"]):
+        require(
+            all(m.get("handoff") for m in p["milestones"])
+            and not any(p[k] for k in ("calls", "reserve", "cents", "repairs")),
+            "Use a separate verification-only window with zero calls, cents, reserve and repairs.",
+        )
+    else:
+        require(p["calls"] > 0, "Allow at least one managed call.")
     names = set()
     require(
         isinstance(p["gates"], list) and 1 <= len(p["gates"]) <= 12,
@@ -217,7 +238,8 @@ def validate(p):
 def snapshot(db, p):
     cfg = config(db)
     require(
-        not policy.local(cfg) and not policy.isolated,
+        (not policy.local(cfg) and not policy.isolated)
+        or all(m.get("handoff") for m in p["milestones"]),
         "Offline projects cannot start managed turns.",
     )
     require(
@@ -242,12 +264,45 @@ def snapshot(db, p):
             "Resolve task holds first.",
         )
         require(
-            not profiles.member(db, w)
+            (m.get("handoff") or not profiles.member(db, w))
             and not db.execute(
                 "SELECT 1 FROM schedules WHERE enabled=1 AND task=?", (n,)
             ).fetchone(),
             "Remove conflicting schedule or paired worker.",
         )
+        if m.get("handoff"):
+            recorded = goal_quality.evidence(db, t)
+            require(
+                t["source"] in ("manual", "tmux", "ssh", "cloud", "ollama")
+                and (
+                    t["state"] == "paused" or recorded and recorded["state"] == "passed"
+                )
+                and t["worker"] == w
+                and t["model"] == m["model"]
+                and t["checkpoint"]
+                and (
+                    not t["result"]
+                    or recorded
+                    and str(recorded["evidence"]) == str(t["result"])
+                )
+                and db.execute(
+                    "SELECT 1 FROM attempts WHERE run=? AND branch=? AND start_sha<>?",
+                    (t["run"], t["branch"], t["checkpoint"]),
+                ).fetchone(),
+                "Select a stopped, untested handoff with its assigned worker, model and verified branch.",
+            )
+            if t["source"] == "ssh":
+                require(
+                    workflow.returned(db, t["run"]), "Wait for a signed worker result."
+                )
+            if t["source"] == "cloud":
+                require(
+                    db.execute(
+                        "SELECT 1 FROM jobs WHERE run=? AND state='verified' AND cancel=0",
+                        (t["run"],),
+                    ).fetchone(),
+                    "Retrieve and verify the Cloud result first.",
+                )
         worker = profiles.snapshot(db, w)
         require(worker["enabled"], "Disabled worker.")
         ops.development(db, w, n)
@@ -285,12 +340,12 @@ def snapshot(db, p):
         require(ready, "Milestones conflict with task dependencies.")
         graph = {k: v - ready for k, v in graph.items() if k not in ready}
     return {
+        "budgets": [
+            dict(b) for b in db.execute("SELECT * FROM budgets ORDER BY scope")
+        ],
         "project": {k: cfg[k] for k in ("repo", "remote", "target", "mode", "slots")},
         "tasks": items,
-        "runner": digest(
-            Path(devrunner.__file__).read_bytes()
-            + Path(devrunner.__file__).with_name("devchild.py").read_bytes()
-        ),
+        "runner": goal_quality.environment(p),
     }
 
 
@@ -306,6 +361,18 @@ def interrupt(db, g, state, reason):
     ).fetchall():
         ops.restrict(db, t, "goal")
     event(db, "goal." + state, number=g["id"])
+    archive(db, g["id"])
+
+
+def archive(db, number):
+    summary = report(db, number)
+    # The immutable review document already lives in goals.
+    for key in ("review", "diff"):
+        summary.pop(key, None)
+    db.execute(
+        "INSERT INTO goal_reports(goal,created,body) VALUES(?,?,?)",
+        (number, now(), encode(summary)),
+    )
 
 
 def draft(db, p, authorize=lambda: None):
@@ -328,7 +395,29 @@ def draft(db, p, authorize=lambda: None):
                 ),
                 "Use approved tasks.",
             )
+        origins = {}
+        for m in p["milestones"]:
+            t = workflow.current(db, m["task"])
+            prior = m.get("successor_of")
+            if not prior:
+                match = db.execute(
+                    """SELECT p.id FROM plans p JOIN repairs r ON r.task=p.id
+                    WHERE p.id<? AND p.state='closed' AND p.goal=? AND p.paths=? AND p.acceptance IS ?
+                    ORDER BY p.id DESC LIMIT 1""",
+                    (t["id"], t["goal"], t["paths"], t["acceptance"]),
+                ).fetchone()
+                prior = match and match[0]
+            if prior:
+                require(
+                    prior < t["id"]
+                    and db.execute(
+                        "SELECT 1 FROM plans WHERE id=? AND state='closed'", (prior,)
+                    ).fetchone(),
+                    "Successor must reference a previous closed task.",
+                )
+                origins[str(t["id"])] = prior
         body = {
+            "lineage": origins,
             "plan": p,
             "start": start,
             "end": end,
@@ -342,6 +431,12 @@ def draft(db, p, authorize=lambda: None):
             },
             "parent": old["digest"] if old else None,
             "permissions": [
+                "verify stopped handoff",
+                "isolated gates",
+                "propose documentation",
+            ]
+            if p["milestones"][0].get("handoff")
+            else [
                 "managed turn",
                 "retrieve",
                 "isolated gates",
@@ -372,8 +467,22 @@ def check(db, g):
         enabled("repairs")
     if p["concurrency"] > 1:
         enabled("parallel")
+    current = snapshot(db, p)
+    approved = body["snapshot"]
+    caps = {b["scope"]: b for b in current.pop("budgets")}
+    for prior in approved.get("budgets", []):
+        live = caps.get(prior["scope"], {})
+        require(
+            all(
+                live.get(k) and live[k] <= v
+                for k, v in prior.items()
+                if k != "scope" and v is not None
+            ),
+            "Approved budget relaxed. Review a fresh plan.",
+        )
     require(
-        fingerprint(body) == g["digest"] and snapshot(db, p) == body["snapshot"],
+        fingerprint(body) == g["digest"]
+        and current == {k: v for k, v in approved.items() if k != "budgets"},
         "Plan inputs changed. Draft and approve again.",
     )
     require(not config(db)["recovery"], "Recovery hold.")
@@ -402,8 +511,20 @@ def check(db, g):
 
 
 def require_source(db, t):
-    a = db.execute("SELECT * FROM goal_actions WHERE run=?", (t["run"],)).fetchone()
+    a = goal_quality.evidence(db, t)
     if a:
+        current = latest(db)
+        if current["id"] != a["goal"] and current["state"] in (
+            *ACTIVE,
+            "draft",
+            "approved",
+            "paused",
+        ):
+            require(
+                str(t["id"]) not in json.loads(current["body"])["snapshot"]["tasks"],
+                "A newer goal controls this task. Verify it under the new plan or disarm that plan.",
+            )
+        goal_quality.require_current(db, t, a)
         require(
             a["state"] == "passed"
             and a["sha"] == t["checkpoint"]
@@ -449,7 +570,8 @@ def transition(db, op, key, authorize=lambda: None):
             require(now() < (g["deadline"] or body["end"]), "Deadline passed.")
             require(
                 not db.execute(
-                    "SELECT 1 FROM goal_actions WHERE state IN ('dispatch','testing','unknown')"
+                    "SELECT 1 FROM goal_actions WHERE state IN ('dispatch','testing','unknown') OR (state='publication' AND goal<>?)",
+                    (g["id"],),
                 ).fetchone(),
                 "Inspect unresolved attempts first.",
             )
@@ -458,9 +580,22 @@ def transition(db, op, key, authorize=lambda: None):
                 require(t["target_sha"] == head, "Target changed. Replan.")
                 if op != "resume":
                     require(t["state"] in scheduler.READY, "Use ready tasks.")
-                    profiles.guard(db, t, m["worker"], "managed", m["model"])
+                    if m.get("handoff"):
+                        require(
+                            not goal_quality.evidence(db, t),
+                            "Attempt already reserved.",
+                        )
+                    else:
+                        profiles.guard(db, t, m["worker"], "managed", m["model"])
             if op == "approve":
                 require(g["state"] == "draft", "Approve a fresh draft.")
+                for task, prior in body.get("lineage", {}).items():
+                    db.execute(
+                        """INSERT INTO repairs(task,failures) SELECT ?,failures FROM repairs WHERE task=?
+                        ON CONFLICT(task) DO UPDATE SET failures=max(failures,excluded.failures)""",
+                        (int(task), prior),
+                    )
+                    ops.save(db, "goal_predecessor_" + task, prior)
                 db.execute(
                     "UPDATE goals SET state='approved',actor=?,approved=? WHERE id=?",
                     (access.actor.get(), now(), g["id"]),
@@ -485,6 +620,8 @@ def transition(db, op, key, authorize=lambda: None):
 
 
 def ledger(db, g):
+    if json.loads(g["body"])["plan"]["milestones"][0].get("handoff"):
+        return 0, 0
     return db.execute(
         "SELECT count(*),coalesce(sum(coalesce(actual,reserved)),0) FROM goal_actions WHERE goal=?",
         (g["id"],),
@@ -504,9 +641,14 @@ def report(db, number=None):
     p = body["plan"]
     calls, cents = ledger(db, g)
     actions = [
-        dict(a)
+        dict(
+            a,
+            changes=ops.setting(db, "goal_diff_" + a["run"], {}),
+            retry_at=ops.setting(db, "goal_retry_" + a["run"]),
+            diagnosis=ops.setting(db, "goal_diagnosis_" + a["run"]),
+        )
         for a in db.execute(
-            """SELECT a.*,j.state provider,j.turn FROM goal_actions a LEFT JOIN jobs j USING(run)
+            """SELECT a.*,j.state provider,j.turn,x.branch,x.start_sha,g.digest FROM goal_actions a JOIN attempts x USING(run) JOIN goals g ON g.id=a.goal LEFT JOIN jobs j USING(run)
         WHERE a.goal=? ORDER BY a.rowid""",
             (g["id"],),
         )
@@ -527,6 +669,22 @@ def report(db, number=None):
 
     notes = ["## Proposed development update", ""]
     progress = []
+    quality = []
+    for action in actions:
+        if action["finished"] or action["state"] == "publication":
+            task = db.execute(
+                "SELECT * FROM plans WHERE id=?", (action["task"],)
+            ).fetchone()
+            quality.append(
+                {
+                    "task": task["id"],
+                    "run": action["run"],
+                    "candidate": task["candidate"]
+                    if task["run"] == action["run"]
+                    else None,
+                    "checks": goal_quality.matrix(db, task, action, body),
+                }
+            )
     for m in p["milestones"]:
         t = db.execute("SELECT * FROM plans WHERE id=?", (m["task"],)).fetchone()
         a = next((a for a in reversed(actions) if a["task"] == m["task"]), None)
@@ -540,9 +698,7 @@ def report(db, number=None):
         ):
             status = "historical"
         if status == "passed":
-            notes.append(
-                f"- T{m['task']} · {m['outcome']} · checked {a['sha']} · review merge status before publishing"
-            )
+            notes.append(goal_quality.proposal(db, t, a))
         progress.append(
             {
                 "task": m["task"],
@@ -574,7 +730,10 @@ def report(db, number=None):
         "calls_left": p["calls"] - calls,
         "committed_cents": cents,
         "unsettled_cents": sum(a["reserved"] for a in actions if a["actual"] is None),
-        "actual_cents": sum(a["actual"] or 0 for a in actions),
+        "actual_cents": sum(a["actual"] for a in actions if a["actual"] is not None)
+        if any(a["actual"] is not None for a in actions)
+        else None,
+        "unknown_charges": sum(a["actual"] is None for a in actions),
         "provider_calls_reserved": calls,
         "repairs_started": sum(a["cycle"] > 0 for a in actions),
         "failed_gates": [
@@ -587,9 +746,26 @@ def report(db, number=None):
         "stops": [r[0] for r in db.execute("SELECT scope FROM stops")],
         "remaining_cents": p["cents"] - cents if p["cents"] else None,
         "progress": progress,
+        "quality": quality,
+        "history": [
+            dict(row)
+            for row in db.execute(
+                "SELECT id,created FROM goal_reports WHERE goal=? ORDER BY id DESC LIMIT 50",
+                (g["id"],),
+            )
+        ],
         "warnings": (
+            [
+                "Usage or spending evidence expires after five minutes. Refresh it before every launch or shorten this window."
+            ]
+            if db.execute(
+                "SELECT 1 FROM budgets WHERE usage IS NOT NULL OR cents IS NOT NULL"
+            ).fetchone()
+            else []
+        )
+        + (
             ["Provider call limit below milestone count"]
-            if p["calls"] < len(progress)
+            if p["calls"] and p["calls"] < len(progress)
             else []
         )
         + (
@@ -607,7 +783,7 @@ def report(db, number=None):
         ),
         "capabilities": {
             "managed": "One turn per attempt, exact branch publication and provider sync required",
-            "other_connectors": "Manual only",
+            "other_connectors": "Verification only on a stopped, published handoff",
             "spending": "Owner estimates with receipt settlement",
             "runner": "Linux Bubblewrap, private copy in /work, network disabled",
         },
@@ -633,6 +809,13 @@ def options(add):
         sub.add_parser(op)
     report_parser = sub.add_parser("report")
     report_parser.add_argument("--id", type=int)
+    report_parser.add_argument("--snapshot", type=int)
+    document = sub.add_parser("document")
+    document.add_argument("run")
+    document.add_argument("--candidate", required=True)
+    review = document.add_mutually_exclusive_group(required=True)
+    review.add_argument("--reviewed", action="store_true")
+    review.add_argument("--no-update", metavar="REASON")
     report_parser.add_argument(
         "--docs", action="store_true", help="Print the proposed Markdown update only"
     )
@@ -658,13 +841,14 @@ def command(db, a):
         pending = list(p["milestones"])
         done = set()
         waves = []
-        while pending and len(done) < p["calls"]:
+        limit = p["calls"] or len(pending)
+        while pending and len(done) < limit:
             wave = []
             workers = set()
             for m in pending:
                 if (
                     len(wave) >= p["concurrency"]
-                    or len(done) + len(wave) >= p["calls"]
+                    or len(done) + len(wave) >= limit
                     or (len(done) + len(wave) + 1) * p["reserve"] > p["cents"]
                 ):
                     break
@@ -703,6 +887,16 @@ def command(db, a):
         )
     elif a.action in ACTIONS:
         result = transition(db, a.action, a.digest)
+    elif a.action == "document":
+        result = goal_quality.decide(
+            db, a.run, a.candidate, "reviewed" if a.reviewed else a.no_update
+        )
+    elif a.action == "report" and a.snapshot is not None:
+        row = db.execute(
+            "SELECT * FROM goal_reports WHERE id=?", (a.snapshot,)
+        ).fetchone()
+        require(row and a.id in (None, row["goal"]), "Unknown report snapshot.")
+        result = json.loads(row["body"])
     elif a.action == "resolve":
         require(
             db.execute("SELECT 1 FROM goal_actions WHERE run=?", (a.run,)).fetchone(),
@@ -738,7 +932,7 @@ def command(db, a):
                 0 <= a.cents <= 10**9
                 and plain(a.receipt)
                 and db.execute(
-                    "UPDATE goal_actions SET actual=?,receipt=? WHERE run=? AND actual IS NULL AND state NOT IN ('dispatch','testing')",
+                    "UPDATE goal_actions SET actual=?,receipt=? WHERE run=? AND actual IS NULL AND state NOT IN ('dispatch','testing','unknown')",
                     (a.cents, digest(a.receipt.encode()), a.run),
                 ).rowcount,
                 "Use an unsettled returned attempt and nonnegative cents.",
@@ -749,10 +943,7 @@ def command(db, a):
         result = report(db, getattr(a, "id", None))
         if a.action == "report" and "id" in result:
             with write(db, recover=True):
-                db.execute(
-                    "INSERT INTO goal_reports(goal,created,body) VALUES(?,?,?)",
-                    (result["id"], now(), encode(result)),
-                )
+                archive(db, result["id"])
     if getattr(a, "docs", False):
         require("documentation" in result, "No goal report.")
         return result["documentation"]

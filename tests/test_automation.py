@@ -496,6 +496,31 @@ class Automation(unittest.TestCase):
             )
             with urllib.request.urlopen(req, timeout=5) as response:
                 data = json.load(response)
+            from orvyn import goals, owner
+            from orvyn.store import Problem
+
+            session = owner.Session(None)
+            session.connected = True
+            for op in (
+                *goals.ACTIONS,
+                "draft",
+                "document",
+                "resolve",
+                "settle",
+                "report",
+            ):
+                with self.subTest(op=op):
+                    request = urllib.request.Request(
+                        url + "api/goal",
+                        data=json.dumps({"op": op}).encode(),
+                        headers={"Authorization": "Bearer " + key},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as denied:
+                        urllib.request.urlopen(request, timeout=5)
+                    self.assertEqual(denied.exception.code, 501)
+                    denied.exception.close()
+                    with self.assertRaisesRegex(Problem, "Access denied"):
+                        session.auth(request.headers, "goal")
             self.assertEqual(data["frames"], [])
             self.assertIsNone(data["context"]["sessions"][0]["percent"])
             self.assertEqual(data["tasks"][0]["provider_job"]["state"], "pending")

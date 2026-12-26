@@ -17,6 +17,7 @@ from . import (
     develop,
     devrunner,
     git,
+    goal_quality,
     goals,
     native,
     profiles,
@@ -75,6 +76,35 @@ def live(db, g):
     return p
 
 
+def history(db, task):
+    ids = [task]
+    while prior := ops.setting(db, "goal_predecessor_" + str(ids[-1])):
+        require(type(prior) is int and 0 < prior < ids[-1], "Invalid repair history.")
+        ids.append(prior)
+    key = ",".join("?" for _ in ids)
+    return db.execute(
+        f"SELECT * FROM goal_actions WHERE task IN ({key}) ORDER BY rowid DESC", ids
+    ).fetchall()
+
+
+def funding(db, p, extra):
+    for b in db.execute("SELECT * FROM budgets WHERE cents IS NOT NULL"):
+        meter = db.execute(
+            "SELECT * FROM spending WHERE scope=?", (b["scope"],)
+        ).fetchone()
+        require(
+            meter and 0 <= goals.now() - meter["observed"] < 300, "Refresh spending."
+        )
+        outstanding = db.execute(
+            "SELECT coalesce(sum(coalesce(actual,reserved)),0) FROM goal_actions WHERE actual IS NULL OR created>=?",
+            (meter["observed"],),
+        ).fetchone()[0]
+        require(
+            p["reserve"] and meter["cents"] + outstanding + extra <= b["cents"],
+            "Project spending cap needs a per-turn reservation and remaining balance.",
+        )
+
+
 def eligible(db, g, p, m, previous=None):
     require(
         goals.now() < g["deadline"] - p["finish_seconds"],
@@ -88,6 +118,10 @@ def eligible(db, g, p, m, previous=None):
     a = last(db, g, n)
     t = previous or workflow.current(db, n)
     if a:
+        require(
+            goals.now() >= ops.setting(db, "goal_retry_" + a["run"], 0),
+            "Waiting for repair backoff.",
+        )
         require(
             a["state"] == "retry"
             and a["cycle"] < p["repairs"]
@@ -108,12 +142,27 @@ def eligible(db, g, p, m, previous=None):
         (g["id"],),
     ).fetchone()[0]
     require(busy < p["concurrency"], "Goal capacity reached.")
+    if m.get("handoff"):
+        require(not a and not action(db, t["run"]), "Handoff already claimed.")
+        return 0
     calls, cents = goals.ledger(db, g)
     require(
         calls < p["calls"] and cents + p["reserve"] <= p["cents"],
         "Goal budget exhausted.",
     )
-    return a["cycle"] + 1 if a else 0
+    funding(db, p, p["reserve"])
+    prior = history(db, n)
+    failed = db.execute("SELECT failures FROM repairs WHERE task=?", (n,)).fetchone()
+    if failed:
+        cycle = max(failed[0], 1 + sum(item["cycle"] > 0 for item in prior))
+        require(cycle <= p["repairs"], "Repair starts exhausted. Review task history.")
+        if prior:
+            require(
+                goals.now() >= ops.setting(db, "goal_retry_" + prior[0]["run"], 0),
+                "Waiting for repair backoff.",
+            )
+        return cycle
+    return 0
 
 
 def guard_start(db, args, t, worker, kind, run=None):
@@ -196,6 +245,7 @@ def provider_guard(db, args):
     if not a:
         return ""
     p = authorized(db, args.run, "dispatch")
+    funding(db, p, 0)
     require(
         goals.now() < goals.latest(db)["deadline"] - p["finish_seconds"]
         and access.actor.get() == "hub"
@@ -219,13 +269,19 @@ def provider_guard(db, args):
         + json.dumps(p["gates"])
     )
     if a["cycle"]:
-        failure = db.execute(
-            "SELECT reason FROM goal_actions WHERE goal=? AND task=? AND cycle=?",
-            (a["goal"], a["task"], a["cycle"] - 1),
-        ).fetchone()
-        note += (
-            "\nRepair within the original scope. Reproduce and correct " + failure[0]
+        prior = next(
+            (
+                x
+                for x in history(db, a["task"])
+                if x["evidence"] and x["state"] in ("blocked", "retry")
+            ),
+            None,
         )
+        note += "\nRepair within the original scope. Reproduce the prior failure and use an alternative correction."
+        if prior:
+            note += "\n" + json.dumps(
+                ops.setting(db, "goal_diagnosis_" + prior["run"], {})
+            )
     return note
 
 
@@ -275,9 +331,30 @@ def isolated(db, run, tree, blobs, argv, timeout):
                     proc.kill()
 
 
+def result(db, a):
+    if not ops.setting(db, "goal_handoff_" + a["run"], False):
+        return native.job(db, a["run"])
+    cfg = config(db)
+    t = workflow.current(db, a["task"], "paused")
+    require(t["run"] == a["run"] and t["checkpoint"] == a["sha"], "Handoff changed.")
+    workflow.ensure_stopped(t)
+    sha = git.verify(cfg, t)
+    start = db.execute(
+        "SELECT start_sha FROM attempts WHERE run=?", (a["run"],)
+    ).fetchone()[0]
+    git.ancestor(cfg, start, sha)
+    return {
+        "state": "verified",
+        "turn": a["run"],
+        "tree": git.git(cfg["repo"], "rev-parse", sha + "^{tree}"),
+        "start": start,
+        "cancel": False,
+    }
+
+
 def verify(db, run):
     a = action(db, run)
-    j = native.job(db, run)
+    j = result(db, a)
     cfg = config(db)
     t = workflow.current(db, a["task"])
     require(
@@ -290,6 +367,7 @@ def verify(db, run):
     git.scope(cfg, t, t["base"], j["tree"])
     require(git.head(cfg, cfg["target"]) == t["target_sha"], "Target moved.")
     require(devrunner.capabilities()["run"], "Isolation unavailable.")
+    changes = goal_quality.changed(cfg, t, j["tree"], j["start"])
     # Keep the dispatch obligation visible until a test slot is reserved.
     while True:
         with write(db):
@@ -304,17 +382,28 @@ def verify(db, run):
                     "UPDATE goal_actions SET state='testing',tree=? WHERE run=?",
                     (j["tree"], run),
                 )
+                ops.save(db, "goal_diff_" + run, changes)
                 event(db, "goal.testing", task_id=t["id"], run=run)
                 break
         time.sleep(0.25)
     tree, blobs = develop.snapshot(cfg["repo"], j["tree"])
     gates = p["gates"]
     if a["cycle"]:
-        failed = db.execute(
-            """SELECT c.gate FROM goal_checks c JOIN goal_actions a USING(run)
-            WHERE goal=? AND task=? AND cycle=? AND status='failed'""",
-            (a["goal"], a["task"], a["cycle"] - 1),
-        ).fetchone()
+        prior = next(
+            (
+                x
+                for x in history(db, a["task"])
+                if x["evidence"] and x["state"] in ("blocked", "retry")
+            ),
+            None,
+        )
+        failed = (
+            prior
+            and db.execute(
+                "SELECT gate FROM goal_checks WHERE run=? AND status='failed'",
+                (prior["run"],),
+            ).fetchone()
+        )
         if failed:
             gates = sorted(gates, key=lambda gate: gate["name"] != failed[0])
     for gate in gates:
@@ -371,7 +460,7 @@ def verify(db, run):
 
 def reconcile(db, run):
     a = action(db, run)
-    j = native.job(db, run)
+    j = result(db, a)
     if a["state"] != "publication" or j["state"] != "verified":
         return
     cfg = config(db)
@@ -400,13 +489,35 @@ def reconcile(db, run):
             reason = f"Gate {failed['gate']} exited {failed['code']}"
             repeated = db.execute(
                 """SELECT 1 FROM goal_checks c JOIN goal_actions a USING(run)
-                WHERE a.task=? AND c.gate=? AND c.signature=? AND c.run<>? AND c.status='failed'""",
-                (a["task"], failed["gate"], failed["signature"], run),
+                WHERE a.task=? AND c.gate=? AND (c.tree=? OR (c.signature=? AND c.code=? AND c.profile=?)) AND c.run<>? AND c.status='failed'""",
+                (
+                    a["task"],
+                    failed["gate"],
+                    a["tree"],
+                    failed["signature"],
+                    failed["code"],
+                    failed["profile"],
+                    run,
+                ),
             ).fetchone()
+            due = goals.now() + min(60, 2 ** (a["cycle"] + 1))
+            ops.save(
+                db,
+                "goal_diagnosis_" + run,
+                {
+                    "failed": failed["gate"],
+                    "exit": failed["code"],
+                    "tree": a["tree"],
+                    "correction": "Reproduce the failing gate, isolate the smallest change within the approved paths and rerun all regression gates.",
+                },
+            )
             if repeated or a["cycle"] >= p["repairs"]:
                 reason += " · repeated failure" if repeated else " · repairs exhausted"
                 state = "blocked"
+            elif due >= goals.latest(db)["deadline"] - p["finish_seconds"]:
+                state, reason = "blocked", reason + " · no time for repair backoff"
             else:
+                ops.save(db, "goal_retry_" + run, due)
                 state = "retry"
         evidence = db.execute(
             "INSERT INTO checks(plan,sha,command,output,passed,source,run,target) VALUES(?,?,?,?,?,?,?,?)",
@@ -439,6 +550,8 @@ def reconcile(db, run):
             "UPDATE goal_actions SET state=?,reason=?,evidence=?,sha=?,finished=? WHERE run=?",
             (state, reason, evidence, sha, goals.now(), run),
         )
+        if ops.setting(db, "goal_handoff_" + run, False):
+            db.execute("UPDATE controls SET incomplete=0 WHERE run=?", (run,))
         event(db, "goal." + state, task_id=t["id"], run=run)
     context.maybe_advance(db)
 
@@ -461,10 +574,44 @@ def hold(db, run, reason):
             goals.interrupt(db, g, "paused", reason)
 
 
+def claim_handoff(db, g, m):
+    with write(db, lease=g["lease"]):
+        fresh = goals.latest(db)
+        require(
+            fresh["id"] == g["id"]
+            and fresh["generation"] == g["generation"]
+            and not context.held(db),
+            "Handoff on hold.",
+        )
+        p = live(db, fresh)
+        eligible(db, fresh, p, m)
+        t = workflow.current(db, m["task"], "paused")
+        ops.gate(db, m["worker"], t["id"], reserved=True, run=t["run"])
+        db.execute(
+            """INSERT INTO goal_actions(run,goal,task,worker,cycle,generation,state,reserved,actual,created,sha)
+            VALUES(?,?,?,?,0,?,'dispatch',0,0,?,?)""",
+            (
+                t["run"],
+                g["id"],
+                t["id"],
+                m["worker"],
+                g["generation"],
+                goals.now(),
+                t["checkpoint"],
+            ),
+        )
+        ops.save(db, "goal_handoff_" + t["run"], True)
+        event(db, "goal.handoff", task_id=t["id"], run=t["run"])
+        return t["run"]
+
+
 def turn(run, workspace):
     access.actor.set("hub")
     with closing(connect()) as db:
         try:
+            if ops.setting(db, "goal_handoff_" + run, False):
+                verify(db, run)
+                return
             try:
                 native.run(
                     db,
@@ -493,10 +640,6 @@ def turn(run, workspace):
 
 def restart(db):
     g = goals.latest(db)
-    if g and g["state"] in goals.ACTIVE:
-        goals.interrupt(
-            db, g, "paused", "Hub restarted. Inspect and resume explicitly."
-        )
     db.execute(
         "UPDATE goal_actions SET state='unknown',reason='Inspect interrupted attempt' WHERE state IN ('dispatch','testing')"
     )
@@ -504,6 +647,10 @@ def restart(db):
         "UPDATE goal_checks SET status='interrupted',finished=? WHERE status='running'",
         (goals.now(),),
     )
+    if g and g["state"] in goals.ACTIVE:
+        goals.interrupt(
+            db, g, "paused", "Hub restarted. Inspect and resume explicitly."
+        )
 
 
 def enforce(db):
@@ -524,10 +671,6 @@ def end_window(db, g, now):
         goals.interrupt(db, g, "paused", "Clock moved backwards")
     else:
         goals.interrupt(db, g, "expired", "Deadline reached")
-    db.execute(
-        "INSERT INTO goal_reports(goal,created,body) VALUES(?,?,?)",
-        (g["id"], now, develop.encode(goals.report(db))),
-    )
 
 
 def tick(db):
@@ -587,18 +730,22 @@ def tick(db):
         try:
             require(not queue[n]["reason"], queue[n]["reason"])
             eligible(db, g, p, m)
-            run = workflow.start(
-                db,
-                SimpleNamespace(
-                    command="assign",
-                    task=n,
-                    worker=m["worker"],
-                    model=m["model"],
-                    managed=True,
-                    codex=False,
-                    cloud=None,
-                    goal_key=(g["digest"], g["generation"]),
-                ),
+            run = (
+                claim_handoff(db, g, m)
+                if m.get("handoff")
+                else workflow.start(
+                    db,
+                    SimpleNamespace(
+                        command="assign",
+                        task=n,
+                        worker=m["worker"],
+                        model=m["model"],
+                        managed=True,
+                        codex=False,
+                        cloud=None,
+                        goal_key=(g["digest"], g["generation"]),
+                    ),
+                )
             )
             threading.Thread(
                 target=turn, args=(run, p["workspace"]), daemon=True
@@ -625,10 +772,7 @@ def tick(db):
                 "UPDATE goals SET state=?,reason=NULL WHERE id=?", (state, g["id"])
             )
             event(db, "goal." + state, number=g["id"])
-            db.execute(
-                "INSERT INTO goal_reports(goal,created,body) VALUES(?,?,?)",
-                (g["id"], now, develop.encode(goals.report(db))),
-            )
+            goals.archive(db, g["id"])
         else:
             reason = " · ".join(waiting)[:512] or None
             if reason != g["reason"]:

@@ -80,6 +80,7 @@ def guard(a):
     name = a.command
     # New commands must explicitly opt into the offline surface.
     allowed = name in {
+        "goal",
         "stop",
         "clear-stop",
         "resolve",

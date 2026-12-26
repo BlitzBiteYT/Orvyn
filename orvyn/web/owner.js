@@ -590,7 +590,7 @@ async function act(el) {
     id = +v;
   if (streaming && !["cancel", "stop", "logout"].includes(a))
     return notice("Stop or finish the current turn first.");
-  if (a.startsWith("goal-")) return goalAction(a.slice(5));
+  if (a.startsWith("goal-")) return goalAction(a.slice(5), v);
   if (a.startsWith("co-")) return collaborate(a.slice(3), v);
   if (a === "close") return closeDialog();
   if (a === "logout") {
@@ -1355,6 +1355,16 @@ async function collaborate(action, v) {
   return finish();
 }
 
+function goalRequirement(key) {
+  return {
+    "Scope and source": "Verify and sync the exact assigned checkpoint",
+    BUILD: "Build the current candidate",
+    CI: "Record passing CI for this candidate and target",
+    Review: "Resolve open decisions and obtain a passing review",
+    Documentation: "Review the proposal for this candidate",
+    "Owner merge approval": "Approve the exact source, target and candidate",
+  }[key] || "Check the gate result and current source in the report";
+}
 let goalReview;
 async function showGoals(result) {
   const panel = $("#goals");
@@ -1373,13 +1383,31 @@ async function showGoals(result) {
   panel.innerHTML = `
     <div class="between"><h2>Live run · ${esc(r.state)}</h2>
       <div class="actions">${(buttons[r.state] || []).map((op) => btn("goal-" + op, { approve: "Approve plan", arm: "Arm window", pause: "Pause", resume: "Resume", disarm: "Disarm" }[op])).join("")}</div></div>
-    <p>Managed workers only. Publish each returned branch and sync it before review or repair. The hub never merges.</p>
+    <p>Managed turns require publication and sync before review or repair. Verification-only windows check stopped handoffs. The hub never merges.</p>
     ${(r.warnings || []).map((w) => '<p class="notice">' + esc(w) + "</p>").join("")}
     ${r.reason ? '<div class="notice">' + esc(r.reason) + "</div>" : ""}
     ${
       r.id
         ? `<p>${r.calls_left} calls left · ${r.seconds_left}s to deadline · ${r.committed_cents}¢ committed · ${r.remaining_cents == null ? "No spending cap" : r.remaining_cents + "¢ left (estimate)"}</p>
       ${r.progress.map((m) => `<p><strong>T${m.task} · ${esc(m.worker)} · ${esc(m.state)}</strong> · ${esc(m.outcome)}<br><small>${m.depends.length ? "Requires " + m.depends.map((n) => "T" + n).join(", ") + " · " : ""}${esc(m.decision)}</small></p>`).join("")}
+      <p>${r.unknown_charges} unconfirmed charges · ${r.actual_cents === null ? "Actual spending unknown" : r.actual_cents + "¢ settled"}</p>
+      ${r.quality
+        .map(
+          (
+            q,
+            i,
+          ) => `<details open><summary>T${q.task} · ${esc(q.run)} · evidence</summary>
+      <table><thead><tr><th>Requirement</th><th>Evidence</th></tr></thead><tbody>${Object.entries(
+        q.checks,
+      )
+        .map(
+          ([k, v]) =>
+            `<tr><td>${esc(k)}</td><td>${v ? "Verified" : goalRequirement(k)}</td></tr>`,
+        )
+        .join("")}</tbody></table>
+      ${q.candidate && !q.checks.Documentation ? btn("goal-document", "Review documentation", String(i)) : ""}</details>`,
+        )
+        .join("")}
       <details open><summary>Run preview · revision ${r.id}</summary><pre>${json(r.review)}</pre></details>
       <details><summary>Revision changes</summary><pre>${esc(r.diff.join("\n"))}</pre></details>
       <details><summary>Report and documentation proposal</summary><pre>${esc(r.documentation)}\n${json(r.gates)}\n${json(r.actions)}</pre></details>`
@@ -1390,8 +1418,21 @@ async function showGoals(result) {
     <label>Milestones and limits (JSON)<textarea rows="18" id="goal-plan">${json(plan)}</textarea></label>
     <div class="actions">${btn("goal-template", "Load current tasks")}${btn("goal-draft", "Save new revision", "", "primary")}</div>`;
 }
-async function goalAction(op) {
+async function goalAction(op, value) {
   const r = goalReview;
+  if (op === "document") {
+    const q = r.quality[Number(value)];
+    const payload = { op, run: q.run, candidate: q.candidate };
+    popup(
+      "Review documentation for T" + q.task,
+      `<p>${esc(q.candidate)}</p><pre>${esc(r.documentation)}</pre>
+      <p>This records review only. Editing the source requires new checks.</p>
+      ${pin ? field("pin", "Approval PIN", "", "password") : ""}
+      <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to record review</button></div>`,
+    );
+    bindHold({ id: "goal", payload, done: showGoals });
+    return;
+  }
   if (op === "template") {
     $("#goal-plan").value = JSON.stringify(await api("goal", { op }), null, 2);
     return;

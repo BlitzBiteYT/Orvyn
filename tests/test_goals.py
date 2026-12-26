@@ -35,7 +35,7 @@ class Goals(unittest.TestCase):
             PATH=str(bin_dir) + os.pathsep + p.env["PATH"], FIXTURE=str(p.root)
         )
         p.boot()
-        if self._testMethodName == "test_barrier":
+        if self._testMethodName in ("test_barrier", "test_final_reservation"):
             p.cli("mode", "parallel", "--slots", "2")
             manifest = p.root / "manifest"
             manifest.write_text(
@@ -121,6 +121,12 @@ class Goals(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT failures FROM repairs").fetchone()[0], 1
         )
+
+        self.assertFalse(r["quality"][0]["checks"]["Scope and source"])
+        self.assertTrue(r["quality"][1]["checks"]["Test · feature"])
+        self.plan["milestones"][0]["outcome"] = "Recheck before submission"
+        goals.draft(self.db, self.plan)
+        self.assertIn("newer goal", self.p.cli("submit", "--stopped", fail=True))
 
     def test_superseded(self):
         self.plan["start"] = iso(time.time() + 120)
@@ -439,6 +445,70 @@ class Goals(unittest.TestCase):
         self.assertTrue(t["candidate"])
         with self.assertRaisesRegex(Problem, "Missing passing ci"):
             integration.require_evidence(self.db, t)
+        with (
+            patch("orvyn.goal_quality.environment", return_value="changed"),
+            self.assertRaises(Problem),
+        ):
+            goals.require_source(self.db, t)
+        p = self.p
+        review = p.root / "review"
+        review.write_text("PASS\nVerified goal fixture")
+        p.cli("review", "--file", review, "--sha", t["checkpoint"])
+        ci = p.root / "ci.json"
+        ci.write_text(
+            json.dumps(
+                {
+                    "source": t["checkpoint"],
+                    "candidate": t["candidate"],
+                    "target": t["target_sha"],
+                    "pr": 1,
+                    "checks": [
+                        {
+                            "name": "tests",
+                            "sha": t["candidate"],
+                            "status": "pass",
+                            "url": "https://example.invalid/fixture",
+                        }
+                    ],
+                }
+            )
+        )
+        p.cli("ci", "--file", ci, "--simulated")
+        p.cli(
+            "build",
+            "--sha",
+            t["candidate"],
+            "--",
+            "python3",
+            "-c",
+            "assert open('feature').read()=='fixture'",
+        )
+        approval = [
+            "approve",
+            "merge",
+            t["checkpoint"],
+            "--target",
+            "main",
+            "--target-sha",
+            t["target_sha"],
+            "--candidate",
+            t["candidate"],
+        ]
+        self.assertIn("documentation", p.cli(*approval, fail=True))
+        p.cli(
+            "goal",
+            "document",
+            t["run"],
+            "--candidate",
+            "0" * 40,
+            "--reviewed",
+            fail=True,
+        )
+        p.cli("goal", "document", t["run"], "--candidate", t["candidate"], "--reviewed")
+        p.cli(*approval)
+        p.git("push", "-q", "origin", t["candidate"] + ":refs/heads/main")
+        p.cli("complete")
+        self.assertEqual(p.status()["task"]["state"], "done")
 
     def test_edit_between_reservation_and_provider_turn(self):
         # Block after the provider thread handshake, before the billable turn.
@@ -473,4 +543,127 @@ class Goals(unittest.TestCase):
         self.assertEqual(new["state"], "draft")
         self.assertNotIn(
             "turn/start", (self.p.root / "requests").read_text().splitlines()
+        )
+
+    def test_handoff_requires_stopped_published_attempt(self):
+        p = self.p
+        t = p.status()["task"]
+        p.git("switch", "-qc", t["branch"], t["base"])
+        p.cli("start", "--manual", "--model", "fixture")
+        sha = p.commit("print('published')\n")
+        p.cli("checkpoint", sha, "--next", "Check handoff")
+        self.plan.update(calls=0, repairs=0, cents=0, reserve=0)
+        self.plan["milestones"][0]["handoff"] = True
+        self.plan["gates"][0]["argv"] = ["python3", "app.py"]
+        with self.assertRaises(Problem):
+            goals.draft(self.db, self.plan)
+        p.cli("pause", "--stopped", "--reason", "Complete")
+        self.arm()
+        r = self.wait("passed")
+        self.assertEqual(r["actions"][0]["sha"], sha)
+        self.assertEqual(r["provider_calls_reserved"], 0)
+        self.assertFalse((p.root / "requests").exists())
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM attempts").fetchone()[0], 1
+        )
+
+    def test_policy_and_history(self):
+        from orvyn.store import write
+
+        self.plan.update(start=iso(time.time() + 120))
+        with write(self.db):
+            self.db.execute("INSERT INTO budgets(scope,workers) VALUES('project',1)")
+        self.arm()
+        goals.transition(self.db, "pause", self.key)
+        with write(self.db):
+            self.db.execute("DELETE FROM budgets")
+        with self.assertRaisesRegex(Problem, "budget relaxed"):
+            goals.transition(self.db, "resume", self.key)
+        key = goals.report(self.db)["history"][0]["id"]
+        saved = json.loads(self.p.cli("goal", "report", "--snapshot", str(key)))
+        self.assertEqual(saved["state"], "paused")
+
+    def test_revised_plan_preserves_failures(self):
+        self.plan["repairs"] = 0
+        self.arm()
+        self.wait("publication")
+        self.publish()
+        self.wait("blocked")
+        self.plan["objective"] = "Same defect, changed wording"
+        self.arm()
+        time.sleep(2.5)
+        self.assertFalse(goals.report(self.db)["actions"])
+        self.assertIn("Repair starts exhausted", goals.report(self.db)["reason"])
+
+    def test_offline_handoff(self):
+        from pathlib import Path
+
+        from orvyn import policy
+
+        if not policy.supported() or not devrunner.capabilities()["run"]:
+            self.skipTest("requires local isolation")
+        p = self.p
+        p.stop()
+        p.env["ORVYN_HOME"] = str(p.root / "offline")
+        p.git("remote", "remove", "origin")
+        p.cli("init", "--offline")
+        p.boot()
+        p.draft()
+        p.cli("approve", "plan", "1")
+        p.cli("start", "--manual", "--model", "fixture", "--worker", "W01")
+        t = p.status()["task"]
+        (Path(t["workspace"]) / "app.py").write_text("print(42)")
+        p.cli("local", "save", t["run"], "--file", "app.py", "--next", "Review")
+        p.cli("pause", "--reason", "finished", "--stopped")
+        plan = p.root / "goal.json"
+        plan.write_text(json.dumps(self.plan))
+        p.cli("goal", "draft", plan, fail=True)
+        self.plan.update(calls=0, repairs=0, reserve=0, cents=0)
+        self.plan["milestones"][0]["handoff"] = True
+        self.plan["gates"][0]["argv"] = ["python3", "app.py"]
+        plan.write_text(json.dumps(self.plan))
+        key = json.loads(p.cli("goal", "draft", plan))["digest"]
+        for op in ("approve", "arm"):
+            p.cli("goal", op, key)
+        for _ in range(30):
+            report = json.loads(p.cli("goal", "status"))
+            if report["state"] not in ("running", "armed"):
+                break
+            time.sleep(0.2)
+        self.assertEqual(report["state"], "complete", report["reason"])
+        p.cli("submit", "--stopped")
+        self.assertFalse(p.git("remote"))
+
+    def test_final_reservation(self):
+        self.plan["milestones"][1].update(worker="W02", model="fixture")
+        self.plan.update(concurrency=2, cents=50)
+        stub(
+            self.p.root / "bin" / "codex", CLI.replace('"SAMPLE","91"', '"SAMPLE","10"')
+        )
+        self.arm()
+        r = self.wait("publication")
+        self.assertEqual(r["remaining_cents"], 0)
+        self.assertEqual(r["calls_left"], 1)
+        self.assertIn("budget", r["reason"])
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM attempts").fetchone()[0], 1
+        )
+        self.assertEqual(
+            (self.p.root / "requests").read_text().splitlines().count("turn/start"), 1
+        )
+
+    def test_successor_keeps_exhaustion(self):
+        from orvyn.store import write
+
+        with write(self.db):
+            self.db.execute("INSERT INTO repairs VALUES(1,4)")
+        self.p.cli("close", "1", "--reason", "same defect")
+        self.p.cli("plan", "Renamed issue", "--file", self.p.plan)
+        self.p.cli("approve", "plan", "2")
+        self.plan["milestones"][0].update(task=2, successor_of=1)
+        self.plan["start"] = iso(time.time() + 150)
+        self.arm()
+        self.assertEqual(
+            self.db.execute("SELECT failures FROM repairs WHERE task=2").fetchone()[0],
+            4,
         )

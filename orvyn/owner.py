@@ -199,6 +199,16 @@ class Session:
             with self.dev_lock:
                 authorized()
                 if data["id"] == "goal":
+                    if payload["op"] == "document":
+                        from .goal_quality import decide
+
+                        return decide(
+                            db,
+                            payload["run"],
+                            payload["candidate"],
+                            "reviewed",
+                            authorized,
+                        )
                     from .goals import transition
 
                     return transition(db, payload["op"], payload["digest"], authorized)
@@ -255,7 +265,11 @@ def api(db, s, a, d):
 
         require(
             d["payload"]["op"]
-            in (develop.SENSITIVE if n == "develop" else ("arm", "approve", "resume")),
+            in (
+                develop.SENSITIVE
+                if n == "develop"
+                else ("arm", "approve", "resume", "document")
+            ),
             "Invalid action.",
         )
         digest = develop.digest(develop.encode(d["payload"]).encode())

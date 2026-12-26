@@ -38,6 +38,10 @@ def change(db, t, action, *, details=None, **fields):
             ).fetchone(),
             "Reconcile the provider job before manual changes.",
         )
+    if fields.get("state") in ("authorized", "done"):
+        from .goal_quality import require_review
+
+        require_review(db, t)
     if fields.get("state") in ("submitted", "reviewed", "authorized", "done"):
         from .threads import blocked
 
@@ -943,7 +947,7 @@ def require_local_test(db, cfg, t):
         require(
             db.execute(
                 """SELECT 1 FROM checks WHERE id=? AND plan=? AND run=? AND sha=?
-                   AND target=? AND source='local' AND passed=1""",
+                   AND target=? AND source IN ('local','overnight') AND passed=1""",
                 (t["result"], t["id"], t["run"], t["checkpoint"], t["target_sha"]),
             ).fetchone(),
             "Run a passing local check for this attempt, checkpoint and target.",
