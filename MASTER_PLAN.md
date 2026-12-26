@@ -18,7 +18,7 @@ Phase 8 implements Intelligent Collaboration. See its [detailed plan](docs/roadm
 | 11 | [Autonomous Development](docs/roadmap/phase-11.md) | Run approved work unattended within limits. |
 | 12 | [Usage and Cost Intelligence](docs/roadmap/phase-12.md) | Compare usage and control spending. |
 | 13 | [Mobile Experience](docs/roadmap/phase-13.md) | Review plans and manage work from a phone. |
-| 14 | [Ecosystem](docs/roadmap/phase-14.md) | Reuse team setups and connect external tools. |
+| 14 | [Ecosystem](docs/roadmap/phase-14.md) | Reuse teams and manage apps, skills, plugins, MCP tools and automations in Orvyn Connect. [Detailed master plan](docs/roadmap/phase-14-master-plan.md) |
 
 ### Shared requirements for Phases 8–14
 
