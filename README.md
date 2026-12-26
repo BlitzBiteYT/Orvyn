@@ -2,7 +2,9 @@
 
 A terminal hub for owner-approved coding tasks. Run one worker in Relay Mode or coordinate independent workers in Parallel Mode. Watch local terminals, verify pushed changes and recover the queue after a crash. The owner approves each merge.
 
-**Phase 11 · Autonomous Development · Python 3.10+ · MIT**
+**Phase 12 · Usage and Cost Intelligence · Python 3.10+ · MIT**
+
+[Usage and costs](docs/insights.md) adds private worker history, dated prices, spending approvals and model comparisons. Open **Usage** in the owner workspace or run `orvyn insights summary`. Hard limits block external providers without a guaranteed maximum.
 
 [Goal and Overnight Modes](docs/goals.md) let an owner approve a bounded run, arm one window, and review isolated checks and repair attempts. Managed branches still need owner publication and merge approval. Start with `orvyn goal template` or the **Goals** tab.
 
@@ -34,7 +36,7 @@ Run `orvyn` to open the nine guided groups. Choose **4 → 2** for a private sta
 
 Run `orvyn watch --share-timeline` to follow recorded handoffs in Living Hub. Add `--status-only` for a screen-free viewer. The timeline shares the timing and participants of task exchanges. Keep the link private.
 
-This branch migrates to **schema 12**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
+This branch migrates to **schema 13**. [Back up state and stop all writers](docs/parallel.md#install-or-upgrade) before upgrading. Use `ORVYN_MENU=legacy orvyn` for the earlier numeric shortcuts.
 
 ## Operations
 

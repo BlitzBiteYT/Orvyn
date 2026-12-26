@@ -115,6 +115,18 @@ def codex(db, p, prompt, emit, check, meta, files):
         if p["speed"] == "fast":
             payload["serviceTier"] = "fast"
         check()
+        from . import metering
+
+        with write(db):
+            check()
+            operation = metering.manager(
+                db, result["model"], worker=p.get("meter_worker", "M01")
+            )
+            db.execute(
+                "UPDATE meter_operations SET account=? WHERE run=?",
+                (getattr(server, "meter_alias", "unknown"), operation),
+            )
+        totals = None
         pending = []
         turn = server.rpc(4, "turn/start", payload, pending.append)["turn"]["id"]
         chunks = []
@@ -151,11 +163,18 @@ def codex(db, p, prompt, emit, check, meta, files):
             elif method == "item/completed" and arg["item"]["type"] == "agentMessage":
                 final.append(arg["item"]["text"])
             elif method == "thread/tokenUsage/updated":
+                if (
+                    arg.get("turnId") == turn
+                    and arg.get("threadId") == thread
+                    and isinstance(arg.get("tokenUsage"), dict)
+                ):
+                    totals = arg["tokenUsage"].get("total")
                 usage = native.reading({"thread": thread, "turn": turn}, msg)
                 if usage:
                     meta["usage"] = usage
             elif method == "turn/completed" and arg["turn"]["id"] == turn:
                 require(arg["turn"]["status"] == "completed", "Turn did not complete.")
+                metering.capture(db, operation, totals)
                 meta["verified"] = result["model"]
                 return final[-1] if final else "".join(chunks)
         raise Problem("Manager timed out.")
@@ -353,7 +372,12 @@ def ask(
             digest = profiles.catalog(db)[p["model"]]["digest"]
             require(local.model_digest(p["model"]) == digest, "Refresh local models.")
             check()
-            response = local.generate(p["model"], digest, prompt)
+            from . import metering
+
+            with write(db):
+                check()
+                run = metering.manager(db, p["model"], "ollama")
+            response = local.generate(p["model"], digest, prompt, meter=(db, run))
             meta["verified"] = digest
             emit(response)
         else:

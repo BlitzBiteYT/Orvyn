@@ -14,6 +14,7 @@ from .store import Problem, event, require, tasks, write
 TOPICS = ("approval", "blocked", "failure", "exhausted", "refresh", "completion")
 CHANNELS = ("terminal", "dashboard", "android", "discord", "telegram")
 ROUTING = {
+    "meter.warning": "blocked",
     "goal.draft": "approval",
     "goal.complete": "completion",
     "goal.paused": "blocked",
@@ -171,6 +172,7 @@ def log(db, seq, action, task, details):
                 "handoff.",
                 "audit.",
                 "budget.",
+                "meter.",
                 "schedule.",
                 "goal.",
             )
@@ -266,6 +268,8 @@ def log(db, seq, action, task, details):
                 ref += " · " + str(value)
     now = int(time.time())
     for channel in CHANNELS:
+        if action.startswith("meter.") and channel != "terminal":
+            continue
         # Extension errors must not implicitly opt into an external route.
         if action.startswith("plugin.") and channel not in ("terminal", "dashboard"):
             continue

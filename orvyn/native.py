@@ -212,6 +212,17 @@ def run(db, args):
                 gate(db, t["worker"], t["id"], reserved=True, run=t["run"])
                 require(not job(db, args.run)["cancel"], "Cancellation pending.")
                 require(not context.held(db), "Context hold. Confirm no turn started.")
+                db.execute(
+                    "UPDATE meter_operations SET account=?,model=? WHERE run=?",
+                    (
+                        getattr(server, "meter_alias", "unknown"),
+                        response["model"],
+                        args.run,
+                    ),
+                )
+                from . import metering
+
+                metering.check(db, args.run)
                 brief += provider_guard(db, args)
                 j = update(
                     db, j, "starting", thread=thread, actual_model=response["model"]
@@ -227,7 +238,15 @@ def run(db, args):
             with write(db, recover=True):
                 j = update(db, job(db, args.run), "running", turn=turn)
             try:
-                return monitor(db, server, j, events, args.context_events, workspace)
+                return monitor(
+                    db,
+                    server,
+                    j,
+                    events,
+                    args.context_events,
+                    workspace,
+                    new_thread=not previous,
+                )
             except (Problem, OSError, KeyboardInterrupt):
                 with write(db, recover=True):
                     last = job(db, args.run)
@@ -236,7 +255,8 @@ def run(db, args):
                 raise
 
 
-def monitor(db, server, j, events, telemetry, workspace):
+def monitor(db, server, j, events, telemetry, workspace, *, new_thread=False):
+    totals = None
     interrupted = False
     samples = []
     next_poll = 0
@@ -265,6 +285,13 @@ def monitor(db, server, j, events, telemetry, workspace):
         if not isinstance(p, dict) or p.get("threadId") != j["thread"]:
             continue
         method = msg.get("method")
+        if (
+            new_thread
+            and method == "thread/tokenUsage/updated"
+            and p.get("turnId") == j["turn"]
+            and isinstance(p.get("tokenUsage"), dict)
+        ):
+            totals = p["tokenUsage"].get("total")
         if telemetry and method == "thread/tokenUsage/updated":
             value = reading(j, msg)
             if value:
@@ -280,6 +307,9 @@ def monitor(db, server, j, events, telemetry, workspace):
             while not online(db):
                 time.sleep(0.5)
             flush(db, j, samples)
+            from . import metering
+
+            metering.capture(db, j["run"], totals)
             compacted = None
             if (
                 state == "completed"

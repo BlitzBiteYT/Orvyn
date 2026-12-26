@@ -132,8 +132,10 @@ def update(db, j, state, **fields):
 
 
 def reserve(db, t, provider, workspace, env, version):
+    from . import metering
     from .operations import gate
 
+    metering.check(db, t["run"])
     gate(db, t["worker"], t["id"], reserved=True, run=t["run"])
     require(
         not context.held(db)

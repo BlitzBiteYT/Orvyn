@@ -108,7 +108,7 @@ def model_digest(model):
     return digest
 
 
-def generate(model, digest, prompt, *, file=False, schema=None, check=None):
+def generate(model, digest, prompt, *, file=False, schema=None, check=None, meter=None):
     require(len(prompt.encode()) <= 96000, "Prompt too large. Narrow the assignment.")
     payload = {
         "model": model,
@@ -140,6 +140,18 @@ def generate(model, digest, prompt, *, file=False, schema=None, check=None):
         and model_digest(model) == digest,
         "Incomplete result or model changed. Inspect the assignment.",
     )
+    if meter:
+        from . import metering
+
+        db, run = meter
+        counts = [result.get("prompt_eval_count"), 0, result.get("eval_count")]
+        if metering.enabled("capture") and all(map(metering.number, counts)):
+            with write(db, recover=True):
+                seq = db.execute(
+                    "SELECT coalesce(max(seq),0)+1 FROM usage_events WHERE run=?",
+                    (run,),
+                ).fetchone()[0]
+                metering.record(db, run, seq, metering.now(), "delta", counts)
     value = result.get("response")
     require(isinstance(value, str) and value.strip(), "Empty model response.")
     if file:
@@ -159,7 +171,9 @@ def generate(model, digest, prompt, *, file=False, schema=None, check=None):
 def manager(db, cfg, model, prompt, t=None):
     digest = model_digest(model)
     with write(db, lease=cfg["lease"]):
-        ops.gate(db, "M01", reserved=True)
+        from . import metering
+
+        run = metering.manager(db, model, "ollama")
         if t:
             ops.check_stop(db, t["worker"])
             require(
@@ -167,7 +181,9 @@ def manager(db, cfg, model, prompt, t=None):
                 "Task changed.",
             )
         event(db, "local.manager", worker="M01", model=model, digest=digest)
-    return generate(model, digest, prompt), "M01 / Ollama " + model + " " + digest
+    return generate(
+        model, digest, prompt, meter=(db, run)
+    ), "M01 / Ollama " + model + " " + digest
 
 
 def verify_pin(cfg, a):
@@ -359,7 +375,7 @@ def command(db, a):
             + " as JSON with a single content string, no markdown. "
             + a.instruction
         )
-        value = generate(model, binding[0], prompt, file=True)
+        value = generate(model, binding[0], prompt, file=True, meter=(db, a.run))
         verify_workspace(cfg, t, attempt, work)
         with workflow.commit(db, cfg, t, guarded=True):
             ops.gate(db, t["worker"], t["id"], reserved=True, run=a.run)

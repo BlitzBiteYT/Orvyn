@@ -85,6 +85,16 @@ def hub(db, width, height, offset):
         for i in op["controls"] + op["scheduled_waits"]
     ]
     section("HOLDS", controls + op["limits"])
+    from . import metering
+
+    section(
+        "SPENDING",
+        [
+            f"{b['scope']} · {b['mode']} · {b['available']}¢ available · {b['pending']}¢ reserved"
+            for b in (metering.balance(db, p) for p in metering.active(db))
+            if b["mode"] != "off"
+        ],
+    )
     sessions = context.snapshot(db)
     readings = list(context.lines(sessions))
     if sessions["hold"]:

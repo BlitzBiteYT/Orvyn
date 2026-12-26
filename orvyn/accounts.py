@@ -118,6 +118,14 @@ class AppServer:
                 and selected == workspace,
                 "Business workspace mismatch or workspace name unavailable.",
             )
+        from .metering import hash_text
+
+        identity = acct.get("accountId")
+        self.meter_alias = (
+            hash_text(json.dumps([identity, selected]))[:16]
+            if isinstance(identity, str) and identity
+            else "unknown"
+        )
         return {"workspace": selected, "plan": plan}
 
     def close(self):

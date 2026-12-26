@@ -29,6 +29,7 @@ const tabs = [
     "Collaboration",
     "Develop",
     "Goals",
+    "Usage",
   ],
   ids = ["W01", "W02", "W03", "W04", "M01", "R01"],
   name = (s) => avatars.shapes[ids.indexOf(s)],
@@ -144,7 +145,8 @@ function render() {
   ].filter(Boolean);
   app.innerHTML = `<header><div class="logo">Orvyn</div>${tag("OWNER")}<nav>${tabs.map((t) => btn("nav", t, t, tab === t ? "active" : "")).join("")}</nav><div class="row">${btn("stop", "■ Stop all")}${btn("logout", "Sign out", "", "bare")}</div></header>
  <main>${holds.length ? `<div class="notice">${esc(holds.join(" / "))}</div>` : ""}<div class="between top"><div><div class="eyebrow">${esc(D.project)} &nbsp; / &nbsp; ${esc(D.target)} &nbsp; / &nbsp; ${D.mode} ${D.offline ? " · Offline" : ""}</div><h1>${tab}</h1></div><div class="row">${tab === "Manager Chat" ? btn("new", "＋ New chat", "", "primary") + btn("draft", "Write plan") : tab === "Worker Models" ? btn("refresh", "Refresh models") + btn("all", "Apply to workers") : tab === "Files" ? btn("upload", "＋ Upload files", "", "primary") : tab === "Team Presets" ? btn("savePreset", "＋ Save current team", "", "primary") : btn("reload", "↻ Refresh queue")}</div></div>
- ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>', () => '<section id="goals">Loading goals…</section>'][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+ ${[chat, models, presets, files, approvals, collaboration, () => '<section id="develop">Opening project…</section>', () => '<section id="goals">Loading goals…</section>', usagePanel][tabs.indexOf(tab)]()}<input hidden id="picker" type="file" multiple></main>`;
+  if (tab === "Usage") mountUsage();
   if (tab === "Goals") showGoals().catch(fail);
   if (tab === "Develop")
     import("./develop.js").then((m) => m.mount()).catch(fail);
@@ -590,6 +592,7 @@ async function act(el) {
     id = +v;
   if (streaming && !["cancel", "stop", "logout"].includes(a))
     return notice("Stop or finish the current turn first.");
+  if (a.startsWith("meter-")) return meterAction(a.slice(6), v);
   if (a.startsWith("goal-")) return goalAction(a.slice(5), v);
   if (a.startsWith("co-")) return collaborate(a.slice(3), v);
   if (a === "close") return closeDialog();
@@ -1457,4 +1460,172 @@ async function goalAction(op, value) {
      <div class="actions">${btn("close", "Cancel")}<button class="primary" id="hold">Hold 2 seconds to ${op}</button></div>`,
   );
   bindHold({ id: "goal", payload, done: showGoals });
+}
+let meterTimer,
+  meterTicket = 0,
+  meterOffset = 0;
+function usagePanel() {
+  return `<section id="usage" class="stack">
+<div class="panel"><div class="between"><h2>Usage and costs</h2><small>Private · Local history · Refreshes every 10 seconds</small></div>
+<div class="meter-controls"><label>Period<select id="meter-period"><option>month</option><option>week</option><option>day</option><option>all</option></select></label>
+${field("meter-date", "Date", "", "date")}${field("meter-zone", "Time zone", "UTC")}${["worker", "model", "account", "source", "family"].map((k) => field("meter-" + k, k[0].toUpperCase() + k.slice(1))).join("")}</div>
+<div class="actions">${btn("meter-refresh", "Apply filters", "", "primary")}${btn("meter-export", "Export page")}${btn("meter-budget", "Review limit")}${btn("meter-rates", "Add price")}</div></div>
+<div class="stack" id="meter-body">Reading local history…</div></section>`;
+}
+function mountUsage() {
+  meterOffset = 0;
+  clearInterval(meterTimer);
+  const panel = $("#usage");
+  const tick = () => {
+    if (panel !== $("#usage")) return clearInterval(meterTimer);
+    if (
+      !document.hidden &&
+      !modal.open &&
+      !panel.contains(document.activeElement)
+    )
+      refreshUsage().catch(fail);
+  };
+  meterTimer = setInterval(tick, 10000);
+  refreshUsage().catch(fail);
+}
+function meterRequest() {
+  const q = { op: "summary", offset: meterOffset };
+  for (const k of [
+    "worker",
+    "model",
+    "account",
+    "source",
+    "family",
+    "zone",
+    "period",
+  ])
+    q[k] = $("#meter-" + k).value.trim();
+  const date = $("#meter-date").value;
+  if (date) q.date = date;
+  return q;
+}
+async function refreshUsage() {
+  const ticket = ++meterTicket,
+    body = $("#meter-body"),
+    r = await api("insights", meterRequest());
+  if (body !== $("#meter-body") || ticket !== meterTicket) return;
+  const t = r.total,
+    fmt = (n) => (n == null ? "Unavailable" : n.toLocaleString()),
+    money = (n) => (n == null ? "Unavailable" : "USD " + (n / 100).toFixed(2));
+  const prices = (g) =>
+    Object.entries(g.estimates)
+      .map(([k, v]) => esc(k + " " + v))
+      .join(" · ") || "Unavailable";
+  const high = Math.max(1, ...Object.values(r.history));
+  const details = (name, list) =>
+    `<details class="panel"><summary>${esc(name)}</summary><pre>${esc(JSON.stringify(list, null, 2))}</pre></details>`;
+  const expanded = Array.from(body.querySelectorAll("details"), node=>node.open);
+  const when = stamp=>stamp ? esc(new Date(stamp*1000).toLocaleString(undefined,{timeZone:r.zone,timeZoneName:"short"})):"Unavailable";
+  const span = seconds=>seconds.map(x=>fmt(Math.round(x))+"s").join(" / ");
+  body.innerHTML = `<div class="meter-cards">${[
+    ["Known tokens", fmt(t.tokens)],
+    ["Estimated cost", prices(t)],
+    ["Owner attested", money(t.attested_cents)],
+    ["Outstanding estimates", money(t.reserved_cents)],
+  ]
+    .map(
+      ([k, v]) =>
+        `<article class="panel"><small>${k}</small><h2>${v}</h2></article>`,
+    )
+    .join("")}</div>
+ <article class="panel"><h2>Token consumption · ${esc(r.zone)}</h2>
+ <p>${t.operations} operations · ${t.missing} without readings · ${t.unpriced} partly or fully unpriced · ${t.unsettled} unconfirmed charges</p>
+ <p>${esc(
+   Object.entries(t.by_origin)
+     .map(([k, v]) => k + " " + fmt(v))
+     .join(" · "),
+ )}</p>
+ ${
+   Object.entries(r.history)
+     .map(
+       ([k, v]) =>
+         `<div class="meter-chart"><small>${esc(k)}</small><progress max="${high}" value="${v}" aria-label="${esc(k)}"></progress><strong>${fmt(v)}</strong></div>`,
+     )
+     .join("") || "<p>No token readings in this period.</p>"
+ }
+ <small>Only observed periods appear. Missing measurements are excluded from totals.</small>
+ <div class="meter-table"><table><thead><tr><th>Worker</th><th>Tokens</th><th>Uncached</th><th>Cached</th><th>Output</th><th>Estimate</th><th>Attested</th><th>Missing</th></tr></thead><tbody>${Object.entries(
+   r.workers,
+ )
+   .map(
+     ([w, g]) =>
+       `<tr><td>${esc(w)}</td><td>${fmt(g.tokens)}</td><td>${fmt(g.categories.uncached)}</td><td>${fmt(g.categories.cached)}</td><td>${fmt(g.categories.output)}</td><td>${prices(g)}</td><td>${money(g.attested_cents)}</td><td>${g.missing}</td></tr>`,
+   )
+   .join("")}</tbody></table></div></article>
+ <article class="panel"><h2>Current limits · All assignments</h2>${r.budgets.map((b) => `<p>${esc(b.scope)} · ${esc(b.mode)} · ${money(b.available)} left · ${money(b.pending)} reserved · ${esc(b.zone)}</p>`).join("") || "<p>No Phase 12 spending policy. Existing project caps still apply.</p>"}
+ <small>Hard limits block external turns without an enforceable maximum.</small></article>
+ <article class="panel"><h2>Account windows</h2>${r.quota.map(q=>`<h3>${esc(q.worker)} · ${esc(q.workspace)}</h3><small>${esc(q.status)} · ${when(q.observed)}</small>${(q.windows||[]).map(w=>`<p>${esc(w.bucket)} · ${esc(w.window)} · ${esc(w.used)}% used · Reset ${when(w.reset)}</p>`).join("")}`).join("") || "<p>No paired account readings.</p>"}</article>
+ <article class="panel"><h2>Forecasts</h2><p>${r.completion.reason?esc(r.completion.reason):"Next wave · "+span(r.completion.seconds)+" · "+Math.round(r.completion.deadline_risk*100)+"% risk of missing the deadline"}</p>
+ ${r.context.map(c=>`<p>${esc(c.worker)} · Time to ${c.threshold}% context · ${span(c.seconds)}</p>`).join("") || "<small>Context forecast unavailable. Check the active session and recent readings.</small>"}</article>
+ <article class="panel"><h2>Model comparisons</h2>${r.models.map((g) => `<p>${esc(g.family)} · ${esc(g.model)} · ${g.tasks} tasks · ${Math.round(100 * g.success)}% passed · ${money(g.attested_cents_per_success)} per success</p>`).join("") || "<p>Classify tasks before dispatch to compare similar work.</p>"}
+ <p>${esc(r.recommendations.join(" ") || "No supported model change.")}</p><small>${esc(r.forecast_note)}</small></article>
+ ${details("Account windows · On-demand readings", r.quota)}${details("Forecasts and sample sizes", { context: r.context, models: r.models, completion: r.completion })}${details("Rates and warning history", { rates: r.rates, alerts: r.alerts })}${details("Operations and price evidence", r.operations)}
+ <div class="actions">${r.offset ? btn("meter-page", "Previous", r.offset - 50) : ""}${r.offset + 50 < t.operations ? btn("meter-page", "Next", r.offset + 50) : ""}</div>`;
+  body.querySelectorAll("details").forEach((node,i)=>{node.open=!!expanded[i]});
+}
+async function meterAction(op, value) {
+  if (op === "refresh" || op === "page") {
+    meterOffset = Number(value || 0);
+    return refreshUsage();
+  }
+  if (op === "export") {
+    const r = await api("insights", meterRequest()),
+      a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([JSON.stringify(r, null, 2)], { type: "application/json" }),
+    );
+    a.download = "orvyn-usage.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    return;
+  }
+  if (op === "preview") {
+    const r = await api("insights", {
+      op,
+      kind: value,
+      proposal: JSON.parse($("#meter-proposal").value),
+    });
+    popup(
+      "Confirm " + value,
+      `<pre>${esc(JSON.stringify(r, null, 2))}</pre>${pin ? field("pin", "Approval PIN", "", "password") : ""}<button class="primary" id="hold">Hold 2 seconds to approve</button>`,
+    );
+    bindHold({
+      id: "insights",
+      payload: { op: value, digest: r.digest },
+      done: refreshUsage,
+    });
+    return;
+  }
+  const p =
+    op === "budget"
+      ? {
+          scope: "project",
+          mode: "warn",
+          cents: 500,
+          reserve: 50,
+          period: "month",
+          zone: "UTC",
+          currency: "USD",
+          warnings: [50, 80, 95, 100],
+        }
+      : {
+          model: "",
+          source: "managed",
+          currency: "USD",
+          start: Math.floor(Date.now() / 1000),
+          end: 0,
+          input: 0,
+          cached: 0,
+          output: 0,
+          reference: "",
+        };
+  popup(
+    "Review " + op,
+    `<p>${op === "budget" ? "Use warn, estimate, hard or off. Amounts are USD cents." : "Use UTC epoch seconds and microcurrency per million tokens. Supply a source label."}</p><textarea id="meter-proposal" rows="16">${esc(JSON.stringify(p, null, 2))}</textarea>${btn("meter-preview", "Preview", op)}`,
+  );
 }

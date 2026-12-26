@@ -1,4 +1,4 @@
-"""Schemas 3–12. Keep existing 'plans' rows as tasks and their foreign keys intact."""
+"""Schemas 3–13. Keep existing 'plans' rows as tasks and their foreign keys intact."""
 
 import json
 
@@ -149,6 +149,10 @@ def migrate(db, shared):
             for statement in SCHEMA12.split(";"):
                 db.execute(statement)
             db.execute("PRAGMA user_version=12")
+        if version < 13:
+            for statement in SCHEMA13.split(";"):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=13")
         db.commit()
     except BaseException:
         db.rollback()
@@ -328,4 +332,34 @@ CREATE TABLE IF NOT EXISTS goal_checks (
 CREATE TABLE IF NOT EXISTS goal_reports (
  id INTEGER PRIMARY KEY, goal INTEGER REFERENCES goals(id), created INTEGER, body TEXT
 );
+"""
+
+SCHEMA13 = """
+CREATE TABLE IF NOT EXISTS meter_operations(
+ run TEXT PRIMARY KEY,worker TEXT,account TEXT,model TEXT,source TEXT,started INTEGER,
+ reserved INTEGER,actual INTEGER,receipt TEXT UNIQUE,settled INTEGER,revision TEXT,
+ finished INTEGER,outcome TEXT,family TEXT,corrects TEXT REFERENCES meter_operations,reason TEXT);
+CREATE INDEX IF NOT EXISTS meter_time ON meter_operations(started);
+CREATE INDEX IF NOT EXISTS meter_open ON meter_operations(actual,settled);
+CREATE TABLE IF NOT EXISTS usage_events(
+ run TEXT REFERENCES meter_operations,seq INTEGER,stamp INTEGER,kind TEXT,origin TEXT,
+ input INTEGER,cached INTEGER,output INTEGER,rate TEXT,amount INTEGER,tokens INTEGER,
+ PRIMARY KEY(run,seq));
+CREATE INDEX IF NOT EXISTS usage_time ON usage_events(stamp);
+CREATE TABLE IF NOT EXISTS usage_rollups(
+ run TEXT REFERENCES meter_operations,stamp INTEGER,origin TEXT,currency TEXT,
+ tokens INTEGER,amount TEXT,measurements INTEGER,uncached INTEGER,cached INTEGER,output INTEGER,PRIMARY KEY(run,stamp,currency));
+CREATE INDEX IF NOT EXISTS rollup_time ON usage_rollups(stamp);
+CREATE TABLE IF NOT EXISTS rate_versions(
+ digest TEXT PRIMARY KEY,model TEXT,source TEXT,start INTEGER,end INTEGER,currency TEXT,body TEXT);
+CREATE TABLE IF NOT EXISTS meter_reviews(
+ digest TEXT PRIMARY KEY,kind TEXT,body TEXT,parent TEXT,approved INTEGER,actor TEXT);
+CREATE TABLE IF NOT EXISTS budget_alerts(
+ revision TEXT,start INTEGER,threshold INTEGER,created INTEGER,
+ PRIMARY KEY(revision,start,threshold));
+INSERT OR IGNORE INTO meter_operations(run,worker,account,model,source,started,reserved,actual,receipt,settled,finished)
+ SELECT a.run,a.worker,'unknown',coalesce(a.model,'unknown'),a.source,
+ coalesce(g.created,cast(strftime('%s',a.created) AS INTEGER)),g.reserved,g.actual,g.receipt,
+ CASE WHEN g.actual IS NOT NULL THEN coalesce(g.finished,g.created) END,g.finished
+ FROM attempts a LEFT JOIN goal_actions g USING(run);
 """

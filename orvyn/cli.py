@@ -47,8 +47,9 @@ def parser():
             p.add_argument("--run", help="Exact attempt ID from status or inbox")
         return p
 
-    from . import goals
+    from . import goals, insights
 
+    insights.options(add)
     goals.options(add)
     ops_cli.options(add)
     automation.options(add)
@@ -546,6 +547,12 @@ def dispatch(db, a):
         return command(db, a)
     policy.guard(a)
     name = a.command
+    if name in ("insights", "rates") or (
+        name == "budget" and a.action in ("preview", "approve")
+    ):
+        from . import insights
+
+        return insights.command(db, a)
     if name == "collab":
         from .collaboration import command
 

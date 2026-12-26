@@ -59,6 +59,9 @@ def options(add):
     p.add_argument("argv", nargs=argparse.REMAINDER)
     s = sub("budget", "Set caps or attest current cumulative API spending in cents")
     s.add_parser("list")
+    from . import insights
+
+    insights.reviews(s)
     for action in ("set", "clear", "spent"):
         p = s.add_parser(action)
         p.add_argument("scope", choices=SCOPES)

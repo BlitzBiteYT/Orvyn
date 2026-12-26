@@ -1,6 +1,6 @@
 # Phase 12 — Usage and Cost Intelligence
 
-**Proposed** · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
+[Owner guide](../insights.md) · [Implementation plan](phase-12-master-plan.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
 
 Help owners decide whether to continue a run, change models or adjust a spending limit.
 

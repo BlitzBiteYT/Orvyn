@@ -215,6 +215,14 @@ def guard_start(db, args, t, worker, kind, run=None):
             "UPDATE controls SET deadline=?,policy='pause' WHERE run=?",
             (g["deadline"], run),
         )
+        from . import metering
+
+        db.execute(
+            "UPDATE meter_operations SET reserved=max(reserved,?) WHERE run=?",
+            (p["reserve"], run),
+        )
+        metering.check(db, run)
+        metering.alerts(db)
         event(db, "goal.reserved", task_id=t["id"], run=run, worker=worker)
 
 

@@ -188,7 +188,7 @@ class Session:
                 "Approval expired. Review again.",
             )
 
-        if data["id"] in ("develop", "goal"):
+        if data["id"] in ("develop", "goal", "insights"):
             from . import develop
 
             payload = data["payload"]
@@ -198,6 +198,12 @@ class Session:
             )
             with self.dev_lock:
                 authorized()
+                if data["id"] == "insights":
+                    from . import metering
+
+                    with write(db, lease=lease):
+                        authorized()
+                        return metering.approve(db, payload["op"], payload["digest"])
                 if data["id"] == "goal":
                     if payload["op"] == "document":
                         from .goal_quality import decide
@@ -249,6 +255,16 @@ def api(db, s, a, d):
             return develop.service(db, s, d, authorize)
         with s.dev_lock:
             return develop.service(db, s, d, authorize)
+    if a == "insights":
+        from . import insights, metering
+
+        require(s.connected and s.expires > time.monotonic(), "Session expired.")
+        access.local(db, SimpleNamespace(command="workspace"))
+        if d["op"] == "summary":
+            return insights.summary(db, d)
+        require(d["op"] == "preview", "Confirm the reviewed policy.")
+        with write(db):
+            return metering.preview(db, d["kind"], d["proposal"])
     if a == "goal":
         from . import goals
 
@@ -260,7 +276,7 @@ def api(db, s, a, d):
             return goals.draft(db, d["plan"])
         require(d["op"] in ("pause", "disarm"), "Confirm this goal operation.")
         return goals.transition(db, d["op"], d["digest"])
-    if a == "challenge" and n in ("develop", "goal"):
+    if a == "challenge" and n in ("develop", "goal", "insights"):
         from . import develop
 
         require(
@@ -268,6 +284,8 @@ def api(db, s, a, d):
             in (
                 develop.SENSITIVE
                 if n == "develop"
+                else ("rates", "budget")
+                if n == "insights"
                 else ("arm", "approve", "resume", "document")
             ),
             "Invalid action.",

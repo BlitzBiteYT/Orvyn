@@ -550,3 +550,19 @@ pre .removed {
   font-family: monospace;
   margin-block: .75rem;
 }
+.meter-controls, .meter-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(195px,100%), 1fr));
+  gap: 12px;
+  margin-block: 16px;
+}
+#usage, #meter-body, #usage .panel { min-width: 0; overflow-wrap: anywhere; }
+.meter-table { overflow-x: auto; }
+.meter-chart {
+  display: grid;
+  grid-template-columns: 7em 1fr auto;
+  align-items: center;
+  gap: 12px;
+  margin-block: 8px;
+}
+.meter-chart progress { width: 100%; min-width: 0; accent-color: #6dd6bb; }

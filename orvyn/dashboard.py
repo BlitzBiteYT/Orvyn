@@ -116,8 +116,7 @@ class Dashboard:
                 "backups": rows(
                     "SELECT destination,state,count(*) total FROM deliveries GROUP BY destination,state"
                 ),
-                "budgets": rows("SELECT * FROM budgets"),
-                "spending": rows("SELECT * FROM spending"),
+                "budgets": rows("SELECT scope,workers,seconds FROM budgets"),
             }
         if route == "/health":
             report = reporting.health(db)

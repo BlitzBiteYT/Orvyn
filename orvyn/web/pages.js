@@ -664,19 +664,6 @@ async function charts(full) {
     progress.max = current.tasks.length || 1;
     progress.value = done;
     body.append(progress);
-    const billing = await api("/operations");
-    body.append(
-      E("p", "Recorded spending"),
-      ...(billing.spending.length
-        ? billing.spending.map((s) =>
-            line(
-              s.scope,
-              (s.cents / 100).toFixed(2) + " USD",
-              timeText(s.observed),
-            ),
-          )
-        : [E("small", "No billing readings")]),
-    );
     const cards = [];
     for (const [worker, r] of Object.entries(data.stats)) {
       const c = panel(worker);

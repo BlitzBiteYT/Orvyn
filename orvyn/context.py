@@ -158,7 +158,7 @@ def record_reading(db, s, run, used, window, signal, now, limit):
     points = previous.get("points", []) if previous.get("identity") == identity else []
     if points and (now <= points[-1][0] or used < points[-1][1]):
         points = []
-    points = [point for point in points[-4:] if now - point[0] <= 300]
+    points = [point for point in points[-29:] if now - point[0] <= 300]
     points.append([now, used])
     save(db, key, {"identity": identity, "points": points})
     if used * 100 >= window * max(1, limit - offset(db, worker)):

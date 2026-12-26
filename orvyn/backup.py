@@ -71,7 +71,7 @@ def verify(db):
 
     db.execute("PRAGMA trusted_schema=OFF")
     require(
-        db.execute("PRAGMA user_version").fetchone()[0] == 12
+        db.execute("PRAGMA user_version").fetchone()[0] == 13
         and db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         and not db.execute("PRAGMA foreign_key_check").fetchone(),
         "Invalid snapshot schema or integrity.",
@@ -181,6 +181,7 @@ def export(db, path, *, private=False):
           UPDATE schedules SET enabled=0 WHERE via='ssh';
           UPDATE permissions SET task=NULL WHERE level!='development';
           DELETE FROM spending;
+          DELETE FROM meter_reviews WHERE approved IS NULL;
           DELETE FROM worker_evidence;
           DELETE FROM destinations;
           DELETE FROM deliveries WHERE state='pending';
@@ -387,13 +388,14 @@ def restore(a):
                 9,
                 10,
                 11,
+                12,
             ):
                 from .migrations import migrate
                 from .store import SHARED_SCHEMA
 
                 require(
                     db.execute("PRAGMA user_version").fetchone()[0]
-                    in ((5,) if header == LEGACY else (6, 7, 8, 9, 10, 11)),
+                    in ((5,) if header == LEGACY else (6, 7, 8, 9, 10, 11, 12)),
                     "Invalid legacy snapshot.",
                 )
                 migrate(db, SHARED_SCHEMA)

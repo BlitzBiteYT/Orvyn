@@ -228,6 +228,72 @@ class Automation(unittest.TestCase):
         self.assertEqual(self.task()["state"], "paused")
         self.provider("sync", t, fail=True)
 
+    def test_metered_turn(self):
+        p = self.p
+        stub(
+            self.bin / "codex",
+            CLI.replace(
+                '"totalTokens":999999',
+                '"inputTokens":10000,"cachedInputTokens":2000,"outputTokens":1000',
+            ),
+        )
+        self.plan(2)
+        p.cli("insights", "classify", "1", "regression")
+        path = p.root / "rates.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "source": "managed",
+                    "model": "fixture",
+                    "reference": "fixture",
+                    "currency": "USD",
+                    "start": 0,
+                    "end": 4102444800,
+                    "input": 2000000,
+                    "cached": 500000,
+                    "output": 8000000,
+                }
+            )
+        )
+        key = json.loads(p.cli("rates", "preview", path))["digest"]
+        p.cli("rates", "approve", key)
+        path.write_text(
+            json.dumps(
+                {
+                    "scope": "project",
+                    "mode": "estimate",
+                    "currency": "USD",
+                    "period": "month",
+                    "zone": "UTC",
+                    "warnings": [50],
+                    "cents": 50,
+                    "reserve": 50,
+                }
+            )
+        )
+        key = json.loads(p.cli("budget", "preview", path))["digest"]
+        p.cli("budget", "approve", key)
+        t = self.start()
+        self.assertIn(
+            "allowance",
+            p.cli(
+                "start",
+                "--task",
+                "2",
+                "--worker",
+                "W02",
+                "--managed",
+                "--model",
+                "fixture",
+                fail=True,
+            ),
+        )
+        self.provider("local", t, fail=True)
+        summary = json.loads(p.cli("insights", "workers", "--family", "regression"))
+        self.assertEqual(summary["total"]["tokens"], 11000)
+        self.assertEqual(summary["total"]["estimates"], {"USD": "0.025"})
+        self.assertEqual(summary["budgets"][0]["pending"], 50)
+
     def test_native_identity_usage_compaction_and_refresh(self):
         p = self.p
         self.plan(2)

@@ -4,7 +4,7 @@
 
 ## Upgrade and first run
 
-Stop writers, save the complete private state directory and preserve local refs and worktrees. Use a separate private ORVYN_HOME for each project. Upgrade every client together. From a checkout of main containing Phase 8 with a Python 3.10+ virtual environment active, run `python -m pip install --upgrade .`. The first connection adds the collaboration, timeline, development and goal tables through schema 12 in one transaction. Existing tasks and profile snapshots retain their IDs and old proposals can still be reviewed. To downgrade, stop all writers and restore the pre-upgrade backup with the matching code. Never lower user_version manually.
+Stop writers, save the complete private state directory and preserve local refs and worktrees. Use a separate private ORVYN_HOME for each project. Upgrade every client together. From a checkout of main containing Phase 8 with a Python 3.10+ virtual environment active, run `python -m pip install --upgrade .`. The first connection adds the collaboration, timeline, development, goal and metering tables through schema 13 in one transaction. Existing tasks and profile snapshots retain their IDs and old proposals can still be reviewed. To downgrade, stop all writers and restore the pre-upgrade backup with the matching code. Never lower user_version manually.
 
 Start `orvyn hub` and `orvyn workspace --pin` in separate terminals in your initialized project. Open the private one-time link. The public watch dashboard has no collaboration controls. Run `orvyn collab --help` for terminal actions. The examples use synthetic data. For real questions and memory use private JSON on stdin and avoid terminal mirrors, history and logs.
 

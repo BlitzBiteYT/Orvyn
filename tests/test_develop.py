@@ -247,6 +247,32 @@ class Develop(unittest.TestCase):
         self.s.expires = 0
         self.wait(lambda: j.state != "running")
 
+    def test_usage_browser(self):
+        if not devrunner.capabilities()["preview"]:
+            self.skipTest("No isolated browser")
+        from playwright.sync_api import sync_playwright
+
+        srv = self.managed(owner.server())
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(srv.link)
+            page.get_by_role("button", name="Usage", exact=True).click()
+            page.get_by_text("No token readings in this period.").wait_for()
+            page.get_by_role("button", name="Review limit").click()
+            page.get_by_role("button", name="Preview", exact=True).click()
+            page.locator("#hold").focus()
+            page.keyboard.down("Space")
+            page.locator("dialog").wait_for(state="hidden")
+            page.keyboard.up("Space")
+            page.get_by_text("project · warn", exact=False).wait_for()
+            self.assertFalse(errors)
+            browser.close()
+
     def test_owner_browser(self):
         if not devrunner.capabilities()["preview"]:
             self.skipTest("No isolated browser")

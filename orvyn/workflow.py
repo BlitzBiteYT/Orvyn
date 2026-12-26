@@ -56,6 +56,12 @@ def change(db, t, action, *, details=None, **fields):
     info = dict(details or {})
     info.setdefault("run", fields.get("run", t["run"]))
     event(db, action, task_id=t["id"], **info)
+    if action == "tested" and "passed" in info:
+        db.execute(
+            """UPDATE meter_operations SET finished=CAST(strftime('%s','now') AS INTEGER),outcome=?
+            WHERE run=? AND finished IS NULL""",
+            ("passed" if info["passed"] else "failed", t["run"]),
+        )
     if action == "assigned":
         db.execute(
             """INSERT INTO attempts(run,task,number,worker,model,branch,start_sha,source,workspace,cloud)
@@ -74,6 +80,15 @@ def change(db, t, action, *, details=None, **fields):
             ),
         )
 
+        from . import metering
+
+        metering.reserve(
+            db, info["run"], fields["worker"], fields["model"], fields["source"]
+        )
+        db.execute(
+            "UPDATE meter_operations SET family=? WHERE run=?",
+            (ops.setting(db, "cohort_" + str(t["id"])), info["run"]),
+        )
         context.assigned(db, fields["worker"], info["run"])
         windows.reserve(db, t["id"], info["run"])
     if action in ("assign.approved", "handoff.approved"):
@@ -264,7 +279,9 @@ def new_plan(db, args):
         git.clean_at(cfg["repo"], base)
         accounts.verify_manager(db)
         with write(db, lease=cfg["lease"]):
-            ops.gate(db, "M01", reserved=True)
+            from . import metering
+
+            metering.manager(db, args.model)
         draft = providers.plan(
             cfg["repo"],
             args.goal + references,
@@ -656,6 +673,9 @@ def start(db, args):
                         start_sha,
                     )
                 with commit(db, cfg, reserved):
+                    from . import metering
+
+                    metering.check(db, run)
                     ops.gate(db, args.worker, t["id"], reserved=True, run=run)
                     require(not context.held(db), "Context hold.")
                     require(reserved["state"] == "launching", "Launch cancelled.")
@@ -1036,7 +1056,9 @@ def review(db, args):
                 cfg, dict(t, base=t["target_sha"], checkpoint=t["candidate"])
             )
         with commit(db, cfg, t, guarded=True):
-            ops.gate(db, "M01", reserved=True)
+            from . import metering
+
+            metering.manager(db, args.model)
             ops.check_stop(db, t["worker"])
         report = providers.review(cfg["repo"], brief(db, t), diff, checks, args.model)
         author = "M01 / " + (args.model or "Codex default")

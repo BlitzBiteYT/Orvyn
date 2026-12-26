@@ -334,11 +334,23 @@ def infer(db, t, slot, p, prompt, schema, meta):
                 local.model_digest(p["model"]) == p["digest"], "Local model changed."
             )
             check()
+            from . import metering
+
+            with write(db):
+                check()
+                run = metering.manager(db, p["model"], "ollama", slot)
             result = local.generate(
-                p["model"], p["digest"], prompt, schema=schema, check=check
+                p["model"],
+                p["digest"],
+                prompt,
+                schema=schema,
+                check=check,
+                meter=(db, run),
             )
         else:
-            result = manager.codex(db, p, prompt, lambda _: None, check, meta, [])
+            result = manager.codex(
+                db, dict(p, meter_worker=slot), prompt, lambda _: None, check, meta, []
+            )
         check()
     return json.loads(result, object_pairs_hook=unique_fields)
 

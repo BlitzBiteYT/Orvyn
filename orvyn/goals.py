@@ -714,7 +714,10 @@ def report(db, number=None):
                 else "Check dependencies and launch limits",
             }
         )
+    from . import metering
+
     return {
+        "spending_policies": [metering.balance(db, p) for p in metering.active(db)],
         "id": g["id"],
         "digest": g["digest"],
         "state": g["state"],
@@ -937,6 +940,9 @@ def command(db, a):
                 ).rowcount,
                 "Use an unsettled returned attempt and nonnegative cents.",
             )
+            from . import metering
+
+            metering.settle(db, a.run, a.cents, digest(a.receipt.encode()))
             event(db, "goal.settled", run=a.run)
         result = report(db)
     else:

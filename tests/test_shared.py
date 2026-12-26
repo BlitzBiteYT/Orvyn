@@ -386,7 +386,7 @@ class Shared(unittest.TestCase):
         )
         p.boot()
         self.assertEqual(p.status()["task"]["state"], "draft")
-        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 12)
+        self.assertEqual(self.sql.execute("PRAGMA user_version").fetchone()[0], 13)
         self.pair("W01")
         p.cli("approve", "plan", "1")
 
