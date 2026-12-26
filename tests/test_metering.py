@@ -583,3 +583,38 @@ class Meter(unittest.TestCase):
         for state, compact in [("unknown", None), ("running", "completed")]:
             db.execute("UPDATE jobs SET state=?,compact=?", (state, compact))
             self.assertFalse(forecasts.context_ranges(db))
+
+    def test_combined_pricing_by_origin_and_currency(self):
+        db = self.db
+        for model, currency in [("x", "USD"), ("y", "EUR")]:
+            self.enable(
+                "rates",
+                {
+                    "model": model,
+                    "source": "managed",
+                    "currency": currency,
+                    "input": 1000000,
+                    "cached": 0,
+                    "output": 0,
+                    "start": 0,
+                    "end": 4102444800,
+                    "reference": "fixture",
+                },
+            )
+        for run, worker, model, origin in [
+            ("a", "W01", "x", "owner"),
+            ("b", "W01", "x", "provider"),
+            ("c", "W02", "y", "estimate"),
+        ]:
+            m.reserve(db, run, worker, model, "managed")
+            m.record(db, run, 1, 1, "delta", [1000000, 0, 0], origin)
+            m.record(db, run, 2, 120, "delta", [500000, 0, 0], origin)
+        result = insights.summary(db, {"period": "all"})
+        self.assertEqual(result["total"]["estimates"], {"USD": "3", "EUR": "1.5"})
+        self.assertEqual(
+            result["workers"]["W01"]["cost_by_origin"],
+            {"owner": {"USD": "1.5"}, "provider": {"USD": "1.5"}},
+        )
+        self.assertEqual(result["total"]["last_bucket"], 120)
+        self.assertEqual(result["total"]["tokens"], 4500000)
+        self.assertIsNone(result["total"]["attested_cents"])

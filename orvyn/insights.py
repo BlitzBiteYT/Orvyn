@@ -338,6 +338,19 @@ def accumulate(group, row, events, start, end):
             )
 
 
+def combine(target, subtotal):
+    """Merge one operation into a worker or project without rescanning buckets."""
+    for field, value in subtotal.items():
+        if value is None:
+            continue
+        if isinstance(value, dict):
+            combine(target.setdefault(field, {}), value)
+        elif field == "last_bucket":
+            target[field] = max(target[field] or 0, value)
+        else:
+            target[field] = (target.get(field) or 0) + value
+
+
 def summary(db, f):
     # A single consistent read snapshot. Never poll a connector from a projection.
     require(m.enabled("presentation"), "Usage reporting disabled on this host.")
@@ -401,14 +414,10 @@ def project(db, f):
                 date = local_dates[day]
             history[date] = history.get(date, 0) + e["tokens"]
             series[date] = series.get(date, 0) + e["tokens"]
-        accumulate(
-            worker,
-            row,
-            events,
-            start,
-            end,
-        )
-        accumulate(total, row, events, start, end)
+        evidence = empty()
+        accumulate(evidence, row, events, start, end)
+        combine(worker, evidence)
+        combine(total, evidence)
         observations.append(row)
         if offset < len(observations) <= offset + 50:
             item = {
@@ -444,8 +453,6 @@ def project(db, f):
                         amount=str(r["amount"]) if r["amount"] is not None else None,
                     )
                 )
-            evidence = empty()
-            accumulate(evidence, row, events, start, end)
             item["estimates"] = {
                 currency: format(Decimal(amount) / 10**12, "f")
                 for currency, amount in evidence["estimates"].items()
