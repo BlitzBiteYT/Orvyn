@@ -238,6 +238,63 @@ class Goals(unittest.TestCase):
             self.db.execute("SELECT count(*) FROM attempts").fetchone()[0], 2
         )
 
+    def stop_at_repair_boundary(self, *, after_request):
+        self.arm()
+        self.wait("publication")
+        root = self.p.root
+        where = (
+            'if method=="turn/start":'
+            if after_request
+            else 'if method in ("thread/start","thread/resume"):'
+        )
+        stub(
+            root / "bin" / "codex",
+            CLI.replace('turn = "turn_"', 'turn = "retry_"').replace(
+                where,
+                where
+                + """
+            import time
+            (root/"gap").touch()
+            for i in range(600):
+                if (root/"release").exists(): break
+                time.sleep(.05)""",
+                1,
+            ),
+        )
+        self.publish()
+        for i in range(300):
+            if (root / "gap").exists():
+                break
+            time.sleep(0.1)
+        self.addCleanup(lambda: (root / "release").touch())
+        self.assertTrue((root / "gap").exists())
+        self.p.cli("stop", "all")
+        self.p.stop(crash=True)
+        (root / "release").touch()
+        self.p.boot()
+        # Repeated requests cannot revive the interrupted occurrence.
+        for i in range(2):
+            with self.assertRaises(Problem):
+                goals.transition(self.db, "resume", self.key)
+        r = goals.report(self.db)
+        self.assertEqual(r["state"], "paused")
+        self.assertTrue(r["recovery"])
+        self.assertEqual(r["provider_calls_reserved"], 2)
+        self.assertEqual(r["unsettled_cents"], 100)
+        self.assertEqual(len(r["actions"]), 2)
+        self.assertEqual(
+            (root / "requests").read_text().splitlines().count("turn/start"),
+            2 if after_request else 1,
+        )
+        self.assertEqual(r["actions"][1]["state"], "unknown")
+        self.p.cli("goal", "settle", r["actions"][1]["run"], "0", "unknown", fail=True)
+
+    def test_stop_before_repair_turn(self):
+        self.stop_at_repair_boundary(after_request=False)
+
+    def test_stop_before_repair_receipt(self):
+        self.stop_at_repair_boundary(after_request=True)
+
     def test_no_repairs(self):
         self.plan["repairs"] = 0
         self.arm()
