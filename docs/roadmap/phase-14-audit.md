@@ -1,6 +1,53 @@
 # Phase 14 release audit
 
-**Decision — hold the merge.** The owner requested local testing and left unverified release gates open. This review covers the preview at `35759cf` and corrections through `5235535` on `codex/phase-14`. The baseline on main was `3524e99`. No provider account was connected, no live pilot ran and no external publication was attempted through Connect.
+**Decision — hold the merge.** Local follow-up through `3740705` on `codex/phase-14`. The requested scope permits local testing only. No provider pilot, external account, remote handset or native Termux run is represented by a passing fixture.
+
+[Master plan](phase-14-master-plan.md) · [Operator guide and current capability matrix](../connect.md) · [Local tests](../../tests/test_connect.py)
+
+## Follow-up against the master plan
+
+| Milestone | Changes since the first audit | Still open |
+| --- | --- | --- |
+| 14.1 | Discover filters by availability, publisher and platform. Invalid rule and assignment projections preserve owner recovery controls. | Full viewer, timeline and recording disclosure sweep |
+| 14.2 | Refresh under a process lock with scope and identity checks, local-first Google consent removal, approval-bound budget revisions, Phase 12 write reservations and receipt settlement | Live OAuth scope and rotation behavior, automated GitHub consent removal, metering of discovery and provider reads |
+| 14.3 | Local browser picker, reviewed comments, edits and label additions. Verify a lost publication reply against an exact remote draft without resending. | Real GitHub App installation, provider races and a complete walkthrough |
+| 14.4 | Loopback picker, Sheet ranges, selected slides and a separate text copy to an inspected private folder | Shared-drive membership and movement, richer uploads, native document copy and live conflict evidence |
+| 14.5 | New-version editor, dependency pins, requirement checks and offline model trial with bounded output | Real local inference, process resource measurements for the model and full editor usability |
+| 14.6 | Removable sources, disclosure confirmation, excerpt checks, revoked source denial and a dependent testing assignment in Parallel Mode | Full end-to-end disclosure and multi-service publication walkthrough |
+| 14.7 | Bounded stateless SSE responses and a pinned Linux Python stdio sandbox with socket denial, output and resource limits | Long-lived streaming sessions, full schema support, private endpoint controls and remote cancellation evidence |
+| 14.8 | Signed static catalog feeds, keyring revalidation, quarantined pins, transitive skill checks and restricted local MCP execution | Hosted marketplace operations, publisher governance, general executable packages and complete dependency lifecycle |
+| 14.9 | Teams chat, Gmail and Outlook searches and reviewed messages with explicit recipients and inline text attachments | Real account, quota, receipt and revocation verification |
+| 14.10 | Signed loopback GitHub receiver, interval and cooldown branches, dry-run traces, durable preflight retries, redacted notices and draft recipes | Hosted delivery infrastructure, arbitrary conditions, per-rule cost ceilings, merge events, scheduled Drive reports and integrated repair and release workflows |
+| 14.11 | Private local team index, aggregate reservations, pause gate, GitHub publication coordination and portable disabled draft recipes | Full project path, test and quality settings, independent device pairing, ownership recovery and shared checkout integration drills |
+| 14.12 | Packaged Linux checks, browser workflow, benchmarks, guide and SDK fixture | Remaining scenario evidence, native Termux, remote phone and authorized provider pilots |
+
+### Provider status
+
+The denial and revocation suite covers 28 registered adapters. The [operator matrix](../connect.md#capability-matrix) describes the operation boundary for each. Tests use synthetic identity and response data. Treat all network capabilities as preview. Actual API versions, account tiers, permissions, quota behavior, provider terms and consent requirements remain unverified.
+
+- Bitbucket, Gitea.com, OneDrive, Jira Cloud, Trello, Asana, Netlify, Render, Cloudflare and Canva gained read-only projections. Linear, Jira, Trello, Asana and Sentry can stage selected work items. Writes, deployments, database migrations and arbitrary asset exports are outside these projections.
+- Railway, Firebase, PostgreSQL, MongoDB, Grafana, Datadog, n8n, Zapier and Make remain planned. Webhook intake covers only signed GitHub bug labels. Local executable support is limited to the pinned MCP runner.
+- OpenAI and Ollama retain Worker Models integration. Dedicated Connect adapters for these services, Anthropic, Gemini and OpenRouter remain open.
+
+### Local verification
+
+The wheel built from the code at `3740705` passed **60 tests on Python 3.10 and 60 on Python 3.12** from fresh target directories. Each run included the same 53 Connect tests and seven workspace, operations, backup and plugin tests. Ruff checks, formatting, JavaScript syntax, whitespace checks and the offline SDK fixture passed. The broader regression run completed 213 tests with 211 passing and two optional Ollama tests skipped. It ran during development and predates the final edits. These counts overlap.
+
+The final Chromium 156 Linux run used 30 samples after warm-up. For 1,000 matches, search and layout of the first 48 results measured 52.4 ms p95, 70.8 ms maximum. Stop acknowledgement while a simulated delivery was blocked measured 7.14 ms p95, 7.6 ms maximum. Both meet the local targets. Neither measurement covers remote cancellation.
+
+### Mandatory scenario updates
+
+- **A and B** — Imported a sanitized draft recipe into a second store with no grants. Confirmed aggregate pause and blocked publication against an unresolved journal in another store. Physical device portability and interrupted ownership transfer remain open.
+- **C and D** — Rejected a mismatched GitHub draft and reconciled the matching response. Tested a loopback picker, rejected forged webhook signatures and verified duplicate delivery handling. Full process crash and zero-egress coverage for every flow remain open.
+- **E** — Rejected altered, sensitive and revoked excerpts. Tested signing key removal and blocked networking in the isolated runner. Broader redaction checks remain open.
+- **F** — Three concurrent reservation clients using W01, W02 and M01 across two stores competed for one allowance. Exactly one succeeded. Separate tests cover settlement, retry and stopping delivery. A complete scheduler and live rule race across a restart remains open.
+- **G** — The 390 px Chromium flow includes keyboard approval, installation, simulation, attaching and removing a source, and logout. Physical keyboard and phone runs remain open.
+
+## Original audit record
+
+The following findings and open items describe the earlier revision. The follow-up above supersedes its status.
+
+The owner requested local testing and left unverified release gates open. This review covers the preview at `35759cf` and corrections through `5235535` on `codex/phase-14`. The baseline on main was `3524e99`. No provider account was connected, no live pilot ran and no external publication was attempted through Connect.
 
 [Master plan](phase-14-master-plan.md) · [Setup, examples and recovery](../connect.md) · [Connect tests](../../tests/test_connect.py)
 
