@@ -602,7 +602,13 @@ async function act(el) {
   if (a === "logout") {
     await api("logout");
     token = csrf = "";
-    D = null; cx=null; cxDraft=null; cxAttachment=null; cxRequest++;
+    D = null;
+    cx = cxDraft = cxAttachment = null;
+    cxQuery = "";
+    cxTab = "Discover";
+    cxRequest++;
+    if (modal.open) closeDialog();
+    modal.replaceChildren();
     typing = "";
     previewDraft = null;
     selected = [];

@@ -3,12 +3,14 @@
 import json
 import secrets
 import time
+from pathlib import Path
 
-from .. import access, context, operations, policy, profiles, store
+from .. import access, context, operations, profiles, store
 from ..develop import encode
 from ..store import config, require, write
 from . import adapters as remote
 from . import library as lib
+from . import packages
 
 ACTIONS = (
     "install",
@@ -30,6 +32,7 @@ ACTIONS = (
     "resolve",
     "discard",
     "propose",
+    "share",
 )
 
 
@@ -50,13 +53,14 @@ def log(db, action, subject):
 
 def changed(db, action, subject):
     db.execute("UPDATE cx_team SET revision=revision+1")
+    db.execute("DELETE FROM settings WHERE name GLOB 'cx_compare_*'")
     db.execute(
         "UPDATE cx_ops SET state='cancelled',reference=NULL WHERE state='queued'"
     )
     log(db, action, subject)
 
 
-def guard(db, worker="M01"):
+def guard(db, worker="M01", task=None):
     require(store.online(db), "Start the hub before using Connect.")
     require(worker in profiles.SLOTS, "Unknown worker.")
     operations.check_stop(db, worker)
@@ -65,7 +69,7 @@ def guard(db, worker="M01"):
         "Resolve recovery or context hold.",
     )
     require(profiles.profile(db, worker)["enabled"], "Worker disabled.")
-    operations.development(db, worker)
+    operations.development(db, worker, task)
 
 
 def connection(db, alias):
@@ -75,6 +79,7 @@ def connection(db, alias):
 
 
 def register(db, alias, provider, resource, secret, revision, *, renew=False):
+    lease = config(db)["lease"]
     remote.online(db)
     lib.label(alias)
     guard(db)
@@ -95,36 +100,65 @@ def register(db, alias, provider, resource, secret, revision, *, renew=False):
         "identity": identity,
         "version": secrets.token_hex(16),
     }
-    blob = remote.seal(db, row, secret)
-    with write(db):
-        guard(db)
-        if renew:
-            prior = connection(db, alias)
+    if "selected_id" in secret:
+        selected = secret["selected_id"]
+        if provider == "github":
             require(
-                prior["provider"] == provider
-                and prior["resource"] == resource
-                and prior["identity"] == identity,
-                "Identity changed. Review a new connection.",
+                remote.request("api.github.com", "/repos/" + resource, secret["token"])[
+                    "id"
+                ]
+                == selected,
+                "Repository changed after selection.",
             )
-            db.execute("DELETE FROM cx_accounts WHERE alias=?", (alias,))
-            db.execute(
-                "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.notify')=? ELSE 1 END",
-                (alias,),
-            )
+        else:
+            require(selected == resource, "File selection changed.")
+    if secret.get("webhook"):
         require(
-            team(db)["revision"] == revision
-            and not db.execute(
-                "SELECT 1 FROM cx_accounts WHERE alias=?", (alias,)
-            ).fetchone(),
-            "Alias exists or setup changed. Revoke before replacement.",
+            provider == "github" and len(secret["webhook"]) >= 20,
+            "Use a dedicated GitHub webhook secret of at least 20 characters.",
         )
-        db.execute(
-            "INSERT INTO cx_accounts VALUES(?,?,?,?,?,?,?)",
-            (alias, provider, resource, identity, blob, row["version"], now()),
+        secret = dict(
+            secret,
+            repository_id=remote.request(
+                "api.github.com", "/repos/" + resource, secret["token"]
+            )["id"],
         )
-        if inventory is not None:
-            operations.save(db, "cx_inventory_" + alias, inventory)
-        changed(db, "connected", alias)
+    blob = remote.seal(db, row, secret)
+    try:
+        with write(db, lease=lease):
+            guard(db)
+            if renew:
+                prior = connection(db, alias)
+                require(
+                    prior["provider"] == provider
+                    and prior["resource"] == resource
+                    and prior["identity"] == identity,
+                    "Identity changed. Review a new connection.",
+                )
+                db.execute("DELETE FROM cx_accounts WHERE alias=?", (alias,))
+                db.execute(
+                    "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN ? IN (json_extract(body,'$.notify'),json_extract(body,'$.source')) ELSE 1 END",
+                    (alias,),
+                )
+            require(
+                team(db)["revision"] == revision
+                and not db.execute(
+                    "SELECT 1 FROM cx_accounts WHERE alias=?", (alias,)
+                ).fetchone(),
+                "Alias exists or setup changed. Revoke before replacement.",
+            )
+            db.execute(
+                "INSERT INTO cx_accounts VALUES(?,?,?,?,?,?,?)",
+                (alias, provider, resource, identity, blob, row["version"], now()),
+            )
+            if inventory is not None:
+                operations.save(db, "cx_inventory_" + alias, inventory)
+            changed(db, "connected", alias)
+    except BaseException:
+        remote.forget(blob)
+        raise
+    if renew:
+        remote.forget(prior["credential"])
     return {"alias": alias, "identity": identity[:12], "permissions": "disabled"}
 
 
@@ -132,11 +166,18 @@ def overview(db):
     available = lib.skills(db)
     return {
         "team": team(db),
+        "project": Path(config(db)["repo"]).name,
         "offline": remote.offline(db),
         "catalog": lib.CATALOG,
         "tools": remote.TOOLS,
         "writes": sorted(remote.WRITES),
         "workers": profiles.SLOTS,
+        "attempts": [
+            dict(r)
+            for r in db.execute(
+                "SELECT id,worker,run FROM plans WHERE state='running' AND NOT uncertain"
+            )
+        ],
         "skills": [
             dict(s, digest=h, builtin=s in lib.builtin()) for h, s in available.items()
         ],
@@ -205,6 +246,13 @@ def grant(db, alias, w, tool):
     return row, level[0] if level else "disabled"
 
 
+def comparison_key(db, row, args):
+    refs = {k: args[k] for k in ("base", "head", "base_sha", "head_sha")}
+    return lib.key(
+        ["review", team(db)["revision"], config(db)["lease"], row["version"], refs]
+    )
+
+
 def authorize(db, p):
     remote.online(db)
     w = p["worker"]
@@ -216,6 +264,21 @@ def authorize(db, p):
     if p["op"] != "test":
         tool = p["tool"]
         _, level = grant(db, p["alias"], w, tool)
+        if tool == "github.pull.create":
+            require(
+                grant(db, p["alias"], w, "github.compare.read")[1] in ("read", "ask"),
+                "Grant comparison access to review changes first.",
+            )
+        if tool.startswith("mcp.call."):
+            from .. import metering
+
+            require(
+                not any(p["mode"] in ("estimate", "hard") for p in metering.active(db))
+                and not db.execute(
+                    "SELECT 1 FROM budgets WHERE cents IS NOT NULL"
+                ).fetchone(),
+                "MCP has no enforceable spending ceiling.",
+            )
         require(
             level == "ask"
             or (
@@ -228,6 +291,13 @@ def authorize(db, p):
 
 
 def invoke(db, p, check):
+    lease = config(db)["lease"]
+    approval = check
+
+    def check():
+        approval()
+        require(config(db)["lease"] == lease, "Hub restarted. Review again.")
+
     tool = "test" if p["op"] == "test" else p["tool"]
     args = p.get("args", {})
     require(isinstance(args, dict) and len(encode(args)) <= 16384, "Invalid input.")
@@ -240,18 +310,8 @@ def invoke(db, p, check):
     if writing:
         require(remote.enabled("WRITES"), "External writes disabled.")
         require(w == "M01", "Only the manager can publish with owner approval.")
-        if mcp_call:
-            from .. import metering
-
-            require(
-                not any(p["mode"] in ("estimate", "hard") for p in metering.active(db))
-                and not db.execute(
-                    "SELECT 1 FROM budgets WHERE cents IS NOT NULL"
-                ).fetchone(),
-                "MCP has no enforceable spending ceiling.",
-            )
         fields = (
-            {"base", "head", "base_sha", "head_sha", "title", "body"}
+            {"base", "head", "base_sha", "head_sha", "title", "body", "comparison"}
             if tool == "github.pull.create"
             else {"text"}
         )
@@ -271,18 +331,50 @@ def invoke(db, p, check):
             ),
             "Review complete outbound content.",
         )
-        op = lib.key([row["provider"], row["resource"], tool, args])
+        effect = (
+            {k: v for k, v in args.items() if k != "comparison"}
+            if tool == "github.pull.create"
+            else args
+        )
+        op = lib.key([row["provider"], row["resource"], tool, effect])
         old = db.execute(
             "SELECT state,reference FROM cx_ops WHERE id=?", (op,)
         ).fetchone()
         if old:
             return dict(old, id=op)
+        require(
+            not db.execute(
+                "SELECT 1 FROM cx_ops WHERE state IN ('unknown','sending')"
+            ).fetchone(),
+            "Reconcile outstanding delivery first.",
+        )
     check()
-    require(
-        remote.identify(row["provider"], row["resource"], t) == row["identity"],
-        "Provider identity or inventory changed. Reconnect.",
-    )
+    if mcp_call:
+        remote.mcp(
+            row["resource"],
+            t,
+            invocation=(row["identity"], tool[9:], args, None),
+            inspect=True,
+        )
+    else:
+        require(
+            remote.identify(row["provider"], row["resource"], t) == row["identity"],
+            "Provider identity or inventory changed. Reconnect.",
+        )
     if tool == "github.pull.create":
+
+        def reviewed():
+            marker = operations.setting(
+                db, "cx_compare_" + comparison_key(db, row, args)
+            )
+            require(
+                marker
+                and marker["digest"] == args["comparison"]
+                and 0 <= now() - marker["time"] < 600,
+                "Review a current comparison of both branch heads.",
+            )
+
+        reviewed()
         remote.check_refs(row["resource"], t, args)
     if tool == "drive.document.append":
         require(
@@ -296,11 +388,12 @@ def invoke(db, p, check):
         if tool == "test":
             log(db, "verified", alias)
             return {"verified": alias}
+        if tool == "github.pull.create":
+            reviewed()
         if writing:
             require(
                 not db.execute(
-                    "SELECT 1 FROM cx_ops WHERE alias=? AND state IN ('unknown','sending')",
-                    (alias,),
+                    "SELECT 1 FROM cx_ops WHERE state IN ('unknown','sending')",
                 ).fetchone(),
                 "Reconcile outstanding delivery first.",
             )
@@ -336,20 +429,37 @@ def invoke(db, p, check):
             state = "accepted"
         except Exception:  # noqa: BLE001 - never replay an ambiguous delivery
             state = "unknown"
-        with write(db, recover=True):
-            db.execute(
-                "UPDATE cx_ops SET state=?,reference=? WHERE id=?",
-                (state, reference, op),
+        with write(db, recover=True, lease=lease):
+            require(
+                db.execute(
+                    "UPDATE cx_ops SET state=?,reference=? WHERE id=? AND state='sending'",
+                    (state, reference, op),
+                ).rowcount,
+                "Effect already reconciled. Inspect activity.",
             )
             log(db, state, op)
         if mcp_call and state == "accepted":
             recheck()
             return {"id": op, "state": state, "result": result}
-        return {"id": op, "state": state, "reference": reference}
+        receipt = {"id": op, "state": state, "reference": reference}
+        if tool == "github.pull.create" and state == "accepted":
+            receipt["url"] = (
+                "https://github.com/" + row["resource"] + "/pull/" + reference
+            )
+        return receipt
+    check()
+    authorize(db, p)
     result = remote.read(row, t, tool, args)
     with write(db):
         check()
         authorize(db, p)
+        if tool == "github.compare.read" and w == "M01":
+            result["comparison"] = lib.key(result)
+            operations.save(
+                db,
+                "cx_compare_" + comparison_key(db, row, args),
+                {"digest": result["comparison"], "time": now()},
+            )
         if tool in ("github.issue.read", "gitlab.issue.read", "drive.file.read"):
             if w != "M01":
                 return result
@@ -363,13 +473,32 @@ def invoke(db, p, check):
                 (ident, alias, result["revision"], text, now()),
             )
             if tool == "github.issue.read":
-                trigger(db, tool, ident)
-            saved = db.execute(
-                "SELECT revision FROM cx_drafts WHERE id=?", (ident,)
-            ).fetchone()[0]
+                trigger(db, tool, ident, alias=alias)
+            saved, previous = db.execute(
+                "SELECT revision,body FROM cx_drafts WHERE id=?", (ident,)
+            ).fetchone()
+            changes = {}
+            if saved != result["revision"]:
+                import difflib
+
+                changes = {
+                    "saved_revision": saved,
+                    "diff": list(
+                        difflib.unified_diff(
+                            previous.splitlines()[:500],
+                            text.splitlines()[:500],
+                            fromfile="saved",
+                            tofile="provider",
+                            lineterm="",
+                        )
+                    ),
+                    "diff_limited": len(previous.splitlines()) > 500
+                    or len(text.splitlines()) > 500,
+                }
             return {
                 "draft": ident,
                 "changed": saved != result["revision"],
+                **changes,
                 "revision": result["revision"],
                 "text": text,
             }
@@ -390,10 +519,19 @@ def draft(db, ident):
 def rule(body):
     require(
         isinstance(body, dict)
-        and set(body) - {"notify"} == {"trigger", "skill", "limit", "expires"}
+        and set(body) - {"notify", "source"} == {"trigger", "skill", "limit", "expires"}
         and isinstance(body["skill"], str)
         and isinstance(body.get("notify", ""), str)
-        and body["trigger"] in ("completed", "tested", "submitted", "github.issue.read")
+        and body["trigger"]
+        in (
+            "completed",
+            "tested",
+            "submitted",
+            "github.issue.read",
+            "github.issue.labeled",
+        )
+        and isinstance(body.get("source", ""), str)
+        and (body["trigger"] != "github.issue.labeled" or bool(body.get("source")))
         and type(body["limit"]) is int
         and 1 <= body["limit"] <= 100
         and type(body["expires"]) is int
@@ -403,8 +541,23 @@ def rule(body):
     return body
 
 
-def trigger(db, action, source):
-    if not remote.enabled("RULES"):
+def source_grant(db, b):
+    if b["trigger"] == "github.issue.labeled":
+        row, level = grant(db, b["source"], "M01", "github.issue.read")
+        require(
+            row["provider"] == "github"
+            and level == "read"
+            and remote.unlock(db, row).get("webhook"),
+            "Configure a signed GitHub source first.",
+        )
+
+
+def trigger(db, action, source, *, alias=None, number=None):
+    if (
+        not remote.enabled("RULES")
+        or config(db)["recovery"]
+        or db.execute("SELECT 1 FROM stops").fetchone()
+    ):
         return
     for r in db.execute("SELECT * FROM cx_rules WHERE enabled=1").fetchall():
         try:
@@ -413,7 +566,12 @@ def trigger(db, action, source):
             db.execute("UPDATE cx_rules SET enabled=0 WHERE name=?", (r["name"],))
             log(db, "invalid-or-expired", r["name"])
             continue
-        if b["trigger"] != action or b["expires"] <= now() or r["used"] >= b["limit"]:
+        if (
+            (b.get("source") and b["source"] != alias)
+            or b["trigger"] != action
+            or b["expires"] <= now()
+            or r["used"] >= b["limit"]
+        ):
             continue
         ident = lib.key([r["name"], action, source])
         if not db.execute(
@@ -422,9 +580,16 @@ def trigger(db, action, source):
             continue
         skill = lib.skills(db).get(b["skill"])
         if not skill:
+            db.execute("UPDATE cx_rules SET enabled=0 WHERE name=?", (r["name"],))
+            log(db, "missing-skill", r["name"])
             continue
         body = (
-            f"Review {action} event {source} using {skill['name']}. Prepare a draft for owner review.\n"
+            (
+                f"Inspect issue #{number} with the reviewed connection. "
+                if number
+                else ""
+            )
+            + f"Review {action} event {source} using {skill['name']}. Prepare a draft for owner review.\n"
             + skill["instructions"]
         )
         db.execute(
@@ -435,7 +600,7 @@ def trigger(db, action, source):
             "UPDATE cx_rules SET used=used+1,enabled=(used+1<?) WHERE name=?",
             (b["limit"], r["name"]),
         )
-        if b.get("notify") and not policy.isolated and not policy.local(config(db)):
+        if b.get("notify") and not remote.offline(db) and remote.enabled("WRITES"):
             row = db.execute(
                 "SELECT provider FROM cx_accounts WHERE alias=?", (b["notify"],)
             ).fetchone()
@@ -538,20 +703,17 @@ def run(db, p, check=lambda: None):
             guard(db)
         name = lib.label(p.get("name", "project"))
         h = p.get("digest")
-        if op == "install":
-            h = lib.install(db, p["raw"])
+        if op == "share":
+            share(db, p)
+            name = p["worker"]
+        elif op == "install":
+            h = packages.activate(db, p["raw"], p.get("review"))
             name = h
         elif op in ("assign", "unassign"):
             lib.assign(db, p["worker"], h, op == "unassign")
             name = p["worker"]
         elif op == "activate":
-            pkg = db.execute(
-                "SELECT body FROM cx_packages WHERE digest=? AND kind='plugin'", (h,)
-            ).fetchone()
-            require(
-                pkg and lib.key(json.loads(pkg[0])) == h, "Missing or changed package."
-            )
-            name = lib.install(db, pkg[0])
+            name = packages.activate(db, packages.version(db, h), p.get("review"))
         elif op == "disable":
             require(
                 db.execute(
@@ -574,6 +736,7 @@ def run(db, p, check=lambda: None):
                 "Disable and detach dependencies first.",
             )
             db.execute("DELETE FROM plugins WHERE digest=?", (h,))
+            db.execute("DELETE FROM settings WHERE name=?", ("cx_signed_" + h,))
             require(
                 db.execute("DELETE FROM cx_packages WHERE digest=?", (h,)).rowcount,
                 "Missing package.",
@@ -599,16 +762,24 @@ def run(db, p, check=lambda: None):
                 "INSERT OR REPLACE INTO cx_grants VALUES(?,?,?,?)",
                 (name, w, tool, level),
             )
-            if level != "automate" and w == "M01" and tool.endswith(".send"):
+            if w == "M01" and (
+                (tool.endswith(".send") and level != "automate")
+                or (tool == "github.issue.read" and level != "read")
+            ):
                 db.execute(
-                    "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.notify')=? ELSE 1 END",
+                    "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN ? IN (json_extract(body,'$.notify'),json_extract(body,'$.source')) ELSE 1 END",
                     (name,),
                 )
-            if level == "disabled" and w == "M01":
+            if (
+                level == "disabled"
+                and w == "M01"
+                and tool == remote.TOOLS[connection(db, name)["provider"]][0]
+            ):
                 db.execute("DELETE FROM cx_drafts WHERE alias=?", (name,))
         elif op == "revoke":
+            old_ref = connection(db, name)["credential"]
             db.execute(
-                "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.notify')=? ELSE 1 END",
+                "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN ? IN (json_extract(body,'$.notify'),json_extract(body,'$.source')) ELSE 1 END",
                 (name,),
             )
             db.execute("DELETE FROM settings WHERE name=?", ("cx_inventory_" + name,))
@@ -621,6 +792,14 @@ def run(db, p, check=lambda: None):
             db.execute("DELETE FROM cx_drafts WHERE id=?", (h,))
         elif op == "save-rule":
             b = rule(p["body"])
+            source_grant(db, b)
+            require(
+                db.execute(
+                    "SELECT count(*) FROM cx_rules WHERE name<>?", (name,)
+                ).fetchone()[0]
+                < 50,
+                "Limit of 50 local rules reached.",
+            )
             if b.get("notify"):
                 destination(db, b)
             require(b["skill"] in lib.skills(db), "Missing skill.")
@@ -637,6 +816,7 @@ def run(db, p, check=lambda: None):
                     "Rule exhausted.",
                 )
                 b = json.loads(saved[0])
+                source_grant(db, b)
                 if b.get("notify"):
                     destination(db, b)
             require(
@@ -681,6 +861,11 @@ def run(db, p, check=lambda: None):
                 "Only unknown operations require resolution.",
             )
         changed(db, op, name)
+    if op == "revoke" and not remote.forget(old_ref):
+        return {
+            "action": "revoked",
+            "warning": "Encrypted file cleanup pending. Inspect the private state directory.",
+        }
     return {"action": op, "digest": h, "subject": name}
 
 
@@ -705,8 +890,10 @@ def deliver(db):
     if not item:
         return
     ident = item["id"]
+    lease = config(db)["lease"]
 
     def validate():
+        require(config(db)["lease"] == lease, "Stale notification.")
         require(
             remote.enabled("RULES") and remote.enabled("WRITES"),
             "Notifications disabled.",
@@ -723,8 +910,8 @@ def deliver(db):
         require(
             tool == item["tool"]
             and not db.execute(
-                "SELECT 1 FROM cx_ops WHERE alias=? AND state IN ('unknown','sending') AND id<>?",
-                (item["alias"], ident),
+                "SELECT 1 FROM cx_ops WHERE state IN ('unknown','sending') AND id<>?",
+                (ident,),
             ).fetchone(),
             "Reconcile earlier activity.",
         )
@@ -761,3 +948,72 @@ def deliver(db):
             (status, ref, ident, "queued" if status == "cancelled" else "sending"),
         ).rowcount:
             log(db, status, ident)
+
+
+def verify_assignment(db, t, tool):
+    """Only the authenticated live attempt may read an owner-selected snapshot."""
+    w = t["worker"]
+    guard(db, w, t["id"])
+    require(t["state"] == "running" and not t["uncertain"], "Inactive attempt.")
+    operations.gate(db, w, t["id"], reserved=True, run=t["run"])
+    binding = profiles.bound(db, t["id"])
+    require(binding and binding["slot"] == w, "Unbound attempt.")
+    frozen = json.loads(binding["profile"])
+    current = profiles.snapshot(db, w)
+    require(
+        current["identity"] == frozen["identity"]
+        and current.get("skills") == frozen.get("skills")
+        and any(tool in s["requires"] for s in frozen.get("skills", [])),
+        "Review the required skill and replan.",
+    )
+
+
+def share(db, p):
+    t = db.execute(
+        "SELECT * FROM plans WHERE id=? AND run=?", (p["task"], p["run"])
+    ).fetchone()
+    require(t and t["worker"] == p["worker"], "Attempt changed.")
+    src = draft(db, p["digest"])
+    require(
+        src["alias"]
+        and src["revision"] == p["source_revision"]
+        and src["body"] == p["text"],
+        "Review the exact external content.",
+    )
+    row, level = grant(db, src["alias"], t["worker"], p["tool"])
+    require(
+        level == "read" and p["tool"] == remote.TOOLS[row["provider"]][0],
+        "Missing scoped read grant.",
+    )
+    verify_assignment(db, t, p["tool"])
+    pin = lib.key([t["run"], t["worker"], p["tool"]])
+    operations.save(
+        db,
+        "cx_share_" + pin,
+        {
+            "digest": src["id"],
+            "snapshot": lib.key(src),
+            "revision": team(db)["revision"] + 1,
+            "expiry": now() + 900,
+        },
+    )
+
+
+def worker_snapshot(db, t, d):
+    require(set(d) == {"op", "tool"}, "Only a tool name is accepted.")
+    tool = lib.label(d["tool"])
+    verify_assignment(db, t, tool)
+    pin = lib.key([t["run"], t["worker"], tool])
+    offer = operations.setting(db, "cx_share_" + pin)
+    require(
+        offer and offer["expiry"] > now() and offer["revision"] == team(db)["revision"],
+        "Ask the owner to share a current snapshot.",
+    )
+    src = draft(db, offer["digest"])
+    require(
+        lib.key(src) == offer["snapshot"]
+        and grant(db, src["alias"], t["worker"], tool)[1] == "read",
+        "Source changed or revoked.",
+    )
+    log(db, "snapshot-read", pin)
+    return {"untrusted": src["body"], "revision": src["revision"]}

@@ -13,11 +13,24 @@ from .. import plugins, policy
 from ..store import Problem, config, home, require, unique_fields
 from .library import key, label
 
+DRIVE_TYPES = {
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "application/vnd.google-apps.document",
+    "application/vnd.google-apps.presentation",
+    "application/vnd.google-apps.spreadsheet",
+}
 TOOLS = {
     "github": [
         "github.issue.read",
         "github.issues.list",
+        "github.branches.list",
+        "github.pulls.list",
+        "github.checks.list",
         "github.package.read",
+        "github.compare.read",
         "github.pull.create",
     ],
     "gitlab": ["gitlab.issue.read"],
@@ -104,14 +117,60 @@ def aad(db, row):
     ).encode()
 
 
+def vault_path(reference):
+    require(
+        isinstance(reference, bytes) and re.fullmatch(rb"cx1:[0-9a-f]{64}", reference),
+        "Reconnect legacy or invalid vault entry.",
+    )
+    return home() / ("credential-" + reference[4:].decode())
+
+
+def forget(reference):
+    if isinstance(reference, bytes) and re.fullmatch(rb"cx1:[0-9a-f]{64}", reference):
+        try:
+            vault_path(reference).unlink(missing_ok=True)
+        except OSError:
+            return False
+    return True
+
+
 def seal(db, row, secret):
     nonce = secrets.token_bytes(12)
-    return nonce + cipher(db).encrypt(nonce, json.dumps(secret).encode(), aad(db, row))
+    data = nonce + cipher(db).encrypt(nonce, json.dumps(secret).encode(), aad(db, row))
+    require(len(data) <= 65536, "Credential too large.")
+    reference = b"cx1:" + secrets.token_hex(32).encode()
+    fd = os.open(
+        vault_path(reference),
+        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+        0o600,
+    )
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError:
+        forget(reference)
+        raise
+    return reference
 
 
 def unlock(db, row):
-    data = row["credential"]
+    ref = row["credential"]
     box = cipher(db)
+    with os.fdopen(
+        os.open(vault_path(ref), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
+        info = os.fstat(stream.fileno())
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.getuid()
+            and info.st_nlink == 1
+            and not info.st_mode & 0o077
+            and info.st_size <= 65536,
+            "Unsafe vault entry.",
+        )
+        data = stream.read(65537)
     try:
         return json.loads(box.decrypt(data[:12], data[12:], aad(db, row)))
     except Exception as exc:
@@ -144,6 +203,19 @@ def request(
     try:
         conn.request("GET" if body is None and not post else "POST", path, body, h)
         response = conn.getresponse()
+        if response.status == 429 or (
+            response.status == 403
+            and response.getheader("X-RateLimit-Remaining") == "0"
+        ):
+            wait = response.getheader("Retry-After", "")
+            raise Problem(
+                "Provider rate limit reached. "
+                + (
+                    f"Retry after {int(wait)} seconds."
+                    if wait.isdecimal() and len(wait) < 8
+                    else "Wait for quota reset."
+                )
+            )
         require(
             200 <= response.status < 300,
             "Provider denied the request. Check access, limits and connection.",
@@ -170,7 +242,7 @@ def endpoint(resource):
     return u.hostname, u.path
 
 
-def mcp(resource, token, *, invocation=None):
+def mcp(resource, token, *, invocation=None, inspect=False):
     require(enabled("MCP"), "MCP disabled.")
     host, path = endpoint(resource)
 
@@ -211,7 +283,7 @@ def mcp(resource, token, *, invocation=None):
     inventory = {label(t["name"]): key(t) for t in tools["tools"]}
     require(len(inventory) == len(tools["tools"]), "Ambiguous tool names.")
     if invocation is None:
-        return inventory
+        return (inventory, tools["tools"]) if inspect else inventory
     expected, name, args, check = invocation
     require(
         name in inventory and key(inventory) == expected,
@@ -223,6 +295,11 @@ def mcp(resource, token, *, invocation=None):
         and spec.get("inputSchema", {}).get("type") == "object",
         "Only reviewed read tools with object inputs are supported.",
     )
+    from .validation import validate
+
+    validate(spec["inputSchema"], args)
+    if inspect:
+        return inventory
     check()
     result = rpc("tools/call", {"name": name, "arguments": args}, 3)
     require(not result.get("isError"), "MCP tool failed.")
@@ -409,6 +486,39 @@ def read(row, t, tool, args):
     res = row["resource"]
     if tool == "drive.document.inspect":
         return document(res, t)
+    if tool == "github.compare.read":
+        require(
+            set(args) == {"base", "head", "base_sha", "head_sha"},
+            "Review both exact branch heads.",
+        )
+        check_refs(res, t, args)
+        base, head = args["base_sha"], args["head_sha"]
+        result = request("api.github.com", f"/repos/{res}/compare/{base}...{head}", t)
+        files = result["files"]
+        require(
+            0 < len(files) < 300
+            and result["base_commit"]["sha"] == base
+            and result["ahead_by"] > 0,
+            "Select a bounded comparison with changes.",
+        )
+        review = []
+        for file in files:
+            patch = file.get("patch")
+            require(
+                isinstance(patch, str)
+                and sum(line.startswith("+") for line in patch.splitlines())
+                == file["additions"]
+                and sum(line.startswith("-") for line in patch.splitlines())
+                == file["deletions"],
+                "Incomplete or binary diff. Review directly on GitHub.",
+            )
+            review.append(
+                {
+                    k: file.get(k)
+                    for k in ("filename", "previous_filename", "status", "sha", "patch")
+                }
+            )
+        return {"files": review, "refs": args, "repository": res}
     if tool == "github.package.read":
         import base64
 
@@ -438,6 +548,48 @@ def read(row, t, tool, args):
             "kind": kind,
             "raw": raw,
         }
+    if tool in ("github.branches.list", "github.pulls.list", "github.checks.list"):
+        page = args.get("page", 1)
+        require(
+            type(page) is int
+            and 1 <= page <= 10000
+            and set(args)
+            <= ({"page", "commit"} if tool == "github.checks.list" else {"page"}),
+            "Invalid page or filter.",
+        )
+        route = tool.split(".")[1]
+        if route == "checks":
+            require(
+                re.fullmatch("[a-f0-9]{40}", args["commit"]), "Select an exact commit."
+            )
+            route = "commits/" + args["commit"] + "/check-runs"
+        data = request(
+            "api.github.com", f"/repos/{res}/{route}?page={page}&per_page=30", t
+        )
+        if tool == "github.branches.list":
+            return [
+                {
+                    "branch": r["name"],
+                    "sha": r["commit"]["sha"],
+                    "protected": r["protected"],
+                }
+                for r in data
+            ]
+        if tool == "github.pulls.list":
+            return [
+                {
+                    "number": r["number"],
+                    "title": r["title"],
+                    "head": r["head"]["sha"],
+                    "base": r["base"]["sha"],
+                    "draft": r["draft"],
+                }
+                for r in data
+            ]
+        return [
+            {k: r[k] for k in ("name", "status", "conclusion", "head_sha")}
+            for r in data["check_runs"]
+        ]
     if tool == "github.issues.list":
         require(
             set(args) <= {"state", "labels", "assignee", "page"}
@@ -509,9 +661,9 @@ def read(row, t, tool, args):
         require(info == drive_info(res, t), "Source changed during export.")
         return {"source": res, "revision": info["version"], "text": text}
     if tool == "mcp.inspect":
-        tools = mcp(res, t)
+        tools, specs = mcp(res, t, inspect=True)
         require(key(tools) == row["identity"], "Tool schemas changed. Reconnect.")
-        return tools
+        return {"digests": tools, "untrusted_schemas": specs}
     if tool != "rest.read":
         account, data = metadata(row["provider"], res, t)
         require(
@@ -525,6 +677,10 @@ def read(row, t, tool, args):
 def check_refs(res, t, args):
     for field in ("base", "head"):
         branch = args[field]
+        require(
+            re.fullmatch("[0-9a-f]{40}", args[field + "_sha"]),
+            "Select full commit hashes.",
+        )
         require(
             re.fullmatch("[a-zA-Z0-9_/-][a-zA-Z0-9_./-]{0,150}", branch)
             and ".." not in branch
@@ -548,14 +704,19 @@ def send(row, t, tool, args):
     res = row["resource"]
     if tool == "github.pull.create":
         payload = {k: args[k] for k in ("base", "head", "title", "body")}
-        return str(
-            request(
-                "api.github.com",
-                "/repos/" + res + "/pulls",
-                t,
-                dict(payload, draft=True),
-            )["number"]
+        response = request(
+            "api.github.com", "/repos/" + res + "/pulls", t, dict(payload, draft=True)
         )
+        require(
+            response.get("draft") is True
+            and all(
+                response[k]["sha"] == args[k + "_sha"] and response[k]["ref"] == args[k]
+                for k in ("base", "head")
+            )
+            and type(response["number"]) is int,
+            "Verify the returned draft on GitHub.",
+        )
+        return str(response["number"])
     if tool == "drive.document.append":
         reply = request(
             "docs.googleapis.com",
@@ -609,3 +770,49 @@ def token(db, row):
         "Connection expired. Renew access.",
     )
     return data["token"]
+
+
+def pick(provider, token, *, prompt=input):
+    """Explicit terminal-only enumeration before issuing any scoped connection."""
+    require(provider in ("github", "drive"), "Only GitHub and Drive support selection.")
+    query = prompt("Filter names (optional): ").strip().casefold()
+    cursor = None
+    for page in range(1, 101):
+        if provider == "github":
+            records = request(
+                "api.github.com", f"/user/repos?per_page=30&page={page}", token
+            )
+            choices = [(r["full_name"], r["full_name"], r["id"]) for r in records]
+            more = len(records) == 30
+        else:
+            params = {
+                "pageSize": 30,
+                "fields": "nextPageToken,files(id,name,mimeType)",
+                "q": "trashed=false",
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            }
+            if cursor:
+                params["pageToken"] = cursor
+            result = request(
+                "www.googleapis.com", "/drive/v3/files?" + urlencode(params), token
+            )
+            cursor = result.get("nextPageToken")
+            more = bool(cursor)
+            choices = [
+                (r["name"], r["id"], r["id"])
+                for r in result["files"]
+                if r["mimeType"] in DRIVE_TYPES
+            ]
+        choices = [x for x in choices if query in x[0].casefold()]
+        for i, (name, res, _) in enumerate(choices, 1):
+            print(i, ascii(name), ascii(res))
+        answer = prompt("Select number, n for next page or Enter to cancel: ").strip()
+        if answer == "n" and more:
+            continue
+        require(
+            answer.isdecimal() and 1 <= int(answer) <= len(choices),
+            "Selection cancelled or unavailable.",
+        )
+        return choices[int(answer) - 1][1:]
+    raise Problem("Page limit reached. Enter the exact resource instead.")

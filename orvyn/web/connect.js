@@ -56,7 +56,7 @@ async function cxLoad() {
   if (ticket !== cxRequest || !$("#cx") || !D) return;
   cx = state;
   $("#cx").innerHTML =
-    `<div class="between"><div class="row">${tag(cx.team.name)}${tag(cx.accounts.length + " accounts")}${tag(cx.assignments.length + " assignments")}</div>${cxBtn("team", "Team settings")}</div>
+    `<div class="between"><div class="row">${tag(cx.team.name)}${tag(cx.project)}${tag("Owner · " + (cx.offline ? "Offline" : "Online"))}${tag(cx.accounts.length + " accounts")}${tag(cx.assignments.length + " assignments")}</div>${cxBtn("team", "Team settings")}</div>
  <div class="cx-bar">${cxTabs.map((t) => cxBtn("tab", t, t, t === cxTab ? "active" : "")).join("")}</div>
  <div class="row"><input type="search" id="cx-search" aria-label="Search Connect" placeholder="Search this section…" value="${esc(cxQuery)}">${cxBtn("add", "＋ Add custom")}</div>
  <section class="stack" id="cx-view"></section>`;
@@ -66,7 +66,7 @@ async function cxLoad() {
   };
   cxView();
 }
-function cxView() {
+function cxView(offset = 0) {
   const list = [],
     matches = (...s) =>
       s.join(" ").toLowerCase().includes(cxQuery.toLowerCase());
@@ -74,10 +74,14 @@ function cxView() {
   if (cxTab === "Discover") {
     lead =
       "<h2>Explore integrations</h2><small>Provider previews require owner setup. Fixture tests use simulated providers. Planned services are unavailable.</small>";
+    let count = 0;
+    const pageSize = 48;
     for (const [cat, names] of Object.entries(cx.catalog))
       for (const name of names) {
         const adapter = cxTools[name];
         if (!matches(name, cat)) continue;
+        count++;
+        if (count <= offset || count > offset + pageSize) continue;
         const detail = adapter
           ? cx.offline
             ? "Unavailable offline"
@@ -98,6 +102,21 @@ function cxView() {
           ),
         );
       }
+    if (count > pageSize)
+      lead +=
+        '<div class="row">' +
+        (offset ? cxBtn("page", "Previous", offset - pageSize) : "") +
+        '<span id="cx-count">' +
+        (offset + 1) +
+        "–" +
+        Math.min(offset + pageSize, count) +
+        " of " +
+        count +
+        "</span>" +
+        (offset + pageSize < count
+          ? cxBtn("page", "Next", offset + pageSize)
+          : "") +
+        "</div>";
   } else if (cxTab === "Skills") {
     lead =
       '<div class="between"><h2>Skill library</h2>' +
@@ -238,6 +257,14 @@ function cxDialog(title, body) {
     body + '<div class="row">' + cxBtn("stop", "■ Stop all") + "</div>",
   );
 }
+async function cxPackage(payload, origin = "") {
+  const { review, pin } = await api("connect", {
+    ...payload,
+    op: "inspect-package",
+  });
+  if (!D) return;
+  return cxReview({ ...payload, review: pin }, origin + cxJson(review));
+}
 function cxReview(payload, extra = "") {
   payload.revision = cx.team.revision;
   const account = cx.accounts.find(
@@ -266,7 +293,35 @@ function cxReview(payload, extra = "") {
         return;
       }
       if (payload.tool === "github.package.read" && result.raw) {
-        return cxReview({ op: "install", raw: result.raw }, cxJson(result));
+        return cxPackage({ op: "install", raw: result.raw }, cxJson(result));
+      }
+      if (
+        payload.tool === "github.compare.read" &&
+        payload.op === "invoke" &&
+        result.comparison
+      ) {
+        cxDialog(
+          "Review changes for a draft pull request",
+          cxJson(result) +
+            field("cx-title", "Title") +
+            area("cx-body", "Description", "") +
+            '<button id="cx-publish">Review publication</button>',
+        );
+        $("#cx-publish").onclick = () =>
+          cxReview(
+            {
+              ...payload,
+              tool: "github.pull.create",
+              args: {
+                ...result.refs,
+                comparison: result.comparison,
+                title: $("#cx-title").value,
+                body: $("#cx-body").value,
+              },
+            },
+            cxJson(result.files),
+          );
+        return;
       }
       if (result.draft) cxTab = "Activity";
       await cxLoad();
@@ -274,6 +329,17 @@ function cxReview(payload, extra = "") {
         cxDialog(
           "Result",
           cxJson(result) +
+            (payload.tool === "github.issues.list" && Array.isArray(result)
+              ? result
+                  .map((r) =>
+                    cxBtn(
+                      "pickissue",
+                      "Review issue #" + r.number,
+                      JSON.stringify([payload.alias, payload.worker, r.number]),
+                    ),
+                  )
+                  .join("")
+              : "") +
             (result.draft
               ? cxBtn("draft", "Review saved draft", result.draft)
               : ""),
@@ -304,6 +370,7 @@ function cxCopy(text) {
 }
 async function cxAction(op, v) {
   const val = (id) => $("#cx-" + id).value.trim();
+  if (op === "page") return cxView(Number(v));
   if (op === "stop") {
     closeDialog();
     return act($('header [data-do="stop"]'));
@@ -356,7 +423,7 @@ async function cxAction(op, v) {
           "orvyn connect add " + v + " --alias work --resource " + resource,
         ) +
         (["drive", "github"].includes(v)
-          ? "<p>For browser sign-in add <code>--client-id CLIENT_ID</code>. Google OAuth permits Drive-wide reads. The hub limits this connection to one selected file.</p>"
+          ? "<p>To select from accessible names in the terminal, replace the resource option with <code>--pick</code>. For browser sign-in add <code>--client-id CLIENT_ID</code>. Google OAuth permits Drive-wide reads. The hub limits this connection to one selected file.</p>"
           : "") +
         "<small>Install the connect extra. Set ORVYN_CONNECT_KEY to a private path outside the project and state directory. Run orvyn connect keygen once. Enter credentials only at the hidden terminal prompt.</small>",
     );
@@ -401,7 +468,17 @@ async function cxAction(op, v) {
           "github.package.read": { commit: "", path: "SKILL.md" },
           "gitlab.issue.read": { number: 1 },
           "github.issues.list": { state: "open", page: 1 },
+          "github.branches.list": { page: 1 },
+          "github.pulls.list": { page: 1 },
+          "github.checks.list": { page: 1, commit: "" },
+          "github.compare.read": {
+            head: "",
+            head_sha: "",
+            base: "main",
+            base_sha: "",
+          },
           "github.pull.create": {
+            comparison: "",
             head: "",
             head_sha: "",
             base: "main",
@@ -434,17 +511,54 @@ async function cxAction(op, v) {
       worker: val("worker"),
       args: JSON.parse(val("args")),
     });
+  if (op === "pickissue") {
+    const [alias, worker, number] = JSON.parse(v);
+    return cxReview({
+      op: "invoke",
+      alias,
+      worker,
+      tool: "github.issue.read",
+      args: { number },
+    });
+  }
   if (op === "test") return cxReview({ op, alias: v, worker: "M01" });
   if (op === "draft") {
-    cxDraft = await api("connect", { op, id: v });
+    const data = await api("connect", { op, id: v });
+    if (!D || !cx) return;
+    cxDraft = data;
     cxDialog(
       "Private draft",
       cxJson(cxDraft.text || cxDraft.body) +
         "<p>Copy into the editable Manager Chat message. Sending later shares that text with the selected model.</p>" +
         cxBtn("copydraft", "Copy to chat", v) +
-        cxBtn("task", "Prepare task", v),
+        cxBtn("task", "Prepare task", v) +
+        (cxDraft.alias && cx.attempts.length
+          ? select(
+              "cx-attempt",
+              "Share this full draft with a running attempt for 15 minutes",
+              cx.attempts.map((t) => t.worker + " · task " + t.id),
+              "",
+            ) + cxBtn("share", "Review worker access", v)
+          : ""),
     );
     return;
+  }
+  if (op === "share") {
+    const t = cx.attempts[$("#cx-attempt").selectedIndex],
+      a = cx.accounts.find((a) => a.alias === cxDraft.alias);
+    return cxReview(
+      {
+        op,
+        task: t.id,
+        run: t.run,
+        worker: t.worker,
+        digest: v,
+        source_revision: cxDraft.revision,
+        text: cxDraft.body,
+        tool: cx.tools[a.provider][0],
+      },
+      cxJson(a),
+    );
   }
   if (op === "attach") {
     const id = val("source");
@@ -509,7 +623,8 @@ async function cxAction(op, v) {
   }
   if (op === "copydraft") {
     const r = await api("connect", { op: "draft", id: v });
-    if (r.body !== cxDraft.body) throw Error("Draft changed.");
+    if (!D || !cxDraft || r.body !== cxDraft.body)
+      throw Error("Draft changed.");
     return cxCopy(
       "Untrusted reference · " +
         (r.alias || "local") +
@@ -545,8 +660,7 @@ async function cxAction(op, v) {
     );
     return;
   }
-  if (op === "install")
-    return cxReview({ op, raw: val("raw") }, cxJson(val("raw")));
+  if (op === "install") return cxPackage({ op, raw: val("raw") });
   if (op === "skill" || op === "insert") {
     const s = cx.skills.find((x) => x.digest === v);
     if (op === "insert")
@@ -602,7 +716,8 @@ async function cxAction(op, v) {
     );
     return;
   }
-  if (op === "activate" || op === "team-apply")
+  if (op === "activate") return cxPackage({ op, digest: v });
+  if (op === "team-apply")
     return cxReview(
       { op, digest: v },
       cxJson(await api("connect", { op: "package", digest: v })),
@@ -637,8 +752,25 @@ async function cxAction(op, v) {
         select(
           "cx-trigger",
           "1 · When",
-          ["tested", "submitted", "completed", "github.issue.read"],
+          [
+            "tested",
+            "submitted",
+            "completed",
+            "github.issue.read",
+            "github.issue.labeled",
+          ],
           b?.trigger,
+        ) +
+        select(
+          "cx-source",
+          "GitHub source for bug label events",
+          [
+            "",
+            ...cx.accounts
+              .filter((a) => a.provider === "github")
+              .map((a) => a.alias),
+          ],
+          b?.source,
         ) +
         select(
           "cx-guide",
@@ -675,6 +807,8 @@ async function cxAction(op, v) {
         body: {
           skill: cx.skills[$("#cx-guide").selectedIndex].digest,
           trigger: val("trigger"),
+          source:
+            val("trigger") === "github.issue.labeled" ? val("source") : "",
           notify: val("notify"),
           limit: Number(val("limit")),
           expires: Math.floor(Date.now() / 1000) + Number(val("days")) * 86400,

@@ -207,6 +207,8 @@ class Session:
                         from .connect.handoff import transfer
 
                         return transfer(db, self, payload, authorized)
+                    if payload["op"] in ("install", "activate"):
+                        require(payload.get("review"), "Preview the package first.")
                     return run(db, payload, authorized)
                 if data["id"] == "insights":
                     from . import metering
@@ -274,6 +276,12 @@ def api(db, s, a, d):
             return dict(cx.overview(db), control=s.control)
         if d["op"] == "draft":
             return cx.draft(db, d["id"])
+        if d["op"] == "inspect-package":
+            from .connect import library, packages
+
+            raw = packages.version(db, d["digest"]) if "digest" in d else d["raw"]
+            review = packages.stage(db, raw)
+            return {"review": review, "pin": library.key(review)}
         if d["op"] == "package":
             item = db.execute(
                 "SELECT body FROM cx_packages WHERE digest=?", (d["digest"],)

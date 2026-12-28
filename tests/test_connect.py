@@ -169,31 +169,69 @@ class Connect(unittest.TestCase):
         self.change(
             "grant", name="work", worker="M01", tool="github.pull.create", level="ask"
         )
+        self.change(
+            "grant", name="work", worker="M01", tool="github.compare.read", level="read"
+        )
+        refs = {
+            "head": "work",
+            "base": "main",
+            "head_sha": "1" * 40,
+            "base_sha": "2" * 40,
+        }
         args = {
             "alias": "work",
             "worker": "M01",
             "tool": "github.pull.create",
-            "args": {
-                "head": "work",
-                "base": "main",
-                "head_sha": "1",
-                "base_sha": "2",
-                "title": "Fix",
-                "body": "Review",
-            },
+            "args": dict(refs, title="Fix", body="Review", comparison="wrong"),
+        }
+        base = {"object": {"sha": refs["base_sha"]}, "ref": "refs/heads/main"}
+        head = {"object": {"sha": refs["head_sha"]}, "ref": "refs/heads/work"}
+        compare = {
+            "base_commit": base["object"],
+            "ahead_by": 1,
+            "files": [
+                {"filename": "file", "patch": "+change", "additions": 1, "deletions": 0}
+            ],
+        }
+        receipt = {
+            "draft": True,
+            "base": {"ref": "main", "sha": refs["base_sha"]},
+            "head": {"ref": "work", "sha": refs["head_sha"]},
+            "number": 5,
         }
         with patch.object(
             adapters,
             "request",
             side_effect=[
-                {"object": {"sha": "2"}, "ref": "refs/heads/main"},
-                {"object": {"sha": "1"}, "ref": "refs/heads/work"},
-                {"number": 5},
+                base,
+                head,
+                compare,
+                base,
+                dict(head, object={"sha": "3" * 40}),
+                base,
+                head,
+                receipt,
             ],
         ) as calls:
-            self.assertEqual(self.change("invoke", **args)["reference"], "5")
+            with self.assertRaises(store.Problem):
+                self.change("invoke", **args)
+            calls.assert_not_called()
+            preview = self.change(
+                "invoke",
+                alias="work",
+                worker="M01",
+                tool="github.compare.read",
+                args=refs,
+            )
+            args["args"]["comparison"] = preview["comparison"]
+            with self.assertRaises(store.Problem):
+                self.change("invoke", **args)
+            self.assertEqual(
+                self.change("invoke", **args)["url"],
+                "https://github.com/studio/demo/pull/5",
+            )
             self.assertEqual(self.change("invoke", **args)["state"], "accepted")
-            self.assertEqual(calls.call_count, 3)
+            self.assertEqual(calls.call_count, 8)
             self.db.execute("INSERT INTO stops VALUES('all',0)")
             with self.assertRaises(store.Problem):
                 self.change("invoke", **args)
@@ -245,6 +283,337 @@ class Connect(unittest.TestCase):
             self.assertRaises(store.Problem),
         ):
             adapters.read(row, "fake", "drive.file.read", {})
+
+    def test_webhook_transition(self):
+        import hmac
+
+        from orvyn.connect.webhook import ingest
+
+        self.account()
+        secret = "fixture-key-separate-from-token"
+        with patch.object(adapters, "request", return_value={"id": 99}):
+            cx.register(
+                self.db,
+                "work",
+                "github",
+                "studio/demo",
+                {"token": "fake", "webhook": secret},
+                cx.team(self.db)["revision"],
+                renew=True,
+            )
+        self.change(
+            "grant", name="work", worker="M01", tool="github.issue.read", level="read"
+        )
+        self.change(
+            "save-rule",
+            name="label",
+            body={
+                "trigger": "github.issue.labeled",
+                "source": "work",
+                "skill": lib.key(lib.builtin()[0]),
+                "limit": 5,
+                "expires": int(time.time()) + 600,
+            },
+        )
+        self.change("enable", name="label")
+        payload = {
+            "action": "labeled",
+            "sender": {"type": "User"},
+            "label": {"name": "bug"},
+            "repository": {"id": 99, "full_name": "studio/demo"},
+            "issue": {
+                "id": 123,
+                "number": 2,
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "body": "secret text",
+            },
+        }
+
+        def emit(delivery, key=secret):
+            raw = json.dumps(payload).encode()
+            sig = "sha256=" + hmac.digest(key.encode(), raw, "sha256").hex()
+            return ingest(self.db, "work", delivery, sig, raw)
+
+        with self.assertRaises(store.Problem):
+            emit("first", "wrong")
+        self.assertFalse(emit("first")["duplicate"])
+        self.assertTrue(emit("first")["duplicate"])
+        self.assertTrue(emit("new-id")["duplicate"])
+        payload["issue"]["updated_at"] = "2000-01-01T00:00:00Z"
+        with self.assertRaises(store.Problem):
+            emit("old")
+        drafts = self.db.execute("SELECT body FROM cx_drafts").fetchall()
+        self.assertEqual(len(drafts), 1)
+        self.assertNotIn("secret text", drafts[0][0])
+
+    def test_pinned_skill_integrity(self):
+        spec = dict(lib.builtin()[0], id="own")
+        h = self.change("install", raw=json.dumps(spec))["digest"]
+        self.change("assign", worker="W01", digest=h)
+        self.db.execute(
+            "UPDATE cx_packages SET body=?",
+            (json.dumps(dict(spec, instructions="other")),),
+        )
+        with self.assertRaises(store.Problem):
+            profiles.snapshot(self.db, "W01")
+        self.assertEqual(lib.assigned(self.db, "W02"), [])
+
+    def test_uncertain_alias_hold(self):
+        self.account("discord", "123")
+        self.change(
+            "grant", name="work", worker="M01", tool="discord.send", level="ask"
+        )
+        self.db.execute(
+            "INSERT INTO cx_ops VALUES('first','old','M01','discord.send','unknown',0,NULL)"
+        )
+        with patch.object(adapters, "send") as send, self.assertRaises(store.Problem):
+            self.change(
+                "invoke",
+                alias="work",
+                worker="M01",
+                tool="discord.send",
+                args={"text": "hello"},
+            )
+        send.assert_not_called()
+
+    def test_restore_rejects_active_connect(self):
+        backup.export(self.db, self.root / "copy")
+        with closing(sqlite3.connect(self.root / "copy")) as db:
+            db.execute(
+                "INSERT INTO cx_ops VALUES('id','work','M01','discord.send','queued',0,NULL)"
+            )
+            with self.assertRaises(store.Problem):
+                backup.verify(db)
+
+    def test_mcp_input_schema(self):
+        from orvyn.connect.validation import validate
+
+        schema = {
+            "type": "object",
+            "properties": {"id": {"type": "integer", "minimum": 1}},
+            "required": ["id"],
+        }
+        validate(schema, {"id": 2})
+        for bad in ({}, {"id": True}, {"id": 0}, {"id": 2, "extra": 1}):
+            with self.assertRaises(store.Problem):
+                validate(schema, bad)
+        with self.assertRaises(store.Problem):
+            validate(dict(schema, **{"$ref": "https://example.org/schema"}), {"id": 2})
+
+    def test_upgrade_from_13_is_atomic(self):
+        from orvyn import migrations
+
+        db = self.db
+        for name in (
+            "assign",
+            "grants",
+            "accounts",
+            "rules",
+            "drafts",
+            "ops",
+            "packages",
+            "team",
+            "seen",
+            "log",
+        ):
+            db.execute("DROP TABLE cx_" + name)
+        db.execute("PRAGMA user_version=13")
+        db.execute("INSERT INTO plugins VALUES('legacy','d','{}',0,NULL)")
+        with (
+            patch.object(
+                migrations, "SCHEMA14", migrations.SCHEMA14 + ";INVALID STATEMENT"
+            ),
+            self.assertRaises(sqlite3.OperationalError),
+        ):
+            migrations.migrate(db, store.SHARED_SCHEMA)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertFalse(
+            db.execute("SELECT 1 FROM sqlite_master WHERE name='cx_team'").fetchone()
+        )
+        migrations.migrate(db, store.SHARED_SCHEMA)
+        before = cx.team(db)
+        migrations.migrate(db, store.SHARED_SCHEMA)
+        self.assertEqual(before, cx.team(db))
+        self.assertEqual(
+            db.execute("SELECT enabled FROM plugins WHERE name='legacy'").fetchone()[0],
+            0,
+        )
+        self.assertFalse(cx.overview(db)["grants"])
+
+    def test_publisher_pin_and_diff(self):
+        import base64
+
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PrivateKey,
+            )
+        except ImportError:
+            self.skipTest("Connect extra unavailable")
+        from orvyn.connect import packages
+        from orvyn.develop import encode
+
+        private = Ed25519PrivateKey.generate()
+        keyring = self.root / "keys"
+        keyring.write_text(
+            json.dumps(
+                {
+                    "studio": base64.b64encode(
+                        private.public_key().public_bytes_raw()
+                    ).decode()
+                }
+            )
+        )
+        self.enter(patch.dict(os.environ, ORVYN_CONNECT_PUBLISHERS=str(keyring)))
+        spec = dict(lib.builtin()[0], id="review-local")
+
+        def signed():
+            body = {
+                "publisher": "studio",
+                "license": "MIT",
+                "format": "orvyn-1",
+                "manifest": spec,
+            }
+            signature = base64.b64encode(private.sign(encode(body).encode())).decode()
+            return json.dumps(dict(body, signature=signature))
+
+        raw = signed()
+        self.change("install", raw=raw, review=lib.key(packages.stage(self.db, raw)))
+        spec.update(version="1.0.1", requires=["github.issue.read"])
+        with self.assertRaises(store.Problem):
+            self.change("install", raw=json.dumps(spec))
+        with self.assertRaises(store.Problem):
+            self.change("install", raw=raw.replace("MIT", "BSD"))
+        stage = packages.stage(self.db, signed())
+        self.assertEqual(stage["changes"]["requires"]["previous"], [])
+        self.assertEqual(stage["trust"]["publisher"], "studio")
+        with self.assertRaises(store.Problem):
+            self.change("install", raw=signed(), review="changed")
+
+    def test_resource_picker(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(
+                adapters, "request", return_value=[{"full_name": "org/one", "id": 9}]
+            ),
+        ):
+            answers = iter(["one", "1"])
+            self.assertEqual(
+                adapters.pick("github", "fake", prompt=lambda _: next(answers)),
+                ("org/one", 9),
+            )
+        with (
+            redirect_stdout(StringIO()),
+            patch.object(
+                adapters,
+                "request",
+                side_effect=[
+                    {
+                        "files": [
+                            {
+                                "name": "shortcut",
+                                "id": "bad",
+                                "mimeType": "application/vnd.google-apps.shortcut",
+                            }
+                        ],
+                        "nextPageToken": "next",
+                    },
+                    {
+                        "files": [
+                            {"name": "guide", "mimeType": "text/plain", "id": "doc"}
+                        ]
+                    },
+                ],
+            ),
+        ):
+            answers = iter(["", "n", "1"])
+            self.assertEqual(
+                adapters.pick("drive", "fake", prompt=lambda _: next(answers)),
+                ("doc", "doc"),
+            )
+
+    def test_github_checks_are_bounded(self):
+        with patch.object(
+            adapters,
+            "request",
+            return_value={
+                "check_runs": [
+                    {
+                        "name": "CI",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "head_sha": "1" * 40,
+                        "output": "secret",
+                    }
+                ]
+            },
+        ) as req:
+            row = {"resource": "org/repo"}
+            with self.assertRaises(store.Problem):
+                adapters.read(row, "fake", "github.checks.list", {"commit": "main"})
+            req.assert_not_called()
+            data = adapters.read(
+                row, "fake", "github.checks.list", {"commit": "1" * 40}
+            )
+            self.assertNotIn("secret", json.dumps(data))
+
+    def test_opaque_vault_lifecycle(self):
+        self.account()
+        first = cx.connection(self.db, "work")
+        path = adapters.vault_path(first["credential"])
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"fixture-secret", path.read_bytes())
+        self.assertEqual(adapters.unlock(self.db, first)["token"], "fixture-secret")
+        with self.assertRaises(store.Problem):
+            cx.register(
+                self.db,
+                "work",
+                "github",
+                "studio/demo",
+                {"token": "duplicate"},
+                cx.team(self.db)["revision"],
+            )
+        self.assertEqual(len(list(store.home().glob("credential-*"))), 1)
+        cx.register(
+            self.db,
+            "work",
+            "github",
+            "studio/demo",
+            {"token": "renewed"},
+            cx.team(self.db)["revision"],
+            renew=True,
+        )
+        self.assertFalse(path.exists())
+        active = adapters.vault_path(cx.connection(self.db, "work")["credential"])
+        self.change("revoke", name="work")
+        self.assertFalse(active.exists())
+
+    def test_lease_change_blocks_late_result(self):
+        self.account("discord", "123")
+        self.change(
+            "grant", name="work", worker="M01", tool="discord.send", level="ask"
+        )
+
+        def interrupted(*_):
+            self.db.execute("UPDATE hub SET lease='next'")
+            self.db.execute("UPDATE cx_ops SET state='unknown' WHERE state='sending'")
+            return "accepted"
+
+        with (
+            patch.object(adapters, "send", side_effect=interrupted),
+            self.assertRaises(store.Problem),
+        ):
+            self.change(
+                "invoke",
+                alias="work",
+                worker="M01",
+                tool="discord.send",
+                args={"text": "hello"},
+            )
+        self.assertEqual(cx.overview(self.db)["operations"][0]["state"], "unknown")
 
     def test_rules(self):
         b = {
@@ -344,6 +713,59 @@ class Connect(unittest.TestCase):
         finally:
             access.workspace_generation.reset(ctx)
 
+    def test_oauth_state_and_pkce(self):
+        import base64
+        import hashlib
+        import socket
+        from http.client import HTTPConnection
+        from urllib.parse import parse_qs, urlsplit
+
+        from orvyn.connect import oauth
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        jobs = []
+        statuses = []
+        query = {}
+
+        def consent(message, **options):
+            query.update(parse_qs(urlsplit(message.splitlines()[-1]).query))
+
+            def callback():
+                for state in ("wrong", query["state"][0]):
+                    c = HTTPConnection("127.0.0.1", port, timeout=3)
+                    c.request("GET", "/callback?code=fake&state=" + state)
+                    reply = c.getresponse()
+                    statuses.append(reply.status)
+                    reply.read()
+                    c.close()
+
+            job = threading.Thread(target=callback)
+            self.addCleanup(job.join, 5)
+            jobs.append(job)
+            job.start()
+
+        with (
+            patch.object(oauth, "private_prompt", return_value=""),
+            patch.object(
+                oauth, "request", return_value={"access_token": "fake"}
+            ) as exchange,
+            patch("builtins.print", side_effect=consent),
+        ):
+            result = oauth.authorize("github", "local", port)
+        jobs[0].join(5)
+        self.assertEqual(result["token"], "fake")
+        exchange.assert_called_once()
+        verifier = exchange.call_args.kwargs["payload"]["code_verifier"]
+        self.assertEqual(
+            query["code_challenge"][0],
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode()
+            .rstrip("="),
+        )
+        self.assertEqual(statuses, [403, 200])
+
     def test_mcp_pin_and_discovery(self):
         spec = {
             "name": "docs",
@@ -366,6 +788,13 @@ class Connect(unittest.TestCase):
                 "x",
                 invocation=(lib.key(inventory), "docs", {}, lambda: None),
             )
+            with self.assertRaises(store.Problem):
+                adapters.mcp(
+                    "https://example.org/tools",
+                    "x",
+                    invocation=(lib.key(inventory), "docs", {"unexpected": True}, None),
+                    inspect=True,
+                )
             spec["description"] = "schema changed"
             with self.assertRaises(store.Problem):
                 adapters.mcp(
@@ -560,7 +989,25 @@ class Browser(unittest.TestCase):
             self.assertLessEqual(
                 page.evaluate("document.documentElement.scrollWidth"), 390
             )
+            click("Create skill")
+            click("Preview installation")
+            page.get_by_text("Unverified local package", exact=False).first.wait_for()
+            page.locator("#hold").focus()
+            page.keyboard.down("Space")
+            page.locator("dialog").wait_for(state="hidden")
+            page.keyboard.up("Space")
+            page.get_by_role("heading", name="Review", exact=True).first.wait_for()
+            self.assertFalse(errors)
             click("Automations")
             click("New automation")
             click("Simulate and review")
             page.get_by_text("0 external requests", exact=False).first.wait_for()
+
+            click("✕")
+            click("Sign out")
+            page.get_by_text("Signed out.", exact=False).wait_for()
+            self.assertTrue(
+                page.evaluate(
+                    "!cx && !cxDraft && !cxAttachment && !cxQuery && !document.querySelector('dialog').textContent"
+                )
+            )

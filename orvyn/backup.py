@@ -102,7 +102,16 @@ def verify(db):
     )
     config(db)
     from . import develop
+    from .connect import library
 
+    require(
+        db.execute(
+            "SELECT 1 FROM cx_team WHERE id=1 AND length(identity)=32 AND generation>0 AND revision>=0"
+        ).fetchone(),
+        "Invalid team identity.",
+    )
+    for pin, body in db.execute("SELECT digest,body FROM cx_packages"):
+        require(library.key(json.loads(body)) == pin, "Damaged Connect package.")
     for key, body in db.execute("SELECT hash,body FROM dev_blobs"):
         require(develop.digest(body) == key, "Damaged owner content.")
     for text, key in db.execute("SELECT tree,digest FROM dev_revisions"):
@@ -125,6 +134,8 @@ def verify(db):
     require(
         not db.execute("""SELECT 1 FROM devices
         UNION ALL SELECT 1 FROM inbox_keys
+        UNION ALL SELECT 1 FROM cx_ops WHERE state IN ('queued','sending')
+        UNION ALL SELECT 1 FROM settings WHERE name='cx_transfer' OR name GLOB 'cx_inventory_*' OR name GLOB 'cx_share_*' OR name GLOB 'cx_compare_*'
         UNION ALL SELECT 1 FROM cx_accounts
         UNION ALL SELECT 1 FROM cx_grants
         UNION ALL SELECT 1 FROM cx_assign
@@ -181,7 +192,7 @@ def export(db, path, *, private=False):
           DELETE FROM samples;
           DELETE FROM devices;
           DELETE FROM inbox_keys;
-          DELETE FROM settings WHERE name='cx_transfer' OR name GLOB 'cx_inventory_*';
+          DELETE FROM settings WHERE name='cx_transfer' OR name GLOB 'cx_inventory_*' OR name GLOB 'cx_share_*' OR name GLOB 'cx_compare_*';
           DELETE FROM cx_grants;
           DELETE FROM cx_accounts;
           DELETE FROM cx_assign;

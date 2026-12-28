@@ -59,9 +59,10 @@ def transfer(db, s, p, check):
                 "No current offer for this session.",
             )
             db.execute(
-                "DELETE FROM settings WHERE name='cx_transfer' OR name GLOB 'cx_inventory_*'"
+                "DELETE FROM settings WHERE name='cx_transfer' OR name GLOB 'cx_inventory_*' OR name GLOB 'cx_share_*'"
             )
             db.execute("DELETE FROM cx_grants")
+            refs = db.execute("SELECT credential FROM cx_accounts").fetchall()
             db.execute("DELETE FROM cx_accounts")
             db.execute("DELETE FROM cx_drafts")
             db.execute("UPDATE cx_rules SET enabled=0")
@@ -71,4 +72,8 @@ def transfer(db, s, p, check):
         changed(db, p["op"], "workspace")
     if p["op"] == "accept-control":
         s.generation += 1
+        from .adapters import forget
+
+        for ref in refs:
+            forget(ref[0])
     return {"action": p["op"]}

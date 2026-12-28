@@ -73,6 +73,50 @@ class Collaboration(unittest.TestCase):
         with self.assertRaisesRegex(store.Problem, "capabilities"):
             self.plan(body)
 
+    def test_inbox_scoped_snapshot(self):
+        from orvyn import channel, planning
+        from orvyn.connect import library
+        from orvyn.connect import service as cx
+
+        def change(op, **p):
+            return cx.run(
+                self.db, dict(op=op, revision=cx.team(self.db)["revision"], **p)
+            )
+
+        tool = "github.issue.read"
+        change("assign", worker="W02", digest=library.key(library.builtin()[-1]))
+        self.plan()
+        planning.launch(self.db, 1)
+        t = self.db.execute("SELECT * FROM plans WHERE id=1").fetchone()
+        key = Path(self.call("issue", task=1))
+        self.db.execute(
+            "INSERT INTO cx_accounts VALUES('work','github','a/b','id',NULL,'version',0)"
+        )
+        for w in ("M01", "W02"):
+            change("grant", name="work", worker=w, tool=tool, level="read")
+        self.db.execute(
+            "INSERT INTO cx_drafts VALUES('issue','work','rev','approved only',0)"
+        )
+        request = {"op": "connect", "tool": tool}
+        with self.assertRaises(store.Problem):
+            channel.send(key, request)
+        change(
+            "share",
+            worker="W02",
+            task=1,
+            run=t["run"],
+            digest="issue",
+            source_revision="rev",
+            tool=tool,
+            text="approved only",
+        )
+        self.assertEqual(channel.send(key, request)["untrusted"], "approved only")
+        with self.assertRaises(store.Problem):
+            channel.send(key, dict(request, worker="M01"))
+        change("revoke", name="work")
+        with self.assertRaises(store.Problem):
+            channel.send(key, request)
+
     def test_task_inbox(self):
         self.plan()
         for task in (1, 2):

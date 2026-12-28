@@ -48,6 +48,10 @@ def worker(db, t, d):
             and live["identity"] == json.loads(a["profile"])["identity"],
             "Assignment revoked.",
         )
+    if d["op"] == "connect":
+        from .connect.service import worker_snapshot
+
+        return worker_snapshot(db, t, d)
     if d["op"] == "context":
         return knowledge.task_context(db, t["id"])
     return threads.handle(db, d, t)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import access, profiles
 from ..store import Problem, require, unique_fields
-from . import adapters
+from . import adapters, packages
 from . import library as lib
 from . import service as cx
 
@@ -27,12 +27,20 @@ def options(add):
             sub.add_parser("keygen")
             p = sub.add_parser("renew")
             p.add_argument("alias")
+            p.add_argument("--webhook-secret", action="store_true")
             p.add_argument("--client-id")
             p.add_argument("--port", type=int, default=8674)
             p = sub.add_parser("add")
             p.add_argument("provider", choices=adapters.TOOLS)
             p.add_argument("--alias", required=True)
-            p.add_argument("--resource", required=True)
+            choose = p.add_mutually_exclusive_group(required=True)
+            choose.add_argument("--resource")
+            choose.add_argument(
+                "--pick",
+                action="store_true",
+                help="List provider-visible GitHub repositories or Drive file names in this terminal",
+            )
+            p.add_argument("--webhook-secret", action="store_true")
             p.add_argument("--client-id")
             p.add_argument("--port", type=int, default=8674)
             for action in ("test", "permissions", "revoke", "grant", "invoke"):
@@ -78,6 +86,11 @@ def options(add):
             p.add_argument("--project", choices=["current"], default="current")
             p.add_argument("--approve")
         if ns == "automation":
+            p = sub.add_parser("ingest")
+            p.add_argument("alias")
+            p.add_argument("file", type=Path)
+            p.add_argument("--delivery", required=True)
+            p.add_argument("--signature", required=True)
             p = sub.add_parser("simulate")
             p.add_argument("name")
             p.add_argument("--fixture", default="sample")
@@ -140,9 +153,16 @@ def execute(db, a):
             a.resource = row["resource"]
         from .oauth import authorize
 
+        lease = cx.config(db)["lease"]
+
         adapters.online(db)
         cx.guard(db)
         adapters.cipher(db)
+        if getattr(a, "pick", False):
+            require(
+                a.provider in ("github", "drive"),
+                "Select an exact resource for this connector.",
+            )
         if a.provider in ("mcp", "rest"):
             adapters.endpoint(a.resource)
         secret = (
@@ -150,9 +170,28 @@ def execute(db, a):
             if a.client_id
             else {"token": access.private_prompt("Access token (hidden): ")}
         )
+        if getattr(a, "pick", False):
+            a.resource, secret["selected_id"] = adapters.pick(
+                a.provider, secret["token"]
+            )
+        if a.webhook_secret:
+            require(a.provider == "github", "Only GitHub issue webhooks are supported.")
+            secret["webhook"] = access.private_prompt(
+                "Dedicated webhook secret (hidden): "
+            )
+            require(len(secret["webhook"]) >= 20, "Use at least 20 characters.")
+        require(cx.config(db)["lease"] == lease, "Hub restarted. Sign in again.")
         return cx.register(
             db, a.alias, a.provider, a.resource, secret, rev, renew=action == "renew"
         )
+    if action == "ingest":
+        from .webhook import ingest
+
+        require(
+            a.file.is_file() and a.file.stat().st_size <= 65536,
+            "Use a small raw GitHub event.",
+        )
+        return ingest(db, a.alias, a.delivery, a.signature, a.file.read_bytes())
     if action == "simulate":
         r = db.execute("SELECT body FROM cx_rules WHERE name=?", (a.name,)).fetchone()
         require(r, "Unknown automation.")
@@ -167,8 +206,6 @@ def execute(db, a):
     if ns == "skill":
         if action in ("install", "preview"):
             raw = read(a.file)
-            kind, spec = lib.parse(raw)
-            preview = {"kind": kind, "manifest": spec}
             payload = {"op": "install", "raw": raw}
         else:
             matches = [
@@ -232,12 +269,14 @@ def execute(db, a):
         ).fetchone()
         require(saved, "Unknown automation.")
         preview = {"rule": json.loads(saved[0]), "used": saved[1]}
-    if payload["op"] == "activate":
-        pkg = db.execute(
-            "SELECT body FROM cx_packages WHERE digest=?", (payload["digest"],)
-        ).fetchone()
-        require(pkg, "Unknown package.")
-        preview = {"manifest": json.loads(pkg[0])}
+    if payload["op"] in ("install", "activate"):
+        raw = (
+            payload["raw"]
+            if payload["op"] == "install"
+            else packages.version(db, payload["digest"])
+        )
+        preview = packages.stage(db, raw)
+        payload["review"] = lib.key(preview)
     alias = payload.get("alias") or (
         payload.get("name") if payload["op"] == "grant" else None
     )

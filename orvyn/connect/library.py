@@ -6,7 +6,7 @@ import time
 
 from .. import operations, plugins, profiles
 from ..develop import digest, encode
-from ..store import event, require, unique_fields
+from ..store import Problem, event, require, unique_fields
 
 CATALOG = {
     "Development": ["GitHub", "GitLab", "Bitbucket", "Gitea"],
@@ -137,10 +137,17 @@ def parse(raw):
 
 
 def skills(db):
-    return {key(x): x for x in builtin()} | {
-        r[0]: json.loads(r[1])
-        for r in db.execute("SELECT digest,body FROM cx_packages WHERE kind='skill'")
-    }
+    available = {key(x): x for x in builtin()}
+    for h, body, name, version in db.execute(
+        "SELECT digest,body,name,version FROM cx_packages WHERE kind='skill'"
+    ):
+        try:
+            spec = json.loads(body, object_pairs_hook=unique_fields)
+            if key(spec) == h and spec["id"] == name and spec["version"] == version:
+                available[h] = spec
+        except (ValueError, KeyError, TypeError, RecursionError, Problem):
+            continue  # Quarantine damaged versions without blocking unrelated workers.
+    return available
 
 
 def assigned(db, worker):
@@ -175,6 +182,11 @@ def install(db, raw):
         (h, kind, name, spec["version"], encode(spec), int(time.time())),
     )
     if kind == "plugin":
+        if spec["permissions"]["network"]:
+            from . import adapters
+
+            adapters.online(db)
+            require(adapters.enabled("WRITES"), "External writes disabled.")
         db.execute(
             "INSERT OR REPLACE INTO plugins VALUES(?,?,?,1,NULL)",
             (name, h, encode(spec)),

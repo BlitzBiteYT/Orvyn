@@ -230,6 +230,10 @@ def run(db, row, *, automatic=False):
                         ).fetchone(),
                         "Grant revoked.",
                     )
+                from .connect import adapters
+
+                adapters.online(db)
+                require(adapters.enabled("WRITES"), "External writes disabled.")
                 post(url, payload)
         return json.dumps(dict(payload, matched=matched))
     except Exception as exc:  # noqa: BLE001 - disable this plugin, preserve hub
@@ -259,6 +263,10 @@ def command(db, a):
             return json.dumps({"sha256": digest, "requested": spec}, indent=2)
         require(a.approve == digest, "Review and approve this exact manifest.")
         with write(db):
+            require(
+                not operations.setting(db, "cx_signer_plugin_" + spec["name"]),
+                "Use Connect to verify the pinned publisher.",
+            )
             db.execute(
                 "INSERT OR REPLACE INTO plugins VALUES(?,?,?,1,NULL)",
                 (spec["name"], digest, raw.decode()),

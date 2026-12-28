@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orvyn declarative plugin API 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["api", "name", "version", "on", "metric", "minimum", "permissions"],
+  "properties": {
+    "api": {"const": 1},
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"},
+    "version": {"type": "string", "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$"},
+    "on": {"enum": ["manual", "completion"]},
+    "metric": {"enum": ["tasks", "done", "blocked", "file-lines"]},
+    "minimum": {"type": "integer", "minimum": 0, "maximum": 10000000},
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "files", "network", "notifications"],
+      "properties": {
+        "repository": {"const": true},
+        "files": {"type": "array", "uniqueItems": true, "maxItems": 8, "items": {"type": "string"}},
+        "network": {"type": "array", "maxItems": 1, "items": {"type": "string", "pattern": "^https://[a-z0-9.-]+\\.[a-z]{2,}/[a-z0-9/_-]{0,120}$"}},
+        "notifications": {"type": "array", "uniqueItems": true, "items": {"enum": ["terminal", "dashboard"]}}
+      }
+    }
+  },
+  "if": {"properties": {"metric": {"const": "file-lines"}}},
+  "then": {"properties": {"permissions": {"properties": {"files": {"minItems": 1}}}}},
+  "else": {"properties": {"permissions": {"properties": {"files": {"maxItems": 0}}}}}
+}

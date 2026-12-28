@@ -1,0 +1,6 @@
+{
+  "resource": "https://example.org/status",
+  "tool": "rest.read",
+  "args": {},
+  "fixture": {"status": "ready"}
+}
