@@ -425,23 +425,46 @@ def identify(provider, res, t):
     if provider == "mcp":
         return key(mcp(res, t))
     if provider == "rest":
-        endpoint(res)
+        request(*endpoint(res), t)
         return key(res)
     if provider == "discord":
         require(res.isdigit(), "Use a channel ID.")
-        return key(request("discord.com", "/api/v10/users/@me", t, bot=True)["id"])
+        user = request("discord.com", "/api/v10/users/@me", t, bot=True)
+        channel = request("discord.com", "/api/v10/channels/" + res, t, bot=True)
+        require(
+            user.get("bot") is True
+            and channel["id"] == res
+            and channel["type"] in (0, 5),
+            "Select a verified text or announcement channel.",
+        )
+        return key([user["id"], channel["guild_id"], res])
     if provider == "telegram":
         require(
             re.fullmatch("-?[0-9]+", res) and re.fullmatch("[0-9]+:[A-Za-z0-9_-]+", t),
             "Use a chat ID and bot token.",
         )
-        return key(request("api.telegram.org", "/bot" + t + "/getMe")["result"]["id"])
+        bot = request("api.telegram.org", "/bot" + t + "/getMe")["result"]
+        chat = request(
+            "api.telegram.org", "/bot" + t + "/getChat", payload={"chat_id": res}
+        )["result"]
+        require(
+            bot["is_bot"] is True and str(chat["id"]) == res, "Bot or chat changed."
+        )
+        return key([bot["id"], res])
     if provider != "slack":
         account, data = metadata(provider, res, t)
         return key([account, data.get("id", res)])
     require(re.fullmatch("[A-Z0-9]+", res), "Use a Slack channel ID.")
     user = request("slack.com", "/api/auth.test", t, {})
-    return key([user["team_id"], user["user_id"]])
+    channel = request("slack.com", "/api/conversations.info?channel=" + res, t)
+    require(
+        user.get("ok") is True
+        and channel.get("ok") is True
+        and channel["channel"]["id"] == res
+        and not channel["channel"].get("is_archived"),
+        "Select an accessible Slack conversation.",
+    )
+    return key([user["team_id"], user["user_id"], res])
 
 
 def drive_info(res, t):
@@ -736,31 +759,45 @@ def send(row, t, tool, args):
         return key(reply)
     text = args["text"]
     if tool == "discord.send":
-        return str(
-            request(
-                "discord.com",
-                "/api/v10/channels/" + res + "/messages",
-                t,
-                {"content": text, "allowed_mentions": {"parse": []}},
-                bot=True,
-            )["id"]
-        )
-    if tool == "telegram.send":
-        return str(
-            request(
-                "api.telegram.org",
-                "/bot" + t + "/sendMessage",
-                payload={"chat_id": res, "text": text},
-            )["result"]["message_id"]
-        )
-    return str(
-        request(
-            "slack.com",
-            "/api/chat.postMessage",
+        receipt = request(
+            "discord.com",
+            "/api/v10/channels/" + res + "/messages",
             t,
-            {"channel": res, "text": text, "mrkdwn": False, "unfurl_links": False},
-        )["ts"]
+            {"content": text, "allowed_mentions": {"parse": []}},
+            bot=True,
+        )
+        require(receipt["channel_id"] == res, "Unexpected Discord destination.")
+        return str(receipt["id"])
+    if tool == "telegram.send":
+        receipt = request(
+            "api.telegram.org",
+            "/bot" + t + "/sendMessage",
+            payload={
+                "chat_id": res,
+                "text": text,
+                "link_preview_options": {"is_disabled": True},
+            },
+        )["result"]
+        require(str(receipt["chat"]["id"]) == res, "Unexpected Telegram destination.")
+        return str(receipt["message_id"])
+    require(tool == "slack.send", "Unsupported delivery tool.")
+    receipt = request(
+        "slack.com",
+        "/api/chat.postMessage",
+        t,
+        {
+            "channel": res,
+            "text": text,
+            "mrkdwn": False,
+            "unfurl_links": False,
+            "unfurl_media": False,
+        },
     )
+    require(
+        receipt.get("ok") is True and receipt["channel"] == res,
+        "Unexpected Slack destination.",
+    )
+    return str(receipt["ts"])
 
 
 def token(db, row):

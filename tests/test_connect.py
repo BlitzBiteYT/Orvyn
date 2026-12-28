@@ -939,6 +939,170 @@ class Connect(unittest.TestCase):
             self.assertEqual(identity, "me")
             self.assertNotIn("token", data)
 
+    def test_message_provider_contracts(self):
+        fixtures = {
+            "slack": (
+                "C123",
+                "fake",
+                {"ok": True, "team_id": "T", "user_id": "U"},
+                {"ok": True, "channel": {"id": "C123"}},
+                {"ok": True, "channel": "C123", "ts": "7"},
+            ),
+            "discord": (
+                "123",
+                "fake",
+                {"id": "u", "bot": True},
+                {"guild_id": "g", "type": 0, "id": "123"},
+                {"id": "7", "channel_id": "123"},
+            ),
+            "telegram": (
+                "-123",
+                "987:fake",
+                {"result": {"id": 987, "is_bot": True}},
+                {"result": {"id": -123}},
+                {"result": {"message_id": 7, "chat": {"id": -123}}},
+            ),
+        }
+        for provider, (res, token, user, dest, receipt) in fixtures.items():
+            with (
+                self.subTest(provider=provider),
+                patch.object(
+                    adapters, "request", side_effect=[user, dest, receipt, receipt]
+                ) as request,
+            ):
+                self.assertTrue(adapters.identify(provider, res, token))
+                row = {"resource": res}
+                self.assertEqual(
+                    adapters.send(row, token, provider + ".send", {"text": "hello"}),
+                    "7",
+                )
+                with self.assertRaises(store.Problem):
+                    adapters.send(
+                        {"resource": "other"},
+                        token,
+                        provider + ".send",
+                        {"text": "hello"},
+                    )
+                self.assertEqual(request.call_count, 4)
+
+    def test_registered_providers_share_denial_and_revoke(self):
+        try:
+            import cryptography
+        except ImportError:
+            self.skipTest("Connect extra unavailable")
+        del cryptography
+        k = self.root / "key"
+        k.write_bytes(os.urandom(32))
+        k.chmod(0o600)
+        for provider, tools in adapters.TOOLS.items():
+            tool = tools[0]
+            with (
+                self.subTest(provider=provider),
+                patch.object(adapters, "identify", return_value="id") as identity,
+                patch.object(adapters, "mcp", return_value={}),
+                patch.object(adapters, "read") as read,
+                patch.object(adapters, "send") as send,
+            ):
+                cx.register(
+                    self.db,
+                    "work",
+                    provider,
+                    "fixture",
+                    {"token": "fixture"},
+                    cx.team(self.db)["revision"],
+                )
+                args = {
+                    "alias": "work",
+                    "worker": "M01",
+                    "tool": tool,
+                    "args": {"text": "test"} if tool in adapters.WRITES else {},
+                }
+                with self.assertRaises(store.Problem):
+                    self.change("invoke", **args)
+                self.change("grant", worker="M01", name="work", tool=tool, level="ask")
+                identity.return_value = "other"
+                with self.assertRaises(store.Problem):
+                    self.change("invoke", **args)
+                self.change("revoke", name="work")
+                with self.assertRaises(store.Problem):
+                    self.change("invoke", **args)
+                read.assert_not_called()
+                send.assert_not_called()
+
+    def test_provider_identity_fixtures(self):
+        shared = {
+            "id": "object",
+            "name": "name",
+            "title": "title",
+            "secret": "private",
+            "framework": "static",
+            "updatedAt": "now",
+            "region": "region",
+            "status": "ok",
+            "count": 0,
+            "lastSeen": "today",
+            "created_time": "today",
+            "last_edited_time": "today",
+            "archived": False,
+            "version": "v",
+            "lastModified": "today",
+            "threadId": "t",
+            "internalDate": "today",
+            "payload": {"headers": []},
+            "subject": "title",
+            "receivedDateTime": "today",
+        }
+        account = {
+            "id": "user",
+            "user": {"id": "user"},
+            "emailAddress": "me@example.org",
+        }
+        for provider in (
+            "gitlab",
+            "vercel",
+            "sentry",
+            "notion",
+            "figma",
+            "gmail",
+            "outlook",
+            "supabase",
+        ):
+            with (
+                self.subTest(provider=provider),
+                patch.object(
+                    adapters,
+                    "request",
+                    side_effect=[
+                        account,
+                        shared,
+                        account,
+                        shared,
+                        store.Problem("denied"),
+                    ],
+                ),
+            ):
+                pin = adapters.identify(provider, "item", "fake")
+                self.assertEqual(pin, adapters.identify(provider, "item", "fake"))
+                with self.assertRaises(store.Problem):
+                    adapters.identify(provider, "item", "fake")
+        fixtures = {
+            "github": ("owner/repo", [account, shared]),
+            "drive": ("object", [{"user": {"permissionId": "user"}}, shared]),
+            "linear": ("item", [{"data": {"viewer": account, "issue": shared}}]),
+            "dropbox": ("item", [json.dumps({"account_id": "user"}), shared]),
+            "rest": ("https://example.org/status", [{}]),
+        }
+        for provider, (resource, replies) in fixtures.items():
+            with (
+                self.subTest(provider=provider),
+                patch.object(
+                    adapters, "request", side_effect=replies + [store.Problem("denied")]
+                ),
+            ):
+                self.assertTrue(adapters.identify(provider, resource, "fake"))
+                with self.assertRaises(store.Problem):
+                    adapters.identify(provider, resource, "fake")
+
     def test_unauthorized(self):
         s = owner.Session(None)
         with self.assertRaises(store.Problem):

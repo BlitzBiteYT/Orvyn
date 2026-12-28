@@ -356,6 +356,8 @@ def invoke(db, p, check):
             invocation=(row["identity"], tool[9:], args, None),
             inspect=True,
         )
+    elif tool == "rest.read":
+        require(lib.key(row["resource"]) == row["identity"], "REST endpoint changed.")
     else:
         require(
             remote.identify(row["provider"], row["resource"], t) == row["identity"],
