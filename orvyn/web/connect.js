@@ -52,6 +52,24 @@ const cxTools = {
   Slack: "slack",
   "Microsoft Teams": "teams",
 };
+const cxRecipes = {
+  "bug-triage": [
+    "GitHub bug label",
+    "github.issue.labeled",
+    "github-issue-resolver",
+  ],
+  "linear-import": ["Linear import", "linear.issue.read", "senior-developer"],
+  incident: ["Sentry investigation", "sentry.issue.read", "debugger"],
+  deployment: ["Deployment plan after tests", "tested", "devops-engineer"],
+  release: ["Release notes", "completed", "release-manager"],
+  docs: ["Documentation after completion", "completed", "documentation-writer"],
+  report: [
+    "Daily report draft on completion",
+    "completed",
+    "documentation-writer",
+    86400,
+  ],
+};
 function cxCard(name, category, detail, actions = "") {
   const icon = name
     .split(/[ /]+/)
@@ -281,7 +299,12 @@ function cxView(offset = 0) {
     lead =
       '<div class="between"><h2>Draft workflows</h2>' +
       cxBtn("rule", "New automation", "", "primary") +
-      "</div><small>Rules create private drafts. Publishing and dispatch require separate owner approval.</small>";
+      "</div><small>Rules create private drafts. Publishing and dispatch require separate owner approval.</small>" +
+      '<details><summary>Start from a draft template</summary><div class="row">' +
+      Object.entries(cxRecipes)
+        .map(([k, r]) => cxBtn("recipe", r[0], k))
+        .join("") +
+      "</div><small>Each template waits for its event. Reports use a 24-hour cooldown. No timer, file upload, deployment or publication runs.</small></details>";
     for (const r of cx.rules)
       if (matches(r.name, r.body.trigger))
         list.push(
@@ -964,8 +987,16 @@ async function cxAction(op, v) {
       "<p>Accepting permanently clears private connections and drafts. Review outstanding provider activity first.</p>",
     );
   if (op === "rename") return cxReview({ op, name: val("name") });
-  if (op === "rule") {
-    const b = cx.rules.find((r) => r.name === v)?.body;
+  if (op === "rule" || op === "recipe") {
+    const recipe = op === "recipe" ? cxRecipes[v] : null;
+    const b = recipe
+      ? {
+          trigger: recipe[1],
+          skill: cx.skills.find((s) => s.builtin && s.id === recipe[2])?.digest,
+          cooldown: recipe[3],
+        }
+      : cx.rules.find((r) => r.name === v)?.body;
+    if (recipe && cx.rules.some((r) => r.name === v)) v = "";
     cxDialog(
       "Draft automation",
       field("cx-name", "Workflow name", v || "review") +
@@ -979,16 +1010,20 @@ async function cxAction(op, v) {
             "completed",
             "github.issue.read",
             "github.issue.labeled",
+            "linear.issue.read",
+            "sentry.issue.read",
           ],
           b?.trigger,
         ) +
         select(
           "cx-source",
-          "GitHub source for bug label events",
+          "Source for GitHub labels, Linear or Sentry imports",
           [
             "",
             ...cx.accounts
-              .filter((a) => a.provider === "github")
+              .filter((a) =>
+                ["github", "linear", "sentry"].includes(a.provider),
+              )
               .map((a) => a.alias),
           ],
           b?.source,
@@ -1037,7 +1072,13 @@ async function cxAction(op, v) {
     const body = {
       skill: cx.skills[$("#cx-guide").selectedIndex].digest,
       trigger: val("trigger"),
-      source: val("trigger") === "github.issue.labeled" ? val("source") : "",
+      source: [
+        "github.issue.labeled",
+        "linear.issue.read",
+        "sentry.issue.read",
+      ].includes(val("trigger"))
+        ? val("source")
+        : "",
       notify: val("notify"),
       every: Number(val("every")),
       cooldown: Number(val("delay")),

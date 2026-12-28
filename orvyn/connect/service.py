@@ -174,11 +174,27 @@ def register(db, alias, provider, resource, secret, revision, *, renew=False):
     return {"alias": alias, "identity": identity[:12], "permissions": "disabled"}
 
 
+def visible_rules(db):
+    for row in db.execute("SELECT * FROM cx_rules"):
+        try:
+            body = json.loads(row["body"])
+            require(
+                type(body) is dict
+                and {"trigger", "skill", "limit", "expires"} <= body.keys(),
+                "Incomplete rule.",
+            )
+            version = operations.setting(db, "cx_rule_version_" + row["name"])
+        except (ValueError, TypeError, store.Problem, RecursionError):
+            body = {"trigger": "Invalid rule", "skill": "", "limit": 0, "expires": 0}
+            version = None
+        yield dict(row, body=body, version=version)
+
+
 def overview(db):
     available = lib.skills(db)
     return {
         "team": team(db),
-        "spending": billing.estimate(db),
+        "spending": billing.display(db),
         "project": Path(config(db)["repo"]).name,
         "offline": remote.offline(db),
         "catalog": lib.CATALOG,
@@ -223,14 +239,7 @@ def overview(db):
                 "SELECT id,alias,revision,updated FROM cx_drafts ORDER BY updated DESC LIMIT 100"
             )
         ],
-        "rules": [
-            dict(
-                r,
-                body=json.loads(r["body"]),
-                version=operations.setting(db, "cx_rule_version_" + r["name"]),
-            )
-            for r in db.execute("SELECT * FROM cx_rules")
-        ],
+        "rules": list(visible_rules(db)),
         "operations": [
             dict(r)
             for r in db.execute(
@@ -532,7 +541,39 @@ def invoke(db, p, check):
                 "cx_compare_" + comparison_key(db, row, args),
                 {"digest": result["comparison"], "time": now()},
             )
-        if tool in ("github.issue.read", "gitlab.issue.read", "drive.file.read"):
+        if (
+            tool
+            in (
+                "linear.issue.read",
+                "sentry.issue.read",
+                "jira.issue.read",
+                "asana.task.read",
+                "trello.card.read",
+            )
+            and w == "M01"
+        ):
+            from ..dashboard import sensitive
+
+            text = encode(result)
+            require(
+                not sensitive(text),
+                "Remove potentially sensitive data before importing.",
+            )
+            result = {
+                "source": str(result["id"]),
+                "revision": lib.key(result),
+                "text": text,
+            }
+        if tool in (
+            "github.issue.read",
+            "gitlab.issue.read",
+            "drive.file.read",
+            "linear.issue.read",
+            "sentry.issue.read",
+            "jira.issue.read",
+            "asana.task.read",
+            "trello.card.read",
+        ):
             if w != "M01":
                 return result
             ident = lib.key([row["identity"], tool, result["source"]])
@@ -544,7 +585,7 @@ def invoke(db, p, check):
                 "INSERT OR IGNORE INTO cx_drafts VALUES(?,?,?,?,?)",
                 (ident, alias, result["revision"], text, now()),
             )
-            if tool == "github.issue.read":
+            if tool in ("github.issue.read", "linear.issue.read", "sentry.issue.read"):
                 trigger(db, tool, ident, alias=alias)
             saved, previous = db.execute(
                 "SELECT revision,body FROM cx_drafts WHERE id=?", (ident,)
@@ -607,9 +648,15 @@ def rule(body):
             "submitted",
             "github.issue.read",
             "github.issue.labeled",
+            "linear.issue.read",
+            "sentry.issue.read",
         )
         and isinstance(body.get("source", ""), str)
-        and (body["trigger"] != "github.issue.labeled" or bool(body.get("source")))
+        and (
+            body["trigger"]
+            not in ("github.issue.labeled", "linear.issue.read", "sentry.issue.read")
+            or bool(body.get("source"))
+        )
         and type(body["limit"]) is int
         and 1 <= body["limit"] <= 100
         and type(body["expires"]) is int
@@ -620,6 +667,11 @@ def rule(body):
 
 
 def source_grant(db, b):
+    if b["trigger"] in ("linear.issue.read", "sentry.issue.read"):
+        require(
+            grant(db, b["source"], "M01", b["trigger"])[1] == "read",
+            "Select an authorized read source.",
+        )
     if b["trigger"] == "github.issue.labeled":
         row, level = grant(db, b["source"], "M01", "github.issue.read")
         require(
@@ -939,7 +991,8 @@ def run(db, p, check=lambda: None):
                 (
                     level == "automate"
                     and w == "M01"
-                    and tool in ("discord.send", "slack.send", "telegram.send")
+                    and tool
+                    in ("discord.send", "slack.send", "telegram.send", "teams.send")
                 )
                 or level in ("disabled", "read", "ask")
                 and (
@@ -955,7 +1008,11 @@ def run(db, p, check=lambda: None):
             )
             if w == "M01" and (
                 (tool.endswith(".send") and level != "automate")
-                or (tool == "github.issue.read" and level != "read")
+                or (
+                    tool
+                    in ("github.issue.read", "linear.issue.read", "sentry.issue.read")
+                    and level != "read"
+                )
             ):
                 db.execute(
                     "UPDATE cx_rules SET enabled=0 WHERE CASE WHEN json_valid(body) THEN ? IN (json_extract(body,'$.notify'),json_extract(body,'$.source')) ELSE 1 END",
@@ -1100,7 +1157,7 @@ def destination(db, body):
     row = connection(db, alias)
     tool = row["provider"] + ".send"
     require(
-        tool in ("discord.send", "telegram.send", "slack.send")
+        tool in ("discord.send", "telegram.send", "slack.send", "teams.send")
         and grant(db, alias, "M01", tool)[1] == "automate",
         "Review the destination and authorize automated notifications first.",
     )
@@ -1208,7 +1265,7 @@ def verify_assignment(db, t, tool):
     require(
         current["identity"] == frozen["identity"]
         and current.get("skills") == frozen.get("skills")
-        and any(tool in s["requires"] for s in frozen.get("skills", [])),
+        and any(tool in s.get("requires", []) for s in frozen.get("skills", [])),
         "Review the required skill and replan.",
     )
 
@@ -1328,6 +1385,9 @@ def trial(db, p, check):
         guard(db)
         require(
             team(db)["revision"] == p["revision"]
+            and policy.local(config(db))
+            and profiles.profile(db, "M01")["model"] == model
+            and profiles.catalog(db).get(model, {}).get("digest") == expected
             and lib.skills(db).get(p["digest"]) == guide,
             "Skill changed.",
         )
@@ -1341,4 +1401,5 @@ def trial(db, p, check):
         + encode({"guide": guide, "fixture": p["fixture"]})
     )
     answer = local.generate(model, expected, prompt, check=verify, meter=(db, run))
+    verify()
     return {"action": "trial", "output": answer[:8000], "truncated": len(answer) > 8000}

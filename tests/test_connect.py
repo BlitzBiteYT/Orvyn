@@ -88,6 +88,43 @@ class Connect(unittest.TestCase):
         self.change("team-apply", digest=draft)
         self.assertEqual(profiles.snapshot(self.db, "W01"), snap)
 
+    def test_scoped_incident_recipe(self):
+        self.account("sentry", "123")
+        body = {
+            "trigger": "sentry.issue.read",
+            "source": "work",
+            "skill": lib.key(lib.builtin()[0]),
+            "limit": 3,
+            "expires": cx.now() + 600,
+        }
+        with self.assertRaises(store.Problem):
+            self.change("save-rule", name="investigate", body=body)
+        self.change(
+            "grant", name="work", worker="M01", tool="sentry.issue.read", level="read"
+        )
+        self.change("save-rule", name="investigate", body=body)
+        self.change("enable", name="investigate")
+        with patch.object(
+            adapters, "read", return_value={"id": "123", "title": "Syntax error"}
+        ):
+            for _ in range(2):
+                self.change(
+                    "invoke",
+                    worker="M01",
+                    alias="work",
+                    tool="sentry.issue.read",
+                    args={},
+                )
+        self.assertEqual(len(cx.overview(self.db)["drafts"]), 2)
+        self.change(
+            "grant",
+            name="work",
+            worker="M01",
+            tool="sentry.issue.read",
+            level="disabled",
+        )
+        self.assertFalse(cx.overview(self.db)["rules"][0]["enabled"])
+
     def test_portable_recipes_and_simulation(self):
         pin = lib.key(lib.builtin()[0])
         body = {
@@ -931,6 +968,11 @@ class Connect(unittest.TestCase):
         self.db.execute("INSERT INTO cx_rules VALUES('broken','{}',1,0)")
         cx.trigger(self.db, "tested", "1")
         self.assertFalse(self.db.execute("SELECT enabled FROM cx_rules").fetchone()[0])
+
+        self.db.execute("UPDATE cx_rules SET body='broken'")
+        self.assertEqual(
+            cx.overview(self.db)["rules"][0]["body"]["trigger"], "Invalid rule"
+        )
 
     def test_pinned_package(self):
         import base64

@@ -244,7 +244,13 @@ def execute(db, a):
         secret = (
             authorize(a.provider, a.client_id, a.port)
             if a.client_id
-            else {"token": access.private_prompt("Access token (hidden): ")}
+            else {
+                "token": access.private_prompt(
+                    "App key:user token (hidden): "
+                    if a.provider == "trello"
+                    else "Access token (hidden): "
+                )
+            }
         )
         if getattr(a, "pick", False) or getattr(a, "browser_pick", False):
             a.resource, secret["selected_id"] = adapters.pick(

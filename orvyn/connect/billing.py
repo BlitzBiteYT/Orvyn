@@ -1,16 +1,31 @@
 """One Phase 12 reservation per external effect, kept until receipt review."""
 
 from .. import metering
-from ..store import require
+from ..store import Problem, require
+from . import library, teams
+
+
+def display(db):
+    try:
+        return estimate(db)
+    except (Problem, ValueError, TypeError, KeyError):
+        return {
+            "policies": None,
+            "hard_block": True,
+            "maximum": "Spending data unavailable. Review local policies.",
+        }
 
 
 def estimate(db):
+    registry = teams.index(db)
+    revisions = [library.key(registry)] if registry else []
     budgets = [p for p in metering.active(db) if p["mode"] != "off"]
     return {
         "reserved_cents": max((p["reserve"] for p in budgets), default=None),
         "hard_block": any(p["mode"] == "hard" for p in budgets),
         "maximum": "Unknown. Reconcile the actual cost using provider evidence.",
-        "policies": sorted(p["revision"] for p in budgets),
+        "policies": revisions + sorted(p["revision"] for p in budgets),
+        "aggregate_limit_cents": registry["limit_cents"] if registry else None,
     }
 
 
