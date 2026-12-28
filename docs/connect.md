@@ -1,6 +1,6 @@
 # Orvyn Connect
 
-**Phase 14 implementation preview** · [Master plan](roadmap/phase-14-master-plan.md) · [Owner workspace](owner-workspace.md)
+**Phase 14 implementation preview** · [Release audit](roadmap/phase-14-audit.md) · [Master plan](roadmap/phase-14-master-plan.md) · [Owner workspace](owner-workspace.md)
 
 Open **Connect** in the private workspace or **＋ Tools** in Manager Chat. Discover searches a bundled catalog. Installed lists versions and team drafts. Skills manages worker guidance. Connections controls aliases and grants. Automations builds bounded rules. Activity shows drafts, actions and unresolved deliveries. The public viewer has no Connect controls.
 
@@ -38,12 +38,31 @@ orvyn connect grant work github.issue.read read
 orvyn connect grant brief drive.file.read read
 ```
 
-Supply narrowly scoped access tokens at the hidden prompt. Credentials are encrypted with AES-GCM. For desktop OAuth, add `--client-id CLIENT_ID` to add or renew. Register the loopback redirect `http://127.0.0.1:8674/callback` and open the printed URL on the hub machine within three minutes. GitHub app permissions apply. Google OAuth requests Drive-wide read permission even though Orvyn restricts the alias to one file. Use a dedicated account for evaluation. Renewal requires a new sign-in and clears grants.
+Supply narrowly scoped access tokens at the hidden prompt. Credentials are encrypted with AES-GCM in owner-only credential files in ORVYN_HOME. SQLite stores opaque references. If upgrading from the initial Phase 14 preview, renew or revoke each legacy connection. Losing the key or a credential file requires reconnection. In the GitHub and Drive add commands, replace the resource argument with `--pick` to search accessible repository or file names locally in the terminal. This lists metadata beyond the eventual selection. Use an exact ID to avoid browsing. For desktop OAuth, add `--client-id CLIENT_ID` to add or renew. Register the loopback redirect `http://127.0.0.1:8674/callback` and open the printed URL on the hub machine within three minutes. GitHub app permissions apply. Google OAuth requests Drive-wide read permission even though Orvyn restricts the alias to one file. Use a dedicated account for evaluation. Renewal requires a new sign-in and clears grants.
 
 1. In **Connections**, manage work as M01. Review a github.issues.list grant if needed. Invoke github.issue.read with `{"number":42}`. Manage brief and invoke drive.file.read with `{}`. Review each request. CLI equivalents take arguments from a private JSON file with `orvyn connect invoke work github.issue.read --file issue.json`.
 2. Assign GitHub Issue Resolver under **Skills**. In **Activity**, open the issue draft and select **Prepare task**. Append the brief as a second source. Remove any sensitive material and instructions you do not intend to share. Enter the worker, paths, checks and acceptance criteria.
-3. Review the resulting proposal under **Approvals**. The draft is a snapshot. Recheck remote changes yourself. Reimport reports changed content and preserves the saved copy. A proposal points back to the original draft. Sending text to chat or approving a task can copy it into retained history and model inputs. Later revocation cannot recall those copies.
-4. After verifying a pushed branch, separately grant M01 **ask** for github.pull.create. Enter exact head and base branch names, both commit hashes, title and body. The hub checks both refs before requesting a draft PR. GitHub may change a branch after the check. Verify the resulting head before a separate merge decision.
+3. Review the resulting proposal under **Approvals**. The draft is a snapshot. Recheck remote changes yourself. Reimport shows a comparison of the first 500 lines and preserves the saved copy. A proposal points back to the original draft. Sending text to chat or approving a task can copy it into retained history and model inputs. Later revocation cannot recall those copies.
+4. After verifying a pushed branch, grant M01 **read** for github.compare.read and **ask** for github.pull.create. Invoke the comparison with base, head, base_sha and head_sha. Both hashes must be 40 lowercase hex characters. Review the returned patches and enter a title and description. Select **Review publication** and approve the exact request. CLI users include the returned comparison digest as `comparison` alongside the same four fields, title and body. A comparison expires after ten minutes or on a hub or configuration change.
+5. Check the resulting draft PR link. GitHub can move refs between the final check and publication. An unexpected response leaves an unresolved operation. Review the actual PR and reconcile before considering a separate merge decision.
+
+## Share one snapshot with a running worker
+
+Give M01 and the chosen worker read access to the same alias and read tool. Before planning, assign the worker a skill that lists the tool under requires. After launching an approved task, review the saved draft in Activity, select the exact running attempt and choose **Review worker access**. This discloses the complete saved draft. Remove sensitive material at the source before importing. Each share is valid for up to 15 minutes. A subsequent Connect configuration change, including another share, invalidates it.
+
+The worker may request the snapshot over the existing authenticated task inbox. For example, send `{"op":"connect","tool":"github.issue.read"}` through `orvyn task-inbox KEY_FILE` on standard input. The hub checks the attempt, profile, skill pin and grants. It returns untrusted text and a revision. Workers cannot select a different resource or contact a provider through this operation.
+
+## Review packages and publisher keys
+
+Run `python -m scripts.connect_fixture` in the checkout to stage the two samples and exercise a [fixed GET fixture](../examples/connect/read-only.json). The [API 1 schema](../examples/connect/manifest.schema.json) checks the plugin format. The Python validator also enforces execution policy and file restrictions.
+
+For signed local packages, set `ORVYN_CONNECT_PUBLISHERS` to an absolute owner-controlled JSON keyring outside the checkout. Map each publisher name to its trusted base64-encoded raw Ed25519 public key. Confirm the key independently. A signed JSON envelope contains format `orvyn-1`, publisher, license, manifest and signature. The detached signature is base64 over the UTF-8 bytes of the other four fields encoded with `json.dumps(body, sort_keys=True, separators=(",", ":"))`. Review the signer, digest and field changes during installation. Once pinned, the same publisher key must sign updates. A valid signature identifies the local key holder. It does not certify safety, compatibility or a marketplace listing.
+
+## Receive a GitHub bug label
+
+Add or renew a GitHub alias with `--webhook-secret` and provide a dedicated random webhook secret at the hidden prompt. Renewal clears tool grants. Grant M01 read access to github.issue.read. In Automations choose github.issue.labeled, the matching source and a reviewed skill. Save, then separately enable the rule.
+
+Use a trusted local receiver to preserve the exact raw GitHub issues event and headers. Run `orvyn automation ingest work event.json --delivery DELIVERY_ID --signature SHA256_HEADER` with the X-GitHub-Delivery and X-Hub-Signature-256 values. The CLI verifies the HMAC, selected repository, human sender, bug label and issue timestamp. It rejects events older than five minutes or more than 30 seconds ahead. Both delivery ID and issue transition are deduplicated. The draft references the issue number. Review and import the issue separately. The CLI does not start a public HTTP listener.
 
 ## Capability matrix
 
@@ -51,17 +70,17 @@ All network adapters are previews. Fixture tests use simulated providers. No liv
 
 | Integration | Implemented boundary | Remaining work |
 | --- | --- | --- |
-| GitHub | One repository per alias, filtered issue pages, issue drafts, package file at a full commit SHA, draft PR | Account and repository picker, comments, checks, labels and broader publication flows |
-| Drive, Docs, Sheets, Slides | Selected file by ID, text export, first sheet CSV and Google Doc append | Search and picker, ranges, slide selection, creation, uploads and sharing controls |
+| GitHub | Terminal selection, issues, branches, open PRs, checks, bounded comparisons, pinned package read and reviewed draft PR | Comments, issue edits, label writes, live reconciliation and broader publication flows |
+| Drive, Docs, Sheets, Slides | Selected file by ID, text export, first sheet CSV and Google Doc append | Browser picker, ranges, slide selection, creation, uploads and sharing controls |
 | Discord, Telegram, Slack | Reviewed text to a fixed ID, optional fixed rule notices | Live identity and delivery checks, broader messaging features |
 | MCP | Single-page tool discovery, pinned inventory, explicitly approved read-only hints over stateless HTTPS JSON, protocol 2025-06-18 | Streaming, local servers, sandbox and full schema validation |
-| REST | Fixed public HTTPS JSON GET | Custom schemas, methods and authenticated webhook intake |
+| REST | Fixed public HTTPS JSON GET | Additional methods, custom schemas and general webhook intake |
 | GitLab, Linear, Notion, Figma, Vercel, Sentry, Supabase, Dropbox, Gmail, Outlook | Narrow issue, metadata or selected resource reads, varying by service | Provider-specific acceptance, pagination and write workflows |
 | Other catalog listings | Planned entries or links to existing model settings | Individual adapters and acceptance records |
 
 For a Google Doc append, a separately authorized token with edit permission is required. The default Google sign-in only grants reads. Grant drive.document.inspect and review its result. Grant drive.document.append to M01 with ask. Supply the complete inspection result as target and the exact added text as text. The document ID, name, parents, shared flag and versions are checked. Google receives a required revision and an insertion at the end of the first tab. Existing readers can see the addition. Review sharing directly in Google first.
 
-MCP server annotations are claims by the server. Use only trusted endpoints. A changed inventory requires reconnecting. MCP calls are blocked under monetary limits that cannot be enforced. Workers have no direct access to tokens. The owner invokes tools on a worker's behalf. Access defaults to disabled. Read is restricted to reads, ask requires individual review, and automate applies only to fixed-text manager notifications.
+MCP server annotations are claims by the server. Use only trusted endpoints. A changed inventory requires reconnecting. MCP calls are blocked under monetary limits that cannot be enforced. Workers have no direct access to tokens. The owner invokes provider tools on a worker's behalf. A worker may read a separately approved snapshot through the task inbox. Access defaults to disabled. Read is restricted to reads, ask requires individual review, and automate applies only to fixed-text manager notifications.
 
 ## Rules, teams and recovery
 
@@ -69,11 +88,11 @@ MCP server annotations are claims by the server. Use only trusted endpoints. A c
 - `orvyn team export --output team.json` saves a versioned effort and skill-pin template. Install reviewed dependencies on the destination. Run `orvyn team import team.json --preview`, then import without the preview flag and approve. Apply the saved draft separately under Installed. Each team uses its own ORVYN_HOME and hub. No cross-device synchronization runs.
 - Hand off control between two authenticated workspaces on the same idle hub. Pause schedules, disarm goals and reconcile pending effects first. Exchange the receiving session code privately. Acceptance invalidates older workspace generations, removes accounts and drafts, disables rules and plugins and supersedes pending proposals. The trusted local OS owner retains authority.
 - Use **Stop all** to stop new work. Inspect `orvyn connect activity --status unknown`. Check the provider before recording an external reference in Activity. Ambiguous writes remain in the journal and do not retry automatically. Stop cannot recall a request already sent. Use `orvyn connect revoke work` for local removal and revoke upstream consent separately.
-- Set ORVYN_CONNECT_OFFLINE=1 for Connect network isolation. ORVYN_CONNECT_DISABLE_MCP=1, ORVYN_CONNECT_DISABLE_WRITES=1 and ORVYN_CONNECT_DISABLE_RULES=1 independently restrict Connect. Apply settings in all processes and restart. Existing model, Git and legacy plugin controls remain separate.
+- Set ORVYN_CONNECT_OFFLINE=1 for Connect network isolation. ORVYN_CONNECT_DISABLE_MCP=1, ORVYN_CONNECT_DISABLE_WRITES=1 and ORVYN_CONNECT_DISABLE_RULES=1 independently restrict Connect. Apply settings in all processes and restart. The offline and write switches also apply to outbound legacy plugin requests. Git and model settings remain separate.
 - Restored backups omit accounts, grants, assignments and private Connect drafts. Rules are disabled. Treat backups as sensitive because they can contain packages, prior chat, tasks and operation history. Restore with the matching application version. To downgrade, preserve current state and unresolved references, then restore the pre-upgrade snapshot with its matching release. Reconcile remote actions before reopening work.
 
 ## Verification and release boundary
 
 Run `python -m unittest -v tests.test_connect` with the connect extra, Playwright and Chromium. The suite covers scoped reads, revision conflicts, simulated publication, replay, recovery, rule limits, transfer, backups, team isolation and a 390 px workspace flow. Review skipped cases in the output.
 
-The [release gates](roadmap/phase-14-master-plan.md#11-acceptance-and-release) remain open. This preview lacks the hosted marketplace and publisher verification, executable SDK sandbox, full provider pickers, automatic token refresh, autonomous multi-step workflows, authenticated webhooks, cross-device sync and independent OS ownership transfer. Live pilots require separate authorization. Native Termux, remote-phone, performance and full adversarial acceptance evidence are outstanding.
+The [release audit](roadmap/phase-14-audit.md) lists outstanding capabilities and verification gaps. All live provider gates remain open. Keep this branch out of main until the applicable requirements have been met or the owner has explicitly changed the release scope.

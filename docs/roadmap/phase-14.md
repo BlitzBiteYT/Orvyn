@@ -1,6 +1,6 @@
 # Phase 14 — Ecosystem
 
-**Implementation preview** · [Setup, connector matrix and open gates](../connect.md) · [Detailed master plan](phase-14-master-plan.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
+**Implementation preview** · [Release audit and open gates](phase-14-audit.md) · [Setup, connector matrix and open gates](../connect.md) · [Detailed master plan](phase-14-master-plan.md) · [Roadmap and shared requirements](../../MASTER_PLAN.md#proposed-roadmap)
 
 Reuse a team across devices and connect external tools without sharing credentials or expanding permissions silently.
 
