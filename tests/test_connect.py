@@ -489,6 +489,43 @@ class Connect(unittest.TestCase):
         with self.assertRaises(store.Problem):
             self.change("install", raw=signed(), review="changed")
 
+        from orvyn import operations
+
+        feed = self.root / "releases.json"
+        feed.write_text("[" + raw + "]")
+        operations.save(self.db, "cx_catalog", packages.catalog(self.db, str(feed)))
+        pin = lib.key(spec | {"version": "1.0.0", "requires": []})
+        self.assertEqual([x["digest"] for x in packages.listings(self.db)], [pin])
+        self.change("assign", worker="W01", digest=pin)
+        keyring.write_text("{}")
+        self.assertFalse(list(packages.listings(self.db)))
+        with self.assertRaises(store.Problem):
+            profiles.snapshot(self.db, "W01")
+        self.assertIn("skill_error", profiles.snapshot(self.db, "W01", display=True))
+        self.change("unassign", worker="W01", digest=pin)
+
+    def test_dependency_order_and_excerpts(self):
+        base = lib.builtin()[0]
+        pin = lib.key(base)
+        spec = dict(base, id="dependent", dependencies=[pin])
+        self.change("install", raw=json.dumps(spec))
+        h = lib.key(spec)
+        with self.assertRaises(store.Problem):
+            self.change("assign", worker="W01", digest=h)
+        self.change("assign", worker="W01", digest=pin)
+        self.change("assign", worker="W01", digest=h)
+        with self.assertRaises(store.Problem):
+            self.change("unassign", worker="W01", digest=pin)
+        item = {
+            "kind": "skill",
+            "id": h,
+            "revision": spec["version"],
+            "excerpt": spec["instructions"][:9],
+        }
+        self.assertEqual(cx.evidence(self.db, [item])[0]["excerpt"], item["excerpt"])
+        with self.assertRaises(store.Problem):
+            cx.evidence(self.db, [dict(item, excerpt="invented content")])
+
     def test_resource_picker(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -1102,6 +1139,246 @@ class Connect(unittest.TestCase):
                 self.assertTrue(adapters.identify(provider, resource, "fake"))
                 with self.assertRaises(store.Problem):
                     adapters.identify(provider, resource, "fake")
+
+    def test_billing_race_and_settlement(self):
+        from orvyn import metering
+        from tests.test_metering import policy as budget
+
+        self.account("discord", "123")
+        self.change(
+            "grant", name="work", worker="M01", tool="discord.send", level="ask"
+        )
+        with store.write(self.db):
+            review = metering.preview(self.db, "budget", dict(budget(), cents=50))
+            metering.approve(self.db, "budget", review["digest"])
+
+        def send(text):
+            return self.change(
+                "invoke",
+                alias="work",
+                worker="M01",
+                tool="discord.send",
+                args={"text": text},
+            )
+
+        with patch.object(adapters, "send", return_value="msg") as request:
+            op = send("first")
+            self.assertEqual(send("first")["id"], op["id"])
+            with self.assertRaises(store.Problem):
+                send("second")
+            request.assert_called_once()
+            self.assertEqual(metering.status(self.db)[0]["available"], 0)
+            self.change("settle", digest=op["id"], cents=0, reference="receipt-one")
+            with self.assertRaises(store.Problem):
+                self.change("settle", digest=op["id"], cents=0, reference="receipt-two")
+            self.assertEqual(send("second")["state"], "accepted")
+
+    def test_rule_branch_and_retry(self):
+        self.account("discord", "123")
+        self.change(
+            "grant", name="work", worker="M01", tool="discord.send", level="automate"
+        )
+        self.change(
+            "save-rule",
+            name="notice",
+            body={
+                "trigger": "tested",
+                "limit": 10,
+                "expires": int(time.time()) + 500,
+                "skill": lib.key(lib.builtin()[0]),
+                "every": 2,
+                "otherwise": "draft",
+                "notify": "work",
+                "cooldown": 30,
+            },
+        )
+        self.change("enable", name="notice")
+        for k in ("one", "two", "three", "four"):
+            cx.trigger(self.db, "tested", k)
+        self.assertEqual(len(cx.overview(self.db)["operations"]), 1)
+        self.assertEqual(len(cx.overview(self.db)["drafts"]), 4)
+        with (
+            patch.object(
+                adapters,
+                "identify",
+                side_effect=[adapters.Transient("slow", 4), "signed-account"],
+            ),
+            patch.object(adapters, "send", return_value="message") as send,
+        ):
+            cx.deliver(self.db)
+            cx.deliver(self.db)
+            send.assert_not_called()
+            with patch.object(cx, "now", return_value=int(time.time()) + 6):
+                cx.deliver(self.db)
+            send.assert_called_once()
+
+    def test_isolated_local_mcp(self):
+        from orvyn.connect import stdio
+
+        if not devrunner.capabilities()["run"]:
+            self.skipTest("No isolated runner")
+        source = (
+            Path("examples/connect/local_mcp.py").read_text()
+            if Path("examples/connect/local_mcp.py").is_file()
+            else None
+        )
+        if source is None:
+            self.skipTest("Run from checkout for sandbox example")
+        source = (
+            "import os, socket\nassert 'ORVYN_HOME' not in os.environ\ntry: socket.socket()\nexcept PermissionError: pass\nelse: raise RuntimeError()\n"
+            + source
+        )
+        pin = stdio.pin(source)
+        with patch.dict(os.environ, ORVYN_CONNECT_STDIO="1"):
+            inventory = adapters.mcp(pin, source)
+            data = adapters.mcp(
+                pin,
+                source,
+                invocation=(
+                    lib.key(inventory),
+                    "count",
+                    {"text": "hello there"},
+                    lambda: None,
+                ),
+            )
+            self.assertEqual(data["content"][0]["text"], "2")
+            with self.assertRaises(store.Problem):
+                adapters.mcp(pin, source + "\n")
+            bad = "print('x'*600000)"
+            with self.assertRaises(store.Problem):
+                adapters.mcp(stdio.pin(bad), bad)
+
+    def test_refresh_and_scope_drift(self):
+        from orvyn.connect import oauth
+
+        self.account("drive", "file")
+        cx.register(
+            self.db,
+            "work",
+            "drive",
+            "file",
+            {
+                "token": "old",
+                "expires": 0,
+                "scope": "old",
+                "refresh_token": "private",
+                "client_id": "local",
+            },
+            cx.team(self.db)["revision"],
+            renew=True,
+        )
+        old = cx.connection(self.db, "work")
+        with patch.object(
+            oauth,
+            "request",
+            return_value={
+                "access_token": "new",
+                "scope": "expanded",
+                "expires_in": 300,
+            },
+        ) as provider:
+            with self.assertRaises(store.Problem):
+                adapters.token(self.db, old)
+            provider.return_value["scope"] = "old"
+            self.assertEqual(adapters.token(self.db, old), "new")
+            self.assertEqual(oauth.refresh(self.db, old), "new")
+            self.assertEqual(provider.call_count, 2)
+            self.assertNotIn("private", json.dumps(cx.overview(self.db)))
+
+    def test_mail_and_teams(self):
+        from orvyn.connect import outbound
+
+        data = {
+            "to": ["a@example.org"],
+            "bcc": ["b@example.org"],
+            "cc": [],
+            "subject": "Review",
+            "text": "Example",
+            "attachments": [{"name": "report.txt", "text": "approved"}],
+        }
+        for bad in [
+            dict(data, cc=data["to"]),
+            dict(data, subject="a\nHeader"),
+            dict(data, attachments=[{"name": "../x.txt", "text": "hidden"}]),
+        ]:
+            with self.assertRaises(store.Problem):
+                outbound.validate("gmail.send", bad)
+        with patch.object(
+            adapters, "request", side_effect=[{"id": "id"}, {}, {"id": "m"}]
+        ) as post:
+            for provider in ("gmail", "outlook"):
+                self.assertTrue(outbound.validate(provider + ".send", data))
+                adapters.send({"resource": "mailbox"}, "fake", provider + ".send", data)
+            self.assertEqual(
+                post.call_args.args[3]["message"]["bccRecipients"][0]["emailAddress"][
+                    "address"
+                ],
+                "b@example.org",
+            )
+            self.assertEqual(
+                adapters.send(
+                    {"resource": "chat"}, "fake", "teams.send", {"text": "a"}
+                ),
+                "m",
+            )
+
+    def test_selected_drive_content(self):
+        row = {"resource": "file"}
+        info = {
+            "version": "1",
+            "id": "file",
+            "mimeType": "application/vnd.google-apps.spreadsheet",
+        }
+        slide = dict(info, mimeType="application/vnd.google-apps.presentation")
+        with patch.object(
+            adapters,
+            "request",
+            side_effect=[
+                info,
+                {"values": [["=1+1"]]},
+                info,
+                slide,
+                {
+                    "slides": [
+                        {},
+                        {
+                            "pageElements": [
+                                {
+                                    "shape": {
+                                        "text": {
+                                            "textElements": [
+                                                {"textRun": {"content": "included"}}
+                                            ]
+                                        }
+                                    }
+                                }
+                            ]
+                        },
+                    ]
+                },
+                slide,
+            ],
+        ):
+            self.assertIn(
+                "=1+1",
+                adapters.read(row, "fake", "drive.file.read", {"range": "A1:A2"})[
+                    "text"
+                ],
+            )
+            self.assertEqual(
+                adapters.read(row, "fake", "drive.file.read", {"slides": [2]})["text"],
+                "Slide 2\nincluded",
+            )
+
+    def test_mcp_stream(self):
+        import io
+
+        data = io.BytesIO(
+            b'data: {"method":"notifications/progress"}\n\ndata: {"id":3,"result":{}}\n\n'
+        )
+        self.assertEqual(adapters.stream_result(data, 3)["id"], 3)
+        with self.assertRaises(store.Problem):
+            adapters.stream_result(io.BytesIO(b"data: " + b"x" * 524289), 3)
 
     def test_unauthorized(self):
         s = owner.Session(None)

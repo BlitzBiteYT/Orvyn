@@ -9,8 +9,8 @@ from .. import access, context, operations, profiles, store
 from ..develop import encode
 from ..store import config, require, write
 from . import adapters as remote
+from . import billing, packages
 from . import library as lib
-from . import packages
 
 ACTIONS = (
     "install",
@@ -30,9 +30,12 @@ ACTIONS = (
     "team-apply",
     "rename",
     "resolve",
+    "settle",
+    "disconnect-google",
     "discard",
     "propose",
     "share",
+    "trial",
 )
 
 
@@ -85,7 +88,16 @@ def register(db, alias, provider, resource, secret, revision, *, renew=False):
     guard(db)
     require(team(db)["revision"] == revision, "Project changed. Review setup again.")
     require(
-        secret["token"] and secret["token"].isprintable(), "Empty or invalid token."
+        secret["token"]
+        and (
+            secret["token"].isprintable()
+            or (
+                provider == "mcp"
+                and resource.startswith("stdio:")
+                and secret.get("local") is True
+            )
+        ),
+        "Empty or invalid token.",
     )
     inventory = remote.mcp(resource, secret["token"]) if provider == "mcp" else None
     identity = (
@@ -166,9 +178,11 @@ def overview(db):
     available = lib.skills(db)
     return {
         "team": team(db),
+        "spending": billing.estimate(db),
         "project": Path(config(db)["repo"]).name,
         "offline": remote.offline(db),
         "catalog": lib.CATALOG,
+        "listings": list(packages.listings(db)),
         "tools": remote.TOOLS,
         "writes": sorted(remote.WRITES),
         "workers": profiles.SLOTS,
@@ -210,13 +224,17 @@ def overview(db):
             )
         ],
         "rules": [
-            dict(r, body=json.loads(r["body"]))
+            dict(
+                r,
+                body=json.loads(r["body"]),
+                version=operations.setting(db, "cx_rule_version_" + r["name"]),
+            )
             for r in db.execute("SELECT * FROM cx_rules")
         ],
         "operations": [
             dict(r)
             for r in db.execute(
-                "SELECT * FROM cx_ops ORDER BY state IN ('unknown','sending') DESC,created DESC LIMIT 100"
+                "SELECT o.*,m.reserved,m.actual FROM cx_ops o LEFT JOIN meter_operations m ON m.run='connect-'||o.id ORDER BY state IN ('unknown','sending') DESC,created DESC LIMIT 100"
             )
         ],
         "history": [
@@ -253,7 +271,16 @@ def comparison_key(db, row, args):
     )
 
 
+def spending_review(db, p):
+    if "policies" in p:
+        require(
+            p["policies"] == billing.estimate(db)["policies"],
+            "Budget changed. Review spending again.",
+        )
+
+
 def authorize(db, p):
+    spending_review(db, p)
     remote.online(db)
     w = p["worker"]
     guard(db, w)
@@ -264,6 +291,8 @@ def authorize(db, p):
     if p["op"] != "test":
         tool = p["tool"]
         _, level = grant(db, p["alias"], w, tool)
+        if tool in remote.outbound.MAIL or tool in ("gmail.search", "outlook.search"):
+            require(row["resource"] == "mailbox", "Select a dedicated mailbox alias.")
         if tool == "github.pull.create":
             require(
                 grant(db, p["alias"], w, "github.compare.read")[1] in ("read", "ask"),
@@ -316,7 +345,8 @@ def invoke(db, p, check):
             else {"text"}
         )
         require(
-            mcp_call
+            remote.outbound.validate(tool, args)
+            or mcp_call
             or tool == "drive.document.append"
             and set(args) == {"target", "text"}
             and isinstance(args["target"], dict)
@@ -378,6 +408,18 @@ def invoke(db, p, check):
 
         reviewed()
         remote.check_refs(row["resource"], t, args)
+    if tool in remote.outbound.ISSUE:
+        require(
+            grant(db, alias, w, "github.issue.read")[1] in ("read", "ask"),
+            "Grant issue reads first.",
+        )
+        require(
+            remote.read(row, t, "github.issue.read", {"number": args["number"]})[
+                "revision"
+            ]
+            == args["revision"],
+            "Issue changed. Review the latest revision.",
+        )
     if tool == "drive.document.append":
         require(
             lib.key(remote.document(row["resource"], t)) == lib.key(args["target"]),
@@ -406,6 +448,7 @@ def invoke(db, p, check):
                 ).rowcount,
                 "Request already recorded.",
             )
+            billing.claim(db, op, tool)
         log(db, tool, alias + "/" + w)
     if writing:
         state = "unknown"
@@ -415,10 +458,10 @@ def invoke(db, p, check):
         def recheck():
             check()
             authorize(db, p)
+            billing.check(db, op)
 
         try:
-            check()
-            authorize(db, p)
+            recheck()
             if mcp_call:
                 result = remote.mcp(
                     row["resource"],
@@ -439,6 +482,7 @@ def invoke(db, p, check):
                 ).rowcount,
                 "Effect already reconciled. Inspect activity.",
             )
+            billing.outcome(db, op, state)
             log(db, state, op)
         if mcp_call and state == "accepted":
             recheck()
@@ -521,7 +565,13 @@ def draft(db, ident):
 def rule(body):
     require(
         isinstance(body, dict)
-        and set(body) - {"notify", "source"} == {"trigger", "skill", "limit", "expires"}
+        and type(body.get("cooldown", 0)) is int
+        and 0 <= body.get("cooldown", 0) <= 86400
+        and body.get("otherwise", "skip") in ("skip", "draft")
+        and type(body.get("every", 1)) is int
+        and 1 <= body.get("every", 1) <= 100
+        and set(body) - {"notify", "source", "cooldown", "every", "otherwise"}
+        == {"trigger", "skill", "limit", "expires"}
         and isinstance(body["skill"], str)
         and isinstance(body.get("notify", ""), str)
         and body["trigger"]
@@ -580,6 +630,18 @@ def trigger(db, action, source, *, alias=None, number=None):
             "INSERT OR IGNORE INTO cx_seen VALUES(?,?)", (ident, now())
         ).rowcount:
             continue
+        counter = "cx_rule_counter_" + r["name"]
+        clock = operations.setting(db, counter, {"seen": 0, "last": 0})
+        clock["seen"] += 1
+        matched = clock["seen"] % b.get("every", 1) == 0 and now() - clock[
+            "last"
+        ] >= b.get("cooldown", 0)
+        if matched:
+            clock["last"] = now()
+        operations.save(db, counter, clock)
+        if not matched and b.get("otherwise", "skip") == "skip":
+            log(db, "condition-skipped", r["name"])
+            continue
         skill = lib.skills(db).get(b["skill"])
         if not skill:
             db.execute("UPDATE cx_rules SET enabled=0 WHERE name=?", (r["name"],))
@@ -602,7 +664,12 @@ def trigger(db, action, source, *, alias=None, number=None):
             "UPDATE cx_rules SET used=used+1,enabled=(used+1<?) WHERE name=?",
             (b["limit"], r["name"]),
         )
-        if b.get("notify") and not remote.offline(db) and remote.enabled("WRITES"):
+        if (
+            matched
+            and b.get("notify")
+            and not remote.offline(db)
+            and remote.enabled("WRITES")
+        ):
             row = db.execute(
                 "SELECT provider FROM cx_accounts WHERE alias=?", (b["notify"],)
             ).fetchone()
@@ -616,6 +683,9 @@ def trigger(db, action, source, *, alias=None, number=None):
                 meta = encode(
                     {
                         "revision": team(db)["revision"],
+                        "policies": operations.setting(
+                            db, "cx_rule_budget_" + r["name"], []
+                        ),
                         "trigger": action,
                         "expires": b["expires"],
                     }
@@ -681,6 +751,22 @@ def propose(db, p, check):
             + " and verify all proposed instructions before approving.",
             "rollback": "Discard the isolated branch before integration.",
         }
+        if p.get("reviewer"):
+            require(
+                p["reviewer"] in profiles.SLOTS[1:] and p["reviewer"] != p["worker"],
+                "Choose a different testing worker.",
+            )
+            body["tasks"].append(
+                {
+                    "name": "Verify" + src["id"][:10],
+                    "worker": p["reviewer"],
+                    "paths": p["review_paths"],
+                    "checks": p["checks"],
+                    "goal": p["review_goal"],
+                    "acceptance": p["acceptance"],
+                    "depends": [task["name"]],
+                }
+            )
         number = planning.save_proposal(db, chat, body, base)
         operations.save(db, marker, number)
         log(db, "proposal", str(number))
@@ -690,6 +776,36 @@ def propose(db, p, check):
 def run(db, p, check=lambda: None):
     op = p["op"]
     require(op in ACTIONS and len(encode(p)) <= 65536, "Unknown or oversized request.")
+    if op == "disconnect-google":
+        remote.online(db)
+        check()
+        row = connection(db, p["name"])
+        require(row["provider"] == "drive", "Google OAuth connections only.")
+        secret = remote.unlock(db, row)
+        require(
+            secret.get("scope"), "Remove manually issued credentials at the provider."
+        )
+        result = run(db, dict(p, op="revoke"), check)
+        try:
+            check()
+            remote.online(db)
+            remote.request(
+                "oauth2.googleapis.com",
+                "/revoke",
+                payload={"token": secret.get("refresh_token", secret["token"])},
+                form=True,
+                raw=True,
+            )
+        except (store.Problem, OSError):
+            return dict(
+                result,
+                action="Local access removed. Google outcome unknown. Review consent at Google.",
+            )
+        return dict(
+            result, action="Local access removed and Google revocation acknowledged"
+        )
+    if op == "trial":
+        return trial(db, p, check)
     if op == "propose":
         return propose(db, p, check)
     if op in ("invoke", "test"):
@@ -703,6 +819,8 @@ def run(db, p, check=lambda: None):
         )
         if not revoke:
             guard(db)
+        if op in ("enable", "save-rule"):
+            spending_review(db, p)
         name = lib.label(p.get("name", "project"))
         h = p.get("digest")
         if op == "share":
@@ -736,6 +854,12 @@ def run(db, p, check=lambda: None):
                     for r in db.execute("SELECT body FROM cx_rules")
                 ),
                 "Disable and detach dependencies first.",
+            )
+            require(
+                not any(
+                    h in s.get("dependencies", []) for s in lib.skills(db).values()
+                ),
+                "Remove dependent packages first.",
             )
             db.execute("DELETE FROM plugins WHERE digest=?", (h,))
             db.execute("DELETE FROM settings WHERE name=?", ("cx_signed_" + h,))
@@ -805,6 +929,12 @@ def run(db, p, check=lambda: None):
             if b.get("notify"):
                 destination(db, b)
             require(b["skill"] in lib.skills(db), "Missing skill.")
+            operations.save(db, "cx_rule_counter_" + name, {"seen": 0, "last": 0})
+            operations.save(
+                db,
+                "cx_rule_version_" + name,
+                lib.key([b, team(db)["identity"], team(db)["revision"]]),
+            )
             db.execute(
                 "INSERT OR REPLACE INTO cx_rules VALUES(?,?,0,0)", (name, encode(b))
             )
@@ -816,6 +946,9 @@ def run(db, p, check=lambda: None):
                 require(
                     saved and rule(json.loads(saved[0]))["limit"] > saved[1],
                     "Rule exhausted.",
+                )
+                operations.save(
+                    db, "cx_rule_budget_" + name, billing.estimate(db)["policies"]
                 )
                 b = json.loads(saved[0])
                 source_grant(db, b)
@@ -853,6 +986,10 @@ def run(db, p, check=lambda: None):
                 db.execute("DELETE FROM cx_assign WHERE worker=?", (w,))
                 for pin in worker["skills"]:
                     lib.assign(db, w, pin)
+        elif op == "settle":
+            billing.settle(db, h, p["cents"], lib.label(p["reference"]))
+            log(db, "settled", h)
+            return {"action": "settled", "digest": h}
         elif op == "resolve":
             ref = lib.label(p["reference"])
             require(
@@ -887,7 +1024,10 @@ def destination(db, body):
 def deliver(db):
     """One bounded, fixed-text notification per approved source transition."""
     item = db.execute(
-        "SELECT * FROM cx_ops WHERE state='queued' ORDER BY created LIMIT 1"
+        """SELECT * FROM cx_ops WHERE state='queued'
+        AND CASE WHEN json_valid(reference) THEN coalesce(json_extract(reference,'$.after'),0)<=? ELSE 1 END
+        ORDER BY created LIMIT 1""",
+        (now(),),
     ).fetchone()
     if not item:
         return
@@ -902,6 +1042,7 @@ def deliver(db):
         )
         guard(db)
         r = json.loads(item["reference"])
+        spending_review(db, r)
         require(
             now() - item["created"] <= 120
             and now() < r["expires"]
@@ -926,11 +1067,24 @@ def deliver(db):
     try:
         account, text = validate()
         token = remote.token(db, account)
-        require(
-            remote.identify(account["provider"], account["resource"], token)
-            == account["identity"],
-            "Destination changed.",
-        )
+        try:
+            verified = remote.identify(account["provider"], account["resource"], token)
+        except remote.Transient as error:
+            meta = json.loads(item["reference"])
+            attempt = meta.get("attempt", 0) + 1
+            after = now() + max(2**attempt, error.delay)
+            if attempt <= 3 and after < min(meta["expires"], item["created"] + 120):
+                with write(db, lease=lease):
+                    validate()
+                    meta.update(attempt=attempt, after=after)
+                    if db.execute(
+                        "UPDATE cx_ops SET reference=? WHERE id=? AND state='queued' AND reference=?",
+                        (encode(meta), ident, item["reference"]),
+                    ).rowcount:
+                        log(db, "retry-verification", ident)
+                return
+            raise
+        require(verified == account["identity"], "Destination changed.")
         with write(db):
             validate()
             if not db.execute(
@@ -938,8 +1092,10 @@ def deliver(db):
                 (ident,),
             ).rowcount:
                 return
+            billing.claim(db, ident, item["tool"])
         status = "unknown"
         validate()
+        billing.check(db, ident)
         ref = lib.label(remote.send(account, token, item["tool"], {"text": text}))
         status = "accepted"
     except Exception:  # noqa: BLE001 - retain ambiguous writes and contain plugin failures
@@ -949,6 +1105,7 @@ def deliver(db):
             "UPDATE cx_ops SET state=?,reference=? WHERE id=? AND state=?",
             (status, ref, ident, "queued" if status == "cancelled" else "sending"),
         ).rowcount:
+            billing.outcome(db, ident, status)
             log(db, status, ident)
 
 
@@ -1019,3 +1176,80 @@ def worker_snapshot(db, t, d):
     )
     log(db, "snapshot-read", pin)
     return {"untrusted": src["body"], "revision": src["revision"]}
+
+
+def evidence(db, items):
+    require(
+        type(items) is list and len(items) <= 6, "Attach at most six Connect sources."
+    )
+    records = []
+    for item in items:
+        ident = item["id"]
+        if item["kind"] == "skill":
+            s = lib.skills(db).get(ident)
+            require(s, "Review the skill again.")
+            name, body, revision = s["name"], s["instructions"], s["version"]
+        else:
+            require(item["kind"] == "draft", "Unknown source.")
+            r = draft(db, ident)
+            name, body, revision = r["alias"] or "Local draft", r["body"], r["revision"]
+        excerpt = item["excerpt"]
+        require(
+            item["revision"] == revision
+            and isinstance(excerpt, str)
+            and 0 < len(excerpt) <= 8000
+            and excerpt in body,
+            "Source changed. Attach a current excerpt.",
+        )
+        records.append(
+            {
+                "name": name,
+                "kind": item["kind"],
+                "revision": revision,
+                "digest": lib.key([ident, revision, excerpt]),
+                "excerpt": excerpt,
+            }
+        )
+    require(len(encode(records)) <= 24000, "Use smaller excerpts.")
+    return records
+
+
+def trial(db, p, check):
+    from .. import local, metering, policy
+
+    require(
+        policy.local(config(db)),
+        "Use an offline project with a pinned local model for a trial.",
+    )
+    guide = lib.skills(db).get(p["digest"])
+    model = profiles.profile(db, "M01")["model"]
+    expected = profiles.catalog(db).get(model, {}).get("digest")
+    require(
+        guide
+        and expected
+        and p["model"] == model
+        and p["model_digest"] == expected
+        and isinstance(p["fixture"], str)
+        and 0 < len(p["fixture"]) <= 4000,
+        "Review the fixture and pinned model.",
+    )
+
+    def verify():
+        check()
+        guard(db)
+        require(
+            team(db)["revision"] == p["revision"]
+            and lib.skills(db).get(p["digest"]) == guide,
+            "Skill changed.",
+        )
+
+    with write(db):
+        verify()
+        run = metering.manager(db, model, "ollama")
+        log(db, "skill-trial", p["digest"])
+    prompt = (
+        "Evaluate this synthetic fixture with the supplied guidance. No tools or external actions. Return plain text only.\n"
+        + encode({"guide": guide, "fixture": p["fixture"]})
+    )
+    answer = local.generate(model, expected, prompt, check=verify, meter=(db, run))
+    return {"action": "trial", "output": answer[:8000], "truncated": len(answer) > 8000}

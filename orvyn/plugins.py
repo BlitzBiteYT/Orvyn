@@ -183,6 +183,9 @@ def post(url, payload):
 def run(db, row, *, automatic=False):
     name, digest = row["name"], row["digest"]
     try:
+        from .connect.packages import trusted
+
+        trusted(db, digest)
         spec = json.loads(row["manifest"], object_pairs_hook=unique_fields)
         validate(spec)
         require(

@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .. import plugins, policy
 from ..store import Problem, config, home, require, unique_fields
+from . import outbound
 from .library import key, label
 
 DRIVE_TYPES = {
@@ -32,6 +33,7 @@ TOOLS = {
         "github.package.read",
         "github.compare.read",
         "github.pull.create",
+        *sorted(outbound.ISSUE),
     ],
     "gitlab": ["gitlab.issue.read"],
     "vercel": ["vercel.project.read"],
@@ -39,8 +41,9 @@ TOOLS = {
     "sentry": ["sentry.issue.read"],
     "linear": ["linear.issue.read"],
     "figma": ["figma.file.read"],
-    "gmail": ["gmail.message.read"],
-    "outlook": ["outlook.message.read"],
+    "gmail": ["gmail.message.read", "gmail.search", "gmail.send"],
+    "teams": ["teams.send"],
+    "outlook": ["outlook.message.read", "outlook.search", "outlook.send"],
     "dropbox": ["dropbox.metadata.read"],
     "supabase": ["supabase.project.read"],
     "drive": ["drive.file.read", "drive.document.inspect", "drive.document.append"],
@@ -51,6 +54,9 @@ TOOLS = {
     "rest": ["rest.read"],
 }
 WRITES = {
+    *outbound.MAIL,
+    *outbound.ISSUE,
+    "teams.send",
     "drive.document.append",
     "github.pull.create",
     "discord.send",
@@ -177,6 +183,12 @@ def unlock(db, row):
         raise Problem("Cannot unlock connection. Check vault key.") from exc
 
 
+class Transient(Problem):
+    def __init__(self, message, delay=0):
+        self.delay = delay
+        super().__init__(message)
+
+
 def request(
     host,
     path,
@@ -188,6 +200,7 @@ def request(
     post=False,
     bot=False,
     headers=None,
+    method=None,
 ):
     require(not policy.isolated, "Offline.")
     conn = plugins.PluginConnection(host, timeout=10)
@@ -201,25 +214,37 @@ def request(
             "application/x-www-form-urlencoded" if form else "application/json"
         )
     try:
-        conn.request("GET" if body is None and not post else "POST", path, body, h)
+        conn.request(
+            method or ("GET" if body is None and not post else "POST"), path, body, h
+        )
         response = conn.getresponse()
         if response.status == 429 or (
             response.status == 403
             and response.getheader("X-RateLimit-Remaining") == "0"
         ):
             wait = response.getheader("Retry-After", "")
-            raise Problem(
+            raise Transient(
                 "Provider rate limit reached. "
                 + (
                     f"Retry after {int(wait)} seconds."
                     if wait.isdecimal() and len(wait) < 8
                     else "Wait for quota reset."
-                )
+                ),
+                int(wait) if wait.isdecimal() and len(wait) < 8 else 120,
             )
+        if response.status in (502, 503, 504):
+            raise Transient("Provider unavailable.")
         require(
             200 <= response.status < 300,
             "Provider denied the request. Check access, limits and connection.",
         )
+        if (
+            headers
+            and "MCP-Protocol-Version" in headers
+            and response.getheader("Content-Type", "").split(";")[0].strip()
+            == "text/event-stream"
+        ):
+            return stream_result(response, payload.get("id"))
         data = response.read(524289)
         require(len(data) <= 524288, "Provider response exceeds 512 KiB.")
         if raw:
@@ -227,10 +252,38 @@ def request(
         return json.loads(data, object_pairs_hook=unique_fields) if data else {}
     except Problem:
         raise
+    except TimeoutError as exc:
+        raise Transient("Provider timed out.") from exc
     except Exception as exc:
         raise Problem("Provider unavailable or response invalid.") from exc
     finally:
         conn.close()
+
+
+def stream_result(response, ident):
+    if ident is None:
+        return {}
+    deadline = time.monotonic() + 10
+    remaining = 524288
+    fragments = []
+    while remaining > 0 and time.monotonic() < deadline:
+        line = response.readline(remaining + 1)
+        remaining -= len(line)
+        require(line and remaining >= 0, "Incomplete or oversized MCP stream.")
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"data:"):
+            fragments.append(line[5:].lstrip())
+        if not line and fragments:
+            item = json.loads(b"\n".join(fragments), object_pairs_hook=unique_fields)
+            fragments.clear()
+            if item.get("id") == ident:
+                return item
+            require(
+                "id" not in item
+                and item.get("method", "").startswith("notifications/"),
+                "Unexpected MCP event.",
+            )
+    raise Problem("MCP stream limit reached.")
 
 
 def endpoint(resource):
@@ -244,13 +297,17 @@ def endpoint(resource):
 
 def mcp(resource, token, *, invocation=None, inspect=False):
     require(enabled("MCP"), "MCP disabled.")
+    if resource.startswith("stdio:"):
+        from .stdio import session
+
+        with session(
+            resource, token, invocation[3] if invocation else None
+        ) as exchange:
+            return protocol(exchange, invocation, inspect)
     host, path = endpoint(resource)
 
-    def rpc(verb, params, n=None):
-        body = {"jsonrpc": "2.0", "method": verb, "params": params}
-        if n:
-            body["id"] = n
-        data = request(
+    def exchange(body):
+        return request(
             host,
             path,
             token,
@@ -260,6 +317,16 @@ def mcp(resource, token, *, invocation=None, inspect=False):
                 "MCP-Protocol-Version": "2025-06-18",
             },
         )
+
+    return protocol(exchange, invocation, inspect)
+
+
+def protocol(exchange, invocation, inspect):
+    def rpc(verb, params, n=None):
+        body = {"jsonrpc": "2.0", "method": verb, "params": params}
+        if n:
+            body["id"] = n
+        data = exchange(body)
         if n:
             require(data.get("id") == n and "result" in data, "MCP response mismatch.")
             return data["result"]
@@ -398,6 +465,21 @@ def identify(provider, res, t):
         isinstance(res, str) and len(res) <= 256 and provider in TOOLS,
         "Unsupported connector.",
     )
+    if provider == "teams":
+        require(re.fullmatch(r"[A-Za-z0-9._:@-]{1,200}", res), "Use a Teams chat ID.")
+        user = request("graph.microsoft.com", "/v1.0/me?$select=id", t)
+        chat = request("graph.microsoft.com", "/v1.0/chats/" + quote(res, safe=""), t)
+        require(chat["id"] == res, "Teams chat changed.")
+        return key([user["id"], res])
+    if provider in ("gmail", "outlook") and res == "mailbox":
+        ident = (
+            request("gmail.googleapis.com", "/gmail/v1/users/me/profile", t)[
+                "emailAddress"
+            ]
+            if provider == "gmail"
+            else request("graph.microsoft.com", "/v1.0/me?$select=id", t)["id"]
+        )
+        return key([provider, res, ident])
     if provider == "github":
         require(
             re.fullmatch(r"[\w.-]+/[\w.-]+", res)
@@ -660,9 +742,74 @@ def read(row, t, tool, args):
             "revision": r["updated_at"],
             "text": r["title"] + "\n" + (r["body"] or ""),
         }
+    if tool in ("gmail.search", "outlook.search"):
+        require(res == "mailbox", "Select a mailbox connection.")
+        return outbound.search(row["provider"], t, args)
     if tool == "drive.file.read":
         info = drive_info(res, t)
         mime = info["mimeType"]
+        if args:
+            if (
+                set(args) == {"range"}
+                and mime == "application/vnd.google-apps.spreadsheet"
+            ):
+                area = args["range"]
+                require(
+                    re.fullmatch(
+                        r"(?:[A-Za-z0-9 _-]{1,60}!)?[A-Z]{1,3}[1-9][0-9]{0,5}:[A-Z]{1,3}[1-9][0-9]{0,5}",
+                        area,
+                    ),
+                    "Use an explicit A1 range.",
+                )
+                data = request(
+                    "sheets.googleapis.com",
+                    f"/v4/spreadsheets/{res}/values/"
+                    + quote(area, safe="")
+                    + "?valueRenderOption=FORMATTED_VALUE",
+                    t,
+                )
+                text = json.dumps(data.get("values", []), ensure_ascii=False)
+            else:
+                require(
+                    set(args) == {"slides"}
+                    and mime == "application/vnd.google-apps.presentation"
+                    and type(args["slides"]) is list
+                    and 1 <= len(args["slides"]) <= 10,
+                    "Select up to ten slide numbers.",
+                )
+                slides = request(
+                    "slides.googleapis.com",
+                    "/v1/presentations/"
+                    + res
+                    + "?fields=slides(pageElements(shape(text(textElements(textRun(content))))))",
+                    t,
+                )["slides"]
+                require(
+                    all(
+                        type(i) is int and 1 <= i <= len(slides) for i in args["slides"]
+                    ),
+                    "Slide unavailable.",
+                )
+                text = "\n".join(
+                    "Slide "
+                    + str(i)
+                    + "\n"
+                    + "".join(
+                        x.get("textRun", {}).get("content", "")
+                        for e in slides[i - 1].get("pageElements", [])
+                        for x in e.get("shape", {})
+                        .get("text", {})
+                        .get("textElements", [])
+                    )
+                    for i in args["slides"]
+                )
+            require(info == drive_info(res, t), "Document changed during extraction.")
+            return {
+                "source": res + "-" + key(args),
+                "text": text,
+                "revision": info["version"],
+                "selection": args,
+            }
         exports = {
             "application/vnd.google-apps.document": "text/plain",
             "application/vnd.google-apps.presentation": "text/plain",
@@ -725,6 +872,8 @@ def check_refs(res, t, args):
 def send(row, t, tool, args):
     require(enabled("WRITES"), "External writes disabled.")
     res = row["resource"]
+    if tool in outbound.ISSUE | outbound.MAIL | {"teams.send"}:
+        return outbound.send(row, t, tool, args)
     if tool == "github.pull.create":
         payload = {k: args[k] for k in ("base", "head", "title", "body")}
         response = request(
@@ -802,6 +951,13 @@ def send(row, t, tool, args):
 
 def token(db, row):
     data = unlock(db, row)
+    if (
+        data.get("refresh_token")
+        and data.get("expires", float("inf")) <= time.time() + 60
+    ):
+        from .oauth import refresh
+
+        return refresh(db, row)
     require(
         data.get("expires", time.time() + 3600) > time.time(),
         "Connection expired. Renew access.",

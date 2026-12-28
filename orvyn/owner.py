@@ -38,7 +38,7 @@ def state(db, n):
     n = n or next((c["id"] for c in chats if not c["archived"]), None)
     team = {}
     for slot in profiles.SLOTS:
-        p = profiles.snapshot(db, slot)
+        p = profiles.snapshot(db, slot, display=True)
         m = profiles.member(db, slot)
         p.pop("identity")
         p.update(
@@ -554,6 +554,7 @@ def server(port=0, pin=None):
                                         or session.expires <= time.monotonic()
                                     ),
                                     depth=d.get("depth", "Standard"),
+                                    evidence=d.get("evidence"),
                                 )
                             finally:
                                 session.busy.release()

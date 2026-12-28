@@ -105,6 +105,7 @@ def parse(raw):
             "version",
             "instructions",
             "requires",
+            "dependencies",
             "inputs",
             "outputs",
             "category",
@@ -132,22 +133,68 @@ def parse(raw):
             and all(label(v) for v in values),
             "Invalid capability list.",
         )
+    deps = spec.get("dependencies", [])
+    require(
+        type(deps) is list
+        and len(deps) <= 8
+        and all(isinstance(i, str) and re.fullmatch("[0-9a-f]{64}", i) for i in deps)
+        and len(set(deps)) == len(deps),
+        "Pin up to eight unique skill dependencies.",
+    )
     spec.setdefault("requires", [])
     return "skill", spec
 
 
 def skills(db):
+    from .packages import trusted
+
     available = {key(x): x for x in builtin()}
     for h, body, name, version in db.execute(
         "SELECT digest,body,name,version FROM cx_packages WHERE kind='skill'"
     ):
         try:
+            trusted(db, h)
             spec = json.loads(body, object_pairs_hook=unique_fields)
             if key(spec) == h and spec["id"] == name and spec["version"] == version:
                 available[h] = spec
-        except (ValueError, KeyError, TypeError, RecursionError, Problem):
+        except (
+            ValueError,
+            KeyError,
+            TypeError,
+            RecursionError,
+            Problem,
+            OSError,
+            AttributeError,
+        ):
             continue  # Quarantine damaged versions without blocking unrelated workers.
+    for _ in range(len(available)):
+        bad = [
+            h
+            for h, s in available.items()
+            if not set(s.get("dependencies", [])) <= available.keys()
+        ]
+        if not bad:
+            break
+        for h in bad:
+            del available[h]
     return available
+
+
+def dependencies(db, spec):
+    available = skills(db)
+    pending = list(spec.get("dependencies", []))
+    result = {}
+    while pending:
+        h = pending.pop()
+        if h in result:
+            continue
+        require(
+            h in available and len(result) < 3 and available[h]["id"] != spec["id"],
+            "Install and review dependencies first. At most three additional skills fit.",
+        )
+        result[h] = available[h]
+        pending.extend(available[h].get("dependencies", []))
+    return result
 
 
 def assigned(db, worker):
@@ -161,6 +208,10 @@ def assigned(db, worker):
         return []
     available = skills(db)
     require(all(i in available for i in ids), "Review unavailable skills.")
+    require(
+        all(set(available[i].get("dependencies", [])) <= set(ids) for i in ids),
+        "Restore required skill assignments.",
+    )
     return [available[i] for i in ids]
 
 
@@ -204,6 +255,20 @@ def assign(db, worker, h, remove=False):
     require(worker in profiles.SLOTS, "Unknown worker.")
     if remove:
         db.execute("DELETE FROM cx_assign WHERE worker=? AND digest=?", (worker, h))
+        remaining = [
+            r[0]
+            for r in db.execute(
+                "SELECT digest FROM cx_assign WHERE worker=?", (worker,)
+            )
+        ]
+        require(
+            all(
+                h not in s.get("dependencies", [])
+                for k, s in skills(db).items()
+                if k in remaining
+            ),
+            "Detach dependent skills first.",
+        )
         return
     available = skills(db)
     require(h in available, "Unknown skill.")
@@ -217,8 +282,17 @@ def assign(db, worker, h, remove=False):
         "DELETE FROM cx_assign WHERE worker=? AND digest IN (SELECT digest FROM cx_packages WHERE kind='skill' AND name=?)",
         (worker, spec["id"]),
     )
-    require(len(assigned(db, worker)) < 4, "Assign at most four skills per worker.")
+    assigned_now = [
+        r[0]
+        for r in db.execute("SELECT digest FROM cx_assign WHERE worker=?", (worker,))
+    ]
+    require(
+        len(assigned_now) < 4
+        and set(spec.get("dependencies", [])) <= set(assigned_now),
+        "Assign reviewed dependencies first. Four skills maximum.",
+    )
     db.execute("INSERT INTO cx_assign VALUES(?,?)", (worker, h))
+    assigned(db, worker)
 
 
 def template(db):
@@ -229,7 +303,10 @@ def template(db):
             {
                 "worker": w,
                 "effort": profiles.profile(db, w)["effort"],
-                "skills": [key(x) for x in assigned(db, w)],
+                "skills": sorted(
+                    [key(x) for x in assigned(db, w)],
+                    key=lambda h: len(dependencies(db, skills(db)[h])),
+                ),
             }
             for w in profiles.SLOTS
         ],

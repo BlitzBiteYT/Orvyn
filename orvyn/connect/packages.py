@@ -105,6 +105,7 @@ def stage(db, raw):
         "trust": trust or "Unverified local package",
         "manifest": spec,
         "changes": changes,
+        "dependencies": library.dependencies(db, spec) if kind == "skill" else {},
         "compatibility": "Data format 1",
         "executes_code": False,
     }
@@ -136,3 +137,90 @@ def version(db, pin):
     raw = operations.setting(db, "cx_signed_" + pin, row[0])
     require(stage(db, raw)["digest"] == pin, "Invalid rollback package.")
     return raw
+
+
+def trusted(db, pin):
+    """Validate the original signed manifest against the current keyring."""
+    raw = operations.setting(db, "cx_signed_" + pin)
+    if raw is None:
+        return
+    envelope = json.loads(raw, object_pairs_hook=unique_fields)
+    trust = verify(envelope)
+    kind, spec = library.parse(encode(envelope["manifest"]))
+    name = spec.get("id", spec["name"])
+    require(
+        library.key(spec) == pin
+        and operations.setting(db, "cx_signer_" + kind + "_" + name) == trust["key_id"],
+        "Package trust changed.",
+    )
+
+
+def catalog(db, source):
+    """An owner-selected static feed of signed packages. No install hooks."""
+    from . import adapters
+
+    require(adapters.enabled("CATALOG"), "Catalog refresh disabled.")
+    if source.startswith("https://"):
+        adapters.online(db)
+        payload = adapters.request(*adapters.endpoint(source))
+    else:
+        path = Path(source)
+        require(
+            path.is_file() and not path.is_symlink() and path.stat().st_size <= 524288,
+            "Choose a local catalog up to 512 KiB.",
+        )
+        payload = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    require(
+        type(payload) is list and len(payload) <= 100,
+        "Use an array of at most 100 signed releases.",
+    )
+    entries = {}
+    for entry in payload:
+        raw = encode(entry)
+        require(len(raw.encode()) <= 16384, "Package exceeds 16 KiB.")
+        trust = verify(entry)
+        kind, spec = library.parse(encode(entry["manifest"]))
+        ident = spec.get("id", spec["name"])
+        pin = library.key(spec)
+        require(
+            pin not in entries
+            and not any(
+                (x["name"], x["version"], x["kind"]) == (ident, spec["version"], kind)
+                for x in entries.values()
+            ),
+            "Conflicting catalog entries.",
+        )
+        entries[pin] = {
+            **trust,
+            "name": ident,
+            "kind": kind,
+            "version": spec["version"],
+            "digest": pin,
+            "raw": raw,
+            "dependencies": spec.get("dependencies", []),
+        }
+    return list(entries.values())
+
+
+def listings(db):
+    for item in operations.setting(db, "cx_catalog", []):
+        try:
+            entry = json.loads(item["raw"], object_pairs_hook=unique_fields)
+            trust = verify(entry)
+            kind, spec = library.parse(encode(entry["manifest"]))
+            pin = library.key(spec)
+            require(
+                pin == item["digest"] and trust["key_id"] == item["key_id"],
+                "Invalid listing.",
+            )
+            yield {
+                **trust,
+                "raw": item["raw"],
+                "kind": kind,
+                "name": spec.get("id", spec["name"]),
+                "version": spec["version"],
+                "digest": pin,
+                "dependencies": spec.get("dependencies", []),
+            }
+        except (ValueError, Problem, OSError, TypeError, KeyError):
+            continue

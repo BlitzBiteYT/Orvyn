@@ -41,6 +41,7 @@ def authorize(provider, client, port):
         "code_challenge_method": "S256",
     }
     if not github:
+        params["access_type"] = "offline"
         params["scope"] = "https://www.googleapis.com/auth/drive.readonly"
     result = []
 
@@ -107,7 +108,100 @@ def authorize(provider, client, port):
         form=True,
     )
     require(data.get("access_token"), "Consent failed. Check your app registration.")
-    value = {"token": data["access_token"]}
+    granted = data.get("scope", "")
+    if not github:
+        require(
+            set(granted.split()) == {params["scope"]},
+            "Expected only the requested Drive read scope.",
+        )
+    value = {"token": data["access_token"], "scope": granted}
+    if data.get("refresh_token"):
+        value.update(
+            client_id=client, client_secret=secret, refresh_token=data["refresh_token"]
+        )
     if "expires_in" in data:
         value["expires"] = time.time() + int(data["expires_in"])
     return value
+
+
+def refresh(db, row):
+    """Serialize rotating refresh tokens across processes without holding a DB writer."""
+    import fcntl
+    import os
+
+    from ..store import config, home, write
+    from . import adapters, service
+
+    lease = config(db)["lease"]
+    version = row["version"]
+    lock = home() / ("refresh-" + hashlib.sha256(version.encode()).hexdigest())
+    with os.fdopen(
+        os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+b"
+    ) as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        adapters.online(db)
+        service.guard(db)
+        current = service.connection(db, row["alias"])
+        require(current["version"] == version, "Connection changed.")
+        old = adapters.unlock(db, current)
+        if old["expires"] > time.time() + 60:
+            return old["token"]
+        provider = row["provider"]
+        require(
+            provider in ("github", "drive") and old.get("refresh_token"),
+            "Sign in again.",
+        )
+        github = provider == "github"
+        payload = {
+            k: old[k]
+            for k in ("client_id", "client_secret", "refresh_token")
+            if old.get(k)
+        }
+        payload["grant_type"] = "refresh_token"
+        result = request(
+            "github.com" if github else "oauth2.googleapis.com",
+            "/login/oauth/access_token" if github else "/token",
+            payload=payload,
+            form=True,
+        )
+        scope = result.get("scope", old.get("scope", ""))
+        require(
+            set(scope.replace(",", " ").split())
+            == set(old.get("scope", "").replace(",", " ").split()),
+            "OAuth permissions changed. Sign in again.",
+        )
+        new = dict(
+            old,
+            token=result["access_token"],
+            expires=time.time() + int(result["expires_in"]),
+            refresh_token=result.get("refresh_token", old["refresh_token"]),
+        )
+        require(
+            new["expires"] > time.time() + 60
+            and adapters.identify(provider, row["resource"], new["token"])
+            == row["identity"],
+            "Account changed. Sign in again.",
+        )
+        ref = adapters.seal(db, current, new)
+        try:
+            with write(db, lease=lease):
+                service.guard(db)
+                require(
+                    db.execute(
+                        "UPDATE cx_accounts SET credential=?,verified=? WHERE alias=? AND version=? AND credential=?",
+                        (
+                            ref,
+                            service.now(),
+                            row["alias"],
+                            version,
+                            current["credential"],
+                        ),
+                    ).rowcount,
+                    "Connection revoked.",
+                )
+                service.log(db, "refreshed", row["alias"])
+        except BaseException:
+            adapters.forget(ref)
+            raise
+        adapters.forget(current["credential"])
+        return new["token"]

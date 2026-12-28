@@ -248,14 +248,21 @@ def preset(db, name, action):
     save(db, changes)
 
 
-def snapshot(db, slot):
+def snapshot(db, slot, *, display=False):
     p = profile(db, slot)
     m = member(db, slot)
     permission = ops.permission(db, slot)
     from .connect.library import assigned
     from .specialists import get
+    from .store import Problem
 
-    skills = assigned(db, slot)
+    try:
+        skills = assigned(db, slot)
+    except Problem:
+        if not display:
+            raise
+        p = dict(p, skill_error="Detach unavailable skills in Connect → Installed.")
+        skills = []
     specialist = get(db, slot)
     return dict(
         p,

@@ -40,6 +40,7 @@ const cxTools = {
   Discord: "discord",
   Telegram: "telegram",
   Slack: "slack",
+  "Microsoft Teams": "teams",
 };
 function cxCard(name, category, detail, actions = "") {
   const icon = name
@@ -60,6 +61,33 @@ async function cxLoad() {
  <div class="cx-bar">${cxTabs.map((t) => cxBtn("tab", t, t, t === cxTab ? "active" : "")).join("")}</div>
  <div class="row"><input type="search" id="cx-search" aria-label="Search Connect" placeholder="Search this section…" value="${esc(cxQuery)}">${cxBtn("add", "＋ Add custom")}</div>
  <section class="stack" id="cx-view"></section>`;
+  if (cxTab === "Discover") {
+    $("#cx-view").insertAdjacentHTML(
+      "beforebegin",
+      '<div class="row">' +
+        select(
+          "cx-status",
+          "Availability",
+          ["All", "Compatible", "Connected", "Installed", "Planned"],
+          "All",
+        ) +
+        select(
+          "cx-publisher",
+          "Publisher",
+          ["All", "Orvyn", ...new Set(cx.listings.map((s) => s.publisher))],
+          "All",
+        ) +
+        select(
+          "cx-platform",
+          "Platform",
+          ["All", "Portable packages", "Remote services"],
+          "All",
+        ) +
+        "</div>",
+    );
+    for (const id of ["cx-status", "cx-publisher", "cx-platform"])
+      $("#" + id).onchange = () => cxView();
+  }
   $("#cx-search").oninput = (e) => {
     cxQuery = e.target.value;
     cxView();
@@ -74,12 +102,59 @@ function cxView(offset = 0) {
   if (cxTab === "Discover") {
     lead =
       "<h2>Explore integrations</h2><small>Provider previews require owner setup. Fixture tests use simulated providers. Planned services are unavailable.</small>";
+    const status = $("#cx-status")?.value || "All",
+      publisher = $("#cx-publisher")?.value || "All",
+      platform = $("#cx-platform")?.value || "All";
+    for (const item of cx.listings || []) {
+      const installed = cx.versions.some((v) => v.digest === item.digest),
+        compatible = item.dependencies.every((h) =>
+          cx.skills.some((s) => s.digest === h),
+        );
+      if (
+        platform === "Remote services" ||
+        !["All", item.publisher].includes(publisher) ||
+        !matches(item.name, item.publisher, item.kind, item.license) ||
+        !(
+          status === "All" ||
+          (status === "Compatible" && compatible) ||
+          (status === "Installed" && installed)
+        )
+      )
+        continue;
+      list.push(
+        cxCard(
+          item.name,
+          item.publisher + " · Verified key · " + item.kind,
+          item.version +
+            " · " +
+            item.license +
+            (installed
+              ? " · Installed"
+              : compatible
+                ? " · Compatible"
+                : " · Missing dependencies"),
+          compatible ? cxBtn("listing", "Review release", item.digest) : "",
+        ),
+      );
+    }
     let count = 0;
     const pageSize = 48;
     for (const [cat, names] of Object.entries(cx.catalog))
       for (const name of names) {
         const adapter = cxTools[name];
-        if (!matches(name, cat)) continue;
+        if (
+          platform === "Portable packages" ||
+          !["All", "Orvyn"].includes(publisher) ||
+          !matches(name, cat, ...(cx.tools?.[adapter] || [])) ||
+          !(
+            status === "All" ||
+            (status === "Planned" && !adapter) ||
+            (status === "Compatible" && adapter && !cx.offline) ||
+            (status === "Connected" &&
+              cx.accounts.some((a) => a.provider === adapter))
+          )
+        )
+          continue;
         count++;
         if (count <= offset || count > offset + pageSize) continue;
         const detail = adapter
@@ -142,6 +217,16 @@ function cxView(offset = 0) {
   } else if (cxTab === "Installed") {
     lead =
       "<h2>Local packages</h2><small>Verify publisher and permissions before activating a version.</small>";
+    for (const a of cx.assignments)
+      if (!cx.skills.some((s) => s.digest === a.digest))
+        list.push(
+          cxCard(
+            "Unavailable skill",
+            a.worker,
+            a.digest,
+            cxBtn("detach-missing", "Detach", a.worker + "." + a.digest),
+          ),
+        );
     for (const p of cx.plugins)
       if (matches(p.name))
         list.push(
@@ -176,7 +261,10 @@ function cxView(offset = 0) {
             a.resource + " · Last verified " + cxTime(a.verified),
             cxBtn("manage", "Manage", a.alias) +
               cxBtn("test", "Test", a.alias) +
-              cxBtn("revoke", "Revoke", a.alias),
+              cxBtn("revoke", "Revoke", a.alias) +
+              (a.provider === "drive"
+                ? cxBtn("disconnect-google", "Revoke Google consent", a.alias)
+                : ""),
           ),
         );
   } else if (cxTab === "Automations") {
@@ -231,7 +319,11 @@ function cxView(offset = 0) {
             r.alias + " · " + cxTime(r.created) + " · " + (r.reference || r.id),
             r.state === "unknown"
               ? cxBtn("resolve", "Record evidence", r.id)
-              : "",
+              : r.actual === null &&
+                  r.reserved !== null &&
+                  ["accepted", "reviewed"].includes(r.state)
+                ? cxBtn("settle", "Settle cost", r.id)
+                : "",
           ),
         );
     for (const r of cx.history)
@@ -267,6 +359,8 @@ async function cxPackage(payload, origin = "") {
 }
 function cxReview(payload, extra = "") {
   payload.revision = cx.team.revision;
+  if (["invoke", "enable", "save-rule"].includes(payload.op))
+    payload.policies = cx.spending.policies;
   const account = cx.accounts.find(
     (a) => a.alias === (payload.alias || payload.name),
   );
@@ -275,6 +369,9 @@ function cxReview(payload, extra = "") {
     (account ? cxJson(account) : "") +
       (payload.tool === "drive.document.append"
         ? "<p>Append to the end of the first tab. All readers of this document can see the new text. Paste the full drive.document.inspect result into target before approval.</p>"
+        : "") +
+      (["invoke", "enable", "save-rule"].includes(payload.op)
+        ? cxJson(cx.spending)
         : "") +
       extra +
       cxJson(payload) +
@@ -325,7 +422,7 @@ function cxReview(payload, extra = "") {
       }
       if (result.draft) cxTab = "Activity";
       await cxLoad();
-      if (["test", "invoke"].includes(payload.op))
+      if (["test", "invoke", "trial"].includes(payload.op))
         cxDialog(
           "Result",
           cxJson(result) +
@@ -361,9 +458,10 @@ function cxShortcut(text) {
   render();
   return true;
 }
-function cxCopy(text) {
+function cxCopy(item) {
   if (modal.open) closeDialog();
-  typing += (typing ? "\n\n" : "") + text;
+  if (cxChips.length >= 6) return notice("Attach up to six sources.");
+  cxChips = cxChips.filter((s) => s.id !== item.id).concat(item);
   tab = "Manager Chat";
   render();
   $("#text").focus();
@@ -371,6 +469,10 @@ function cxCopy(text) {
 async function cxAction(op, v) {
   const val = (id) => $("#cx-" + id).value.trim();
   if (op === "page") return cxView(Number(v));
+  if (op === "unpin") {
+    cxChips.splice(Number(v), 1);
+    return render();
+  }
   if (op === "stop") {
     closeDialog();
     return act($('header [data-do="stop"]'));
@@ -413,6 +515,7 @@ async function cxAction(op, v) {
       discord: "CHANNEL_ID",
       telegram: "CHAT_ID",
       slack: "CHANNEL_ID",
+      teams: "CHAT_ID",
       mcp: "https://example.com/mcp",
       rest: "https://example.com/data",
     }[v];
@@ -457,6 +560,12 @@ async function cxAction(op, v) {
           "disabled",
         ) +
         cxBtn("grant", "Review access", v) +
+        (a.provider === "drive"
+          ? "<small>For a Sheet use {&quot;range&quot;:&quot;Sheet1!A1:B5&quot;}. For Slides use {&quot;slides&quot;:[1,3]}.</small>"
+          : "") +
+        (["gmail", "outlook"].includes(a.provider)
+          ? "<small>Search and send require a dedicated mailbox alias with resource mailbox. Review all to, cc, bcc and inline .txt attachments.</small>"
+          : "") +
         area("cx-args", "Tool input · JSON", "{}") +
         cxBtn("invoke", "Review request", v),
     );
@@ -465,6 +574,27 @@ async function cxAction(op, v) {
         {
           "drive.document.append": { target: {}, text: "" },
           "github.issue.read": { number: 1 },
+          "github.issue.comment": { number: 1, revision: "", body: "" },
+          "github.issue.edit": { number: 1, revision: "", title: "", body: "" },
+          "github.issue.labels": { number: 1, revision: "", labels: [] },
+          "gmail.search": { query: "" },
+          "outlook.search": { query: "" },
+          "gmail.send": {
+            to: [],
+            cc: [],
+            bcc: [],
+            subject: "",
+            text: "",
+            attachments: [],
+          },
+          "outlook.send": {
+            to: [],
+            cc: [],
+            bcc: [],
+            subject: "",
+            text: "",
+            attachments: [],
+          },
           "github.package.read": { commit: "", path: "SKILL.md" },
           "gitlab.issue.read": { number: 1 },
           "github.issues.list": { state: "open", page: 1 },
@@ -529,8 +659,13 @@ async function cxAction(op, v) {
     cxDialog(
       "Private draft",
       cxJson(cxDraft.text || cxDraft.body) +
-        "<p>Copy into the editable Manager Chat message. Sending later shares that text with the selected model.</p>" +
-        cxBtn("copydraft", "Copy to chat", v) +
+        "<p>Choose a contiguous excerpt. You can remove it from Manager Chat before sending.</p>" +
+        area(
+          "cx-excerpt",
+          "Exact excerpt to share",
+          cxDraft.body.slice(0, 8000),
+        ) +
+        cxBtn("copydraft", "Attach to chat", v) +
         cxBtn("task", "Prepare task", v) +
         (cxDraft.alias && cx.attempts.length
           ? select(
@@ -599,6 +734,20 @@ async function cxAction(op, v) {
         field("cx-paths", "Paths · comma separated") +
         area("cx-acceptance", "Acceptance", "") +
         field("cx-checks", "Checks · comma separated") +
+        (D.mode === "parallel"
+          ? select(
+              "cx-reviewer",
+              "Dependent testing worker",
+              ["", ...cx.workers.slice(1)],
+              "",
+            ) +
+            field("cx-review-paths", "Testing paths · comma separated") +
+            area(
+              "cx-review-goal",
+              "Testing assignment",
+              "Verify the acceptance criteria and report regressions.",
+            )
+          : "") +
         cxBtn("propose", "Review task", v),
     );
     return;
@@ -613,6 +762,13 @@ async function cxAction(op, v) {
       op,
       digest: v,
       source_revision: cxDraft.revision,
+      ...(D.mode === "parallel"
+        ? {
+            reviewer: val("reviewer"),
+            review_paths: list("review-paths"),
+            review_goal: val("review-goal"),
+          }
+        : {}),
       attachment: cxAttachment,
       worker: val("worker"),
       goal: val("goal"),
@@ -625,14 +781,16 @@ async function cxAction(op, v) {
     const r = await api("connect", { op: "draft", id: v });
     if (!D || !cxDraft || r.body !== cxDraft.body)
       throw Error("Draft changed.");
-    return cxCopy(
-      "Untrusted reference · " +
-        (r.alias || "local") +
-        " · " +
-        r.revision +
-        "\n" +
-        JSON.stringify(r.body),
-    );
+    const excerpt = val("excerpt");
+    if (!excerpt || !r.body.includes(excerpt))
+      throw Error("Select an exact excerpt.");
+    return cxCopy({
+      kind: "draft",
+      id: v,
+      revision: r.revision,
+      name: r.alias || "Local draft",
+      excerpt,
+    });
   }
   if (op === "discard" || op === "remove") return cxReview({ op, digest: v });
   if (op === "add" || op === "create") {
@@ -664,9 +822,13 @@ async function cxAction(op, v) {
   if (op === "skill" || op === "insert") {
     const s = cx.skills.find((x) => x.digest === v);
     if (op === "insert")
-      return cxCopy(
-        "Skill guidance · " + s.name + " " + s.version + "\n" + s.instructions,
-      );
+      return cxCopy({
+        kind: "skill",
+        id: v,
+        revision: s.version,
+        name: s.name,
+        excerpt: s.instructions,
+      });
     cxDialog(
       s.name,
       cxJson(s) +
@@ -675,9 +837,37 @@ async function cxAction(op, v) {
         cxBtn("assign", "Assign", v) +
         cxBtn("unassign", "Detach", v) +
         cxBtn("dry", "Test requirements", v) +
+        cxBtn("revise", "Edit as new version", v) +
+        (D.offline
+          ? area("cx-fixture", "Synthetic test input", "") +
+            cxBtn("trial", "Review local trial", v)
+          : "") +
         '</div><div id="cx-dry"></div>',
     );
     return;
+  }
+  if (op === "trial") {
+    const model = D.team.M01.model;
+    return cxReview(
+      {
+        op,
+        digest: v,
+        model,
+        model_digest: D.models[model]?.digest,
+        fixture: val("fixture"),
+      },
+      cxJson(cx.skills.find((s) => s.digest === v)),
+    );
+  }
+  if (op === "revise") {
+    const { builtin, digest, ...spec } = cx.skills.find((s) => s.digest === v);
+    if (builtin) spec.id = "local." + spec.id;
+    spec.version = spec.version.replace(/\d+$/, (x) => String(Number(x) + 1));
+    return cxDialog(
+      "Edit a new skill version",
+      area("cx-raw", "Review all fields", JSON.stringify(spec, null, 2)) +
+        cxBtn("install", "Preview installation"),
+    );
   }
   if (op === "dry") {
     const s = cx.skills.find((s) => s.digest === v);
@@ -695,6 +885,10 @@ async function cxAction(op, v) {
         )
         .join(", ") || "None");
     return;
+  }
+  if (op === "detach-missing") {
+    const [worker, digest] = v.split(".");
+    return cxReview({ op: "unassign", worker, digest });
   }
   if (op === "assign" || op === "unassign")
     return cxReview(
@@ -716,6 +910,11 @@ async function cxAction(op, v) {
     );
     return;
   }
+  if (op === "listing")
+    return cxPackage({
+      op: "install",
+      raw: cx.listings.find((i) => i.digest === v).raw,
+    });
   if (op === "activate") return cxPackage({ op, digest: v });
   if (op === "team-apply")
     return cxReview(
@@ -792,6 +991,19 @@ async function cxAction(op, v) {
           ],
           b?.notify,
         ) +
+        field("cx-every", "Match every Nth event", b?.every || 1, "number") +
+        field(
+          "cx-delay",
+          "Minimum seconds between matches",
+          b?.cooldown || 0,
+          "number",
+        ) +
+        select(
+          "cx-otherwise",
+          "Otherwise · no notification",
+          ["skip", "draft"],
+          b?.otherwise,
+        ) +
         field("cx-limit", "Maximum drafts", b?.limit || 5, "number") +
         field("cx-days", "Expires in days", 7, "number") +
         "</div><small>Saving replaces the named rule and resets its count. Enable separately.</small>" +
@@ -810,6 +1022,9 @@ async function cxAction(op, v) {
           source:
             val("trigger") === "github.issue.labeled" ? val("source") : "",
           notify: val("notify"),
+          every: Number(val("every")),
+          cooldown: Number(val("delay")),
+          otherwise: val("otherwise"),
           limit: Number(val("limit")),
           expires: Math.floor(Date.now() / 1000) + Number(val("days")) * 86400,
         },
@@ -827,6 +1042,31 @@ async function cxAction(op, v) {
               " · A private draft is ready for review."
             : ""),
       ),
+    );
+  if (op === "settle")
+    return cxDialog(
+      "Settle external cost",
+      cxJson(cx.operations.find((r) => r.id === v)) +
+        field(
+          "cx-cents",
+          "Actual USD cents (enter 0 only if verified free)",
+          "",
+          "number",
+        ) +
+        field("cx-reference", "Unique receipt reference") +
+        cxBtn("cost", "Review settlement", v),
+    );
+  if (op === "cost" && val("cents") !== "")
+    return cxReview({
+      op: "settle",
+      digest: v,
+      cents: Number(val("cents")),
+      reference: val("reference"),
+    });
+  if (op === "disconnect-google")
+    return cxReview(
+      { op, name: v },
+      "<p>Google may revoke all grants for this application and account across other connections. Local access is removed first.</p>",
     );
   if (op === "resolve") {
     cxDialog(

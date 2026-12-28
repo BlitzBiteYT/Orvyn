@@ -4,6 +4,7 @@ const $ = (s) => document.querySelector(s),
   app = $("#app"),
   modal = $("dialog"),
   toast = $("output");
+let cxChips = [];
 let token = location.hash.slice(1),
   csrf = "",
   pin = false,
@@ -214,7 +215,7 @@ function chat() {
  ${controls(p)}<div class="between"><small>Settings follow this conversation.</small>${btn("defaults", "Set as default", "", "bare")}</div></div>
  <div id="thread">${D.messages.map((m) => `<div class="msg ${m.role === "You" ? "mine" : ""}"><div class="row"><strong>${esc(m.role)}</strong><small>${esc(m.metadata.model ? describe(m.metadata) : m.metadata.mode)} ${m.metadata.verified ? " · model verified" : ""}</small>${btn("copy", "Copy", m.id, "bare")}${m.role === "You" ? btn("edit", "Edit", m.id, "bare") : ""}</div>${(m.metadata.sources || []).map((f) => tag(f.name + " · " + f.kind + " · " + f.digest.slice(0, 12))).join("")}${markdown(messageText(m))}</div>`).join("") || `<div class="stack">${avatar("M01", true)}<h2>What should we build?</h2><p class="muted">Talk through the work, draft a plan, or review a proposal. Only you can approve assignments.</p></div>`}</div>
  ${plan ? `<div class="between task"><div><small>PLAN #${plan.id} · ${plan.state.toUpperCase()}</small><h3>${esc(plan.body.objective)}</h3></div>${btn("plan", "Review plan →", plan.id, "primary")}</div>` : ""}
- <div class="panel composer"><div class="row">${selected.map((k) => btn("remove", "× " + D.files.find((f) => f.id === k)?.name, k)).join("")}</div><textarea id="text" placeholder="Message Atlas…  Drop files or paste an image" aria-label="Message">${esc(typing)}</textarea>
+ <div class="panel composer"><div class="row">${cxChips.map((s,i)=>btn("cx-unpin","× "+s.name+" · "+s.revision,i)).join("")}${selected.map((k) => btn("remove", "× " + D.files.find((f) => f.id === k)?.name, k)).join("")}</div><textarea id="text" placeholder="Message Atlas…  Drop files or paste an image" aria-label="Message">${esc(typing)}</textarea>
  <div class="between"><div class="row">${btn("upload", "＋ Attach")}${btn("cx-open", "＋ Tools")}<select aria-label="Mode" id="mode">${["Chat", "Plan", "Review", "Brainstorm", "Research"].map((t) => `<option ${t === mode ? "selected" : ""}>${t}</option>`).join("")}</select><select aria-label="Planning depth" id="depth">${["Quick", "Standard", "Detailed"].map((t) => `<option ${t === depth ? "selected" : ""}>${t}</option>`).join("")}</select>${btn("template", "Template", "", "bare")}<small>500 MB / file</small></div><div class="row">${D.messages.length ? btn("redo", "Regenerate", "", "bare") : ""}${btn("ask", "Send ↑", "", "primary")}</div></div></div>
  </article></div>`;
 }
@@ -494,6 +495,8 @@ async function submitTurn() {
 async function ask() {
   if (!typing.trim()) return notice("Enter a message.");
   if (cxShortcut(typing.trim())) return;
+  const evidence=cxChips.map(({id,kind,revision,excerpt})=>({id,kind,revision,excerpt}));
+  if(evidence.length && !confirm("Share these exact excerpts with Atlas via "+(D.offline?"local Ollama":"Codex")+" · "+modelValues().model+"?\nThey enter this conversation and may influence proposed worker tasks. Estimated excerpt tokens ≈ "+Math.ceil(JSON.stringify(evidence).length/4)+". Provider cost unknown.\n"+JSON.stringify(cxChips,null,2)))return;
   if (
     selected.length &&
     !D.offline &&
@@ -534,7 +537,7 @@ async function ask() {
   try {
     const r = await api(
       "ask",
-      { id: D.chat, text: typing, mode, depth, files: selected, consent: true },
+      { id: D.chat, text: typing, mode, depth, files: selected, consent: true, evidence },
       {},
       (part) => {
         $("#delta").textContent += part;
@@ -542,6 +545,7 @@ async function ask() {
       },
     );
     typing = "";
+    cxChips = [];
     previewDraft = null;
     selected = [];
     if (r.notice) notice(r.notice);
@@ -610,6 +614,7 @@ async function act(el) {
     if (modal.open) closeDialog();
     modal.replaceChildren();
     typing = "";
+    cxChips = [];
     previewDraft = null;
     selected = [];
     app.textContent = "Signed out. Restart orvyn workspace to reconnect.";
@@ -723,6 +728,7 @@ async function act(el) {
   if (a === "new" || a === "chat") {
     selected = [];
     typing = "";
+    cxChips = [];
     previewDraft = null;
     if (a === "new") archived = false;
     return reload(id || (await api("conversation")));
@@ -735,6 +741,7 @@ async function act(el) {
   if (a === "archive") {
     selected = [];
     typing = "";
+    cxChips = [];
     previewDraft = null;
     await api("conversation", { id: D.chat, archived: !active().archived });
     return reload(null);
@@ -754,6 +761,7 @@ async function act(el) {
       ? D.messages.find((m) => m.id === id)
       : D.messages.findLast((m) => m.role === "You");
     if (!msg) return;
+    cxChips=[];
     typing = msg.body;
     selected = (msg.metadata.files || []).filter((k) =>
       D.files.some((f) => f.id === k),

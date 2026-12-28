@@ -25,6 +25,9 @@ def options(add):
         sub.add_parser("list")
         if ns == "connect":
             sub.add_parser("keygen")
+            feed = sub.add_parser("catalog")
+            feed.add_argument("source")
+            feed.add_argument("--approve")
             p = sub.add_parser("renew")
             p.add_argument("alias")
             p.add_argument("--webhook-secret", action="store_true")
@@ -81,6 +84,10 @@ def options(add):
             p.add_argument("--preview", action="store_true")
             p.add_argument("--approve")
         if ns == "mcp":
+            local = sub.add_parser("local")
+            local.add_argument("alias")
+            local.add_argument("file", type=Path)
+            local.add_argument("--approve")
             p = sub.add_parser("inspect")
             p.add_argument("alias")
             p.add_argument("--project", choices=["current"], default="current")
@@ -110,6 +117,57 @@ def execute(db, a):
     ns, action = a.command, a.action
     project = cx.team(db)
     rev = project["revision"]
+    if action == "catalog":
+        from .. import operations
+        from ..store import write
+
+        cx.guard(db)
+        lease = cx.config(db)["lease"]
+        items = packages.catalog(db, a.source)
+        review = {
+            "source": a.source,
+            "packages": items,
+            "team": project,
+            "lease": lib.key(lease),
+        }
+        window = int(time.time() // 120)
+        if not a.approve:
+            return dict(review, approval=lib.key([review, window]))
+        require(
+            a.approve in [lib.key([review, i]) for i in (window, window - 1)],
+            "Catalog changed or expired.",
+        )
+        with write(db, lease=lease):
+            cx.guard(db)
+            require(cx.team(db) == project, "Stale catalog review.")
+            operations.save(db, "cx_catalog", items)
+            cx.changed(db, "catalog", str(len(items)))
+        return {"listed": len(items), "installed": 0}
+    if action == "local":
+        from .stdio import pin
+
+        require(not a.file.is_symlink(), "Review a regular source file.")
+        source = read(a.file)
+        resource = pin(source)
+        record = {
+            "alias": lib.label(a.alias),
+            "source": source,
+            "resource": resource,
+            "team": project,
+            "lease": lib.key(cx.config(db)["lease"]),
+            "limits": "Linux isolation, no network, 8s, 256 MiB, 512 KiB output",
+        }
+        window = int(time.time() // 120)
+        if not a.approve:
+            return dict(record, approval=lib.key([record, window]))
+        require(
+            a.approve in [lib.key([record, i]) for i in (window, window - 1)],
+            "Expired or changed source.",
+        )
+        adapters.cipher(db)
+        return cx.register(
+            db, a.alias, "mcp", resource, {"token": source, "local": True}, rev
+        )
     if action == "list":
         state = cx.overview(db)
         if ns == "connect":
@@ -278,7 +336,7 @@ def execute(db, a):
         preview = packages.stage(db, raw)
         payload["review"] = lib.key(preview)
     alias = payload.get("alias") or (
-        payload.get("name") if payload["op"] == "grant" else None
+        payload.get("name") if payload["op"] in ("grant", "disconnect-google") else None
     )
     if payload["op"] in ("enable", "save-rule"):
         alias = preview.get("rule", payload.get("body", {})).get("notify")
@@ -289,6 +347,9 @@ def execute(db, a):
             resource=row["resource"],
             identity=row["identity"][:12],
         )
+    if payload["op"] in ("invoke", "enable", "save-rule"):
+        preview["spending"] = cx.billing.estimate(db)
+        payload["policies"] = preview["spending"]["policies"]
     payload["revision"] = rev
     record = {
         "request": payload,
