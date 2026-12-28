@@ -219,6 +219,18 @@ def online(db):
 
 @contextmanager
 def write(db, *, admin=False, recover=False, lease=None):
+    if "ORVYN_TEAM_INDEX" in os.environ:
+        from .connect.teams import serial
+
+        with serial(), _transaction(db, admin, recover, lease):
+            yield
+    else:
+        with _transaction(db, admin, recover, lease):
+            yield
+
+
+@contextmanager
+def _transaction(db, admin, recover, lease):
     db.execute("BEGIN IMMEDIATE")
     try:
         from .access import validate_device, verify_workspace

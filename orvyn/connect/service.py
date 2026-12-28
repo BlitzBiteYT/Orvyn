@@ -293,6 +293,13 @@ def authorize(db, p):
         _, level = grant(db, p["alias"], w, tool)
         if tool in remote.outbound.MAIL or tool in ("gmail.search", "outlook.search"):
             require(row["resource"] == "mailbox", "Select a dedicated mailbox alias.")
+        if tool == "drive.text.create":
+            require(
+                grant(db, p["alias"], w, "drive.folder.inspect")[1] in ("read", "ask"),
+                "Grant folder inspection first.",
+            )
+        if tool == "github.pull.verify":
+            require(w == "M01", "Only the manager can reconcile drafts.")
         if tool == "github.pull.create":
             require(
                 grant(db, p["alias"], w, "github.compare.read")[1] in ("read", "ask"),
@@ -420,6 +427,11 @@ def invoke(db, p, check):
             == args["revision"],
             "Issue changed. Review the latest revision.",
         )
+    if tool == "drive.text.create":
+        require(
+            lib.key(remote.folder(row["resource"], t)) == lib.key(args["target"]),
+            "Folder changed. Review the destination again.",
+        )
     if tool == "drive.document.append":
         require(
             lib.key(remote.document(row["resource"], t)) == lib.key(args["target"]),
@@ -434,6 +446,9 @@ def invoke(db, p, check):
             return {"verified": alias}
         if tool == "github.pull.create":
             reviewed()
+            from .teams import usage
+
+            usage(db, publication=op)
         if writing:
             require(
                 not db.execute(
@@ -499,6 +514,17 @@ def invoke(db, p, check):
     with write(db):
         check()
         authorize(db, p)
+        if tool == "github.pull.verify":
+            require(
+                w == "M01"
+                and db.execute(
+                    "UPDATE cx_ops SET state='accepted',reference=? WHERE state='unknown' AND alias=? AND id=? AND tool='github.pull.create'",
+                    (str(result["number"]), alias, result["id"]),
+                ).rowcount,
+                "No matching unresolved draft.",
+            )
+            billing.outcome(db, result["id"], "accepted")
+            log(db, "verified-publication", result["id"])
         if tool == "github.compare.read" and w == "M01":
             result["comparison"] = lib.key(result)
             operations.save(
@@ -604,7 +630,51 @@ def source_grant(db, b):
         )
 
 
+def advance(body, clock, stamp):
+    clock["seen"] += 1
+    matched = clock["seen"] % body.get("every", 1) == 0 and stamp - clock[
+        "last"
+    ] >= body.get("cooldown", 0)
+    if matched:
+        clock["last"] = stamp
+    return matched
+
+
+def simulate(db, body):
+    rule(body)
+    require(body["skill"] in lib.skills(db), "Missing skill.")
+    clock = {"seen": 0, "last": 0}
+    trace = []
+    stamp = now()
+    used = 0
+    for i in range(min(200, body.get("every", 1) * 2 + 1)):
+        if used >= body["limit"] or stamp + i >= body["expires"]:
+            break
+        match = advance(body, clock, stamp + i)
+        action = "draft" if match else body.get("otherwise", "skip")
+        used += int(action == "draft")
+        trace.append(
+            {
+                "second": i,
+                "action": action,
+                "would_notify": bool(match and body.get("notify")),
+            }
+        )
+    return {
+        "output": "local draft" if used else "skip",
+        "drafts": used,
+        "trace": trace,
+        "external_requests": 0,
+    }
+
+
 def trigger(db, action, source, *, alias=None, number=None):
+    from .teams import running
+
+    try:
+        running(db)
+    except store.Problem:
+        return
     if (
         not remote.enabled("RULES")
         or config(db)["recovery"]
@@ -632,12 +702,7 @@ def trigger(db, action, source, *, alias=None, number=None):
             continue
         counter = "cx_rule_counter_" + r["name"]
         clock = operations.setting(db, counter, {"seen": 0, "last": 0})
-        clock["seen"] += 1
-        matched = clock["seen"] % b.get("every", 1) == 0 and now() - clock[
-            "last"
-        ] >= b.get("cooldown", 0)
-        if matched:
-            clock["last"] = now()
+        matched = advance(b, clock, now())
         operations.save(db, counter, clock)
         if not matched and b.get("otherwise", "skip") == "skip":
             log(db, "condition-skipped", r["name"])
@@ -976,6 +1041,27 @@ def run(db, p, check=lambda: None):
             require(row and lib.key(json.loads(row[0])) == h, "Missing team draft.")
             body = json.loads(row[0])
             lib.validate_team(db, body)
+            for i, recipe in enumerate(body.get("recipes", [])):
+                alias = "recipe-" + h[:16] + "-" + str(i + 1)
+                require(
+                    db.execute("SELECT count(*) FROM cx_rules").fetchone()[0] < 50
+                    or db.execute(
+                        "SELECT 1 FROM cx_rules WHERE name=?", (alias,)
+                    ).fetchone(),
+                    "Too many automation recipes.",
+                )
+                draft_rule = rule(dict(recipe, expires=now() + 7 * 86400))
+                if db.execute(
+                    "INSERT OR IGNORE INTO cx_rules VALUES(?,?,0,0)",
+                    (alias, encode(draft_rule)),
+                ).rowcount:
+                    operations.save(
+                        db,
+                        "cx_rule_version_" + alias,
+                        lib.key(
+                            [draft_rule, team(db)["identity"], team(db)["revision"]]
+                        ),
+                    )
             for worker in body["workers"]:
                 w = worker["worker"]
                 profile = profiles.profile(db, w)
@@ -1182,6 +1268,8 @@ def evidence(db, items):
     require(
         type(items) is list and len(items) <= 6, "Attach at most six Connect sources."
     )
+    from ..dashboard import sensitive
+
     records = []
     for item in items:
         ident = item["id"]
@@ -1198,8 +1286,9 @@ def evidence(db, items):
             item["revision"] == revision
             and isinstance(excerpt, str)
             and 0 < len(excerpt) <= 8000
-            and excerpt in body,
-            "Source changed. Attach a current excerpt.",
+            and excerpt in body
+            and not sensitive(excerpt),
+            "Review the source and remove potential credentials.",
         )
         records.append(
             {

@@ -14,6 +14,18 @@ ISSUE = {"github.issue.comment", "github.issue.edit", "github.issue.labels"}
 
 
 def validate(tool, a):
+    if tool == "drive.text.create":
+        require(
+            set(a) == {"target", "name", "text"}
+            and type(a["target"]) is dict
+            and isinstance(a["name"], str)
+            and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}\.txt", a["name"])
+            and isinstance(a["text"], str)
+            and a["text"].strip()
+            and len(a["text"].encode()) <= 8000,
+            "Review the exact folder, .txt filename and inline text.",
+        )
+        return True
     if tool in MAIL:
         require(
             set(a) == {"to", "cc", "bcc", "subject", "text", "attachments"}

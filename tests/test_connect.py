@@ -88,6 +88,137 @@ class Connect(unittest.TestCase):
         self.change("team-apply", digest=draft)
         self.assertEqual(profiles.snapshot(self.db, "W01"), snap)
 
+    def test_portable_recipes_and_simulation(self):
+        pin = lib.key(lib.builtin()[0])
+        body = {
+            "trigger": "completed",
+            "limit": 3,
+            "every": 2,
+            "skill": pin,
+            "expires": cx.now() + 3600,
+        }
+        self.change("save-rule", name="private-rule", body=body)
+        self.change("enable", name="private-rule")
+        before = self.db.total_changes
+        self.assertEqual(cx.simulate(self.db, body)["drafts"], 2)
+        self.assertEqual(before, self.db.total_changes)
+        data = lib.project_template(self.db)
+        self.assertNotIn("private-rule", json.dumps(data))
+        with self.assertRaises(store.Problem):
+            self.change(
+                "team-import",
+                body=dict(data, recipes=[dict(data["recipes"][0], notify="other")]),
+            )
+        with patch.dict(os.environ, ORVYN_HOME=str(self.root / "other")):
+            self.db = self.new()
+            pin = self.change("team-import", body=data)["digest"]
+            self.assertFalse(cx.overview(self.db)["rules"])
+            self.change("team-apply", digest=pin)
+            recipe = cx.overview(self.db)["rules"][0]
+            self.assertFalse(recipe["enabled"])
+            self.assertNotIn("notify", recipe["body"])
+            self.assertFalse(cx.overview(self.db)["grants"])
+
+    def test_team_coordinator(self):
+        from orvyn import metering, operations
+        from orvyn.connect import teams
+
+        with patch.dict(os.environ, ORVYN_HOME=str(self.root / "second")):
+            other = self.new()
+        files = {
+            cx.team(db)["identity"]: db.execute("PRAGMA database_list").fetchone()[2]
+            for db in (self.db, other)
+        }
+        path = self.root / "index.json"
+        policy = {
+            "teams": {i: str(Path(f).parent) for i, f in files.items()},
+            "paused": False,
+            "limit_cents": 50,
+        }
+        path.write_text(json.dumps(policy))
+        path.chmod(0o600)
+        self.enter(patch.dict(os.environ, ORVYN_TEAM_INDEX=str(path)))
+        self.assertEqual(len(teams.usage(self.db)["teams"]), 2)
+        start = threading.Barrier(3)
+
+        def attempt(slot, file):
+            with closing(sqlite3.connect(file, isolation_level=None)) as db:
+                db.row_factory = sqlite3.Row
+                start.wait(timeout=10)
+                try:
+                    with store.write(db):
+                        metering.reserve(
+                            db, "race" + slot, slot, "fixture", "connect", maximum=50
+                        )
+                except store.Problem as e:
+                    self.assertIn("Aggregate", str(e))
+                    return 0
+                return 1
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(3) as pool:
+            paths = list(files.values())
+            futures = [
+                pool.submit(attempt, slot, paths[i % 2])
+                for i, slot in enumerate(("W01", "W02", "M01"))
+            ]
+            self.assertEqual(sum(f.result(timeout=20) for f in futures), 1)
+        self.assertEqual(teams.usage(other)["committed_cents"], 50)
+        other.execute(
+            "INSERT INTO cx_ops VALUES('draft','work','M01','github.pull.create','unknown',1,NULL)"
+        )
+        with store.write(self.db), self.assertRaises(store.Problem):
+            teams.usage(self.db, publication="other")
+        path.write_text(json.dumps(dict(policy, paused=True)))
+        for db in (self.db, other):
+            with self.assertRaises(store.Problem):
+                operations.check_stop(db)
+
+    def test_reconcile_draft(self):
+        self.account()
+        self.change(
+            "grant", name="work", worker="M01", tool="github.pull.verify", level="read"
+        )
+        args = {
+            "base": "main",
+            "base_sha": "a" * 40,
+            "head": "topic",
+            "head_sha": "b" * 40,
+            "title": "Draft",
+            "body": "Ready",
+        }
+        op = lib.key(["github", "studio/demo", "github.pull.create", args])
+        self.db.execute(
+            "INSERT INTO cx_ops VALUES(?,'work','M01','github.pull.create','unknown',1,NULL)",
+            (op,),
+        )
+        result = {"number": 12, "title": "Draft", "body": "wrong", "draft": True}
+        for k in ("base", "head"):
+            result[k] = {
+                "ref": args[k],
+                "sha": args[k + "_sha"],
+                "repo": {"full_name": "studio/demo"},
+            }
+
+        def verify():
+            return self.change(
+                "invoke",
+                alias="work",
+                tool="github.pull.verify",
+                worker="M01",
+                args={"number": 12},
+            )
+
+        with patch.object(adapters, "request", return_value=result):
+            with self.assertRaises(store.Problem):
+                verify()
+            result["body"] = "Ready"
+            self.assertEqual(verify()["id"], op)
+            self.assertEqual(
+                self.db.execute("SELECT state FROM cx_ops").fetchone()[0], "accepted"
+            )
+
     def test_team_stores(self):
         h = lib.key(lib.builtin()[0])
         self.change("assign", worker="W01", digest=h)
@@ -237,6 +368,62 @@ class Connect(unittest.TestCase):
                 self.change("invoke", **args)
             self.change("revoke", name="work")
 
+    def test_private_text_copy(self):
+        self.account("drive", "folder")
+        for tool, level in (
+            ("drive.folder.inspect", "read"),
+            ("drive.text.create", "ask"),
+        ):
+            self.change("grant", name="work", worker="M01", tool=tool, level=level)
+        info = {
+            "id": "folder",
+            "name": "Private",
+            "version": "1",
+            "ownedByMe": True,
+            "shared": False,
+            "mimeType": "application/vnd.google-apps.folder",
+            "capabilities": {"canAddChildren": True},
+        }
+        with (
+            patch.object(adapters, "drive_info", return_value=info),
+            patch.object(
+                adapters,
+                "request",
+                return_value={
+                    "id": "saved",
+                    "name": "copy.txt",
+                    "parents": ["folder"],
+                    "shared": False,
+                },
+            ) as upload,
+        ):
+            target = self.change(
+                "invoke",
+                alias="work",
+                worker="M01",
+                tool="drive.folder.inspect",
+                args={},
+            )
+
+            def create():
+                return self.change(
+                    "invoke",
+                    alias="work",
+                    worker="M01",
+                    tool="drive.text.create",
+                    args={"target": target, "name": "copy.txt", "text": "exact"},
+                )
+
+            info["shared"] = True
+            with self.assertRaises(store.Problem):
+                create()
+            upload.assert_not_called()
+            info["shared"] = False
+            self.assertEqual(create()["reference"], "saved")
+            self.assertIn(b"\r\nexact\r\n", upload.call_args.args[3])
+            create()
+            upload.assert_called_once()
+
     def test_document_append(self):
         self.account("drive", "doc")
         tool = "drive.document.append"
@@ -339,6 +526,36 @@ class Connect(unittest.TestCase):
         self.assertFalse(emit("first")["duplicate"])
         self.assertTrue(emit("first")["duplicate"])
         self.assertTrue(emit("new-id")["duplicate"])
+        from http.client import HTTPConnection
+
+        from orvyn.connect.webhook import receiver
+
+        with receiver(self.db, "work", 0) as server:
+
+            def send(key):
+                raw = json.dumps(payload).encode()
+                sig = "sha256=" + hmac.digest(key.encode(), raw, "sha256").hex()
+                with closing(HTTPConnection(*server.server_address, timeout=5)) as conn:
+                    conn.request(
+                        "POST",
+                        "/github",
+                        raw,
+                        {
+                            "X-GitHub-Event": "issues",
+                            "X-GitHub-Delivery": "repeat",
+                            "X-Hub-Signature-256": sig,
+                        },
+                    )
+                    return conn.getresponse().status
+
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(1) as pool:
+                for key, status in (("invalid", 400), (secret, 204)):
+                    future = pool.submit(send, key)
+                    server.timeout = 5
+                    server.handle_request()
+                    self.assertEqual(future.result(), status)
         payload["issue"]["updated_at"] = "2000-01-01T00:00:00Z"
         with self.assertRaises(store.Problem):
             emit("old")
@@ -525,6 +742,38 @@ class Connect(unittest.TestCase):
         self.assertEqual(cx.evidence(self.db, [item])[0]["excerpt"], item["excerpt"])
         with self.assertRaises(store.Problem):
             cx.evidence(self.db, [dict(item, excerpt="invented content")])
+
+    def test_loopback_picker(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from http.client import HTTPConnection
+        from queue import Queue
+        from urllib.parse import urlsplit
+
+        from orvyn.connect.picker import select
+
+        links = Queue()
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(select, [("<script>", "doc", "doc")], False, links.put)
+            url = urlsplit(links.get(timeout=5))
+
+            def fetch(path, origin=None):
+                with closing(HTTPConnection(url.netloc, timeout=5)) as conn:
+                    if origin:
+                        conn.request("POST", path, "choice=1", {"Origin": origin})
+                    else:
+                        conn.request("GET", path)
+                    response = conn.getresponse()
+                    return response.status, response.read()
+
+            denied = fetch("/")[0]
+            page = fetch(url.path)[1]
+            wrong = fetch(url.path, "https://example.org")[0]
+            approved = fetch(url.path, "http://" + url.netloc)[0]
+            self.assertEqual(
+                (denied, wrong, approved, result.result(timeout=5)),
+                (404, 400, 200, "1"),
+            )
+            self.assertIn(b"&lt;script&gt;", page)
 
     def test_resource_picker(self):
         from contextlib import redirect_stdout
@@ -867,6 +1116,13 @@ class Connect(unittest.TestCase):
             with self.assertRaises(store.Problem):
                 self.change("propose", **a)
             a["attachment"]["revision"] = "2"
+            db.execute("UPDATE hub SET mode='parallel'")
+            operations.save(
+                db, "model_W04", dict(profiles.profile(db, "W04"), model="fixture")
+            )
+            a.update(
+                reviewer="W04", review_paths=["tests"], review_goal="test regression"
+            )
             self.assertEqual(
                 self.change("propose", **a)["proposal"],
                 self.change("propose", **a)["proposal"],
@@ -1066,6 +1322,71 @@ class Connect(unittest.TestCase):
                 read.assert_not_called()
                 send.assert_not_called()
 
+    def test_metadata_projections(self):
+        from orvyn.connect import resources
+
+        item = {
+            "id": "item",
+            "gid": "item",
+            "uuid": "item",
+            "key": "item",
+            "fields": {"summary": "text", "updated": 1},
+            "name": "demo",
+            "private": True,
+            "is_private": True,
+            "closed": False,
+            "dateLastActivity": 1,
+            "completed": False,
+            "size": 1,
+            "lastModifiedDateTime": 1,
+            "modified_at": 1,
+            "updated_at": 1,
+            "updatedAt": 1,
+            "status": "on",
+            "type": "app",
+            "ownerId": "owner",
+            "title": "demo",
+            "secret": "private contents",
+        }
+        user = {
+            "id": "owner",
+            "uuid": "owner",
+            "accountId": "owner",
+            "data": {"gid": "owner"},
+            "team_user": {"user_id": "owner"},
+            "result": {"id": "owner"},
+        }
+        for provider, tools in resources.TOOLS.items():
+            res = "org/item" if provider in ("bitbucket", "gitea", "jira") else "item"
+            first = [{"owner": user}] if provider == "render" else user
+            field = {"asana": "data", "cloudflare": "result", "canva": "design"}.get(
+                provider
+            )
+            second = {field: item} if field else item
+            with (
+                self.subTest(provider=provider),
+                patch.object(
+                    adapters, "request", side_effect=[first, second] * 2
+                ) as request,
+            ):
+                pin = adapters.identify(provider, res, "key:token")
+                result = adapters.read(
+                    {"provider": provider, "resource": res, "identity": pin},
+                    "key:token",
+                    tools[0],
+                    {},
+                )
+                self.assertEqual(result["id"], "item")
+                self.assertNotIn("secret", result)
+                self.assertTrue(
+                    all(
+                        "token" not in call.args[1].split("?")[-1].split("/")[-1]
+                        for call in request.call_args_list
+                    )
+                )
+                with self.assertRaises(store.Problem):
+                    adapters.identify(provider, "../other", "key:token")
+
     def test_provider_identity_fixtures(self):
         shared = {
             "id": "object",
@@ -1162,6 +1483,15 @@ class Connect(unittest.TestCase):
             )
 
         with patch.object(adapters, "send", return_value="msg") as request:
+            with self.assertRaises(store.Problem):
+                self.change(
+                    "invoke",
+                    alias="work",
+                    worker="M01",
+                    tool="discord.send",
+                    args={"text": "no"},
+                    policies=[],
+                )
             op = send("first")
             self.assertEqual(send("first")["id"], op["id"])
             with self.assertRaises(store.Problem):
@@ -1370,6 +1700,46 @@ class Connect(unittest.TestCase):
                 "Slide 2\nincluded",
             )
 
+    def test_trial_and_revoked_excerpt(self):
+        from orvyn import operations
+
+        operations.save(
+            self.db,
+            "model_M01",
+            dict(profiles.profile(self.db, "M01"), model="fixture"),
+        )
+        args = {
+            "model": "fixture",
+            "model_digest": "pin",
+            "digest": lib.key(lib.builtin()[0]),
+            "fixture": "test",
+        }
+        with (
+            patch.object(policy, "local", return_value=True),
+            patch.object(
+                profiles, "catalog", return_value={"fixture": {"digest": "pin"}}
+            ),
+            patch("orvyn.local.generate", return_value="answer") as model,
+        ):
+            with self.assertRaises(store.Problem):
+                self.change("trial", **dict(args, model_digest="old"))
+            self.assertEqual(self.change("trial", **args)["output"], "answer")
+            model.assert_called_once()
+        self.account()
+        self.change(
+            "grant", worker="M01", name="work", tool="github.issue.read", level="read"
+        )
+        self.db.execute(
+            "INSERT INTO cx_drafts VALUES('abc','work','1','test secret',1)"
+        )
+        source = {"kind": "draft", "id": "abc", "revision": "1", "excerpt": "test"}
+        self.assertEqual(cx.evidence(self.db, [source])[0]["excerpt"], "test")
+        with self.assertRaises(store.Problem):
+            cx.evidence(self.db, [dict(source, excerpt="secret")])
+        self.change("revoke", name="work")
+        with self.assertRaises(store.Problem):
+            cx.evidence(self.db, [source])
+
     def test_mcp_stream(self):
         import io
 
@@ -1445,6 +1815,11 @@ class Browser(unittest.TestCase):
             page.get_by_text("0 external requests", exact=False).first.wait_for()
 
             click("✕")
+            click("Skills")
+            click("Use in chat")
+            chip = page.locator('[data-do="cx-unpin"]')
+            chip.first.click()
+            self.assertEqual(chip.count(), 0)
             click("Sign out")
             page.get_by_text("Signed out.", exact=False).wait_for()
             self.assertTrue(

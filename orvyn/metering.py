@@ -302,6 +302,9 @@ def reserve(db, run, worker, model, source, *, maximum=None, family=None):
     if maximum != 0:
         # A legacy reading-only allowance still needs positive headroom.
         legacy(db, amount or 1)
+        from .connect.teams import usage
+
+        usage(db, claim=amount)
     for p in scopes:
         require(
             p["mode"] != "hard" or maximum is not None,

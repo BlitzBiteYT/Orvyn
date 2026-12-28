@@ -39,6 +39,11 @@ def options(add):
             choose = p.add_mutually_exclusive_group(required=True)
             choose.add_argument("--resource")
             choose.add_argument(
+                "--browser-pick",
+                action="store_true",
+                help="Display choices on a temporary loopback page",
+            )
+            choose.add_argument(
                 "--pick",
                 action="store_true",
                 help="List provider-visible GitHub repositories or Drive file names in this terminal",
@@ -76,10 +81,16 @@ def options(add):
                 p.add_argument("--preview", action="store_true")
                 p.add_argument("--approve")
         if ns == "team":
+            sub.add_parser("index")
             p = sub.add_parser("export")
             p.add_argument("team", nargs="?")
             p.add_argument("--output", type=Path)
+            p.add_argument("--project", action="store_true")
             p = sub.add_parser("import")
+            p.add_argument("--name", default="imported")
+            p.add_argument(
+                "--skip", choices=profiles.SLOTS, action="append", default=[]
+            )
             p.add_argument("file", type=Path)
             p.add_argument("--preview", action="store_true")
             p.add_argument("--approve")
@@ -93,6 +104,9 @@ def options(add):
             p.add_argument("--project", choices=["current"], default="current")
             p.add_argument("--approve")
         if ns == "automation":
+            p = sub.add_parser("listen")
+            p.add_argument("alias")
+            p.add_argument("--port", type=int, default=8675)
             p = sub.add_parser("ingest")
             p.add_argument("alias")
             p.add_argument("file", type=Path)
@@ -117,6 +131,10 @@ def execute(db, a):
     ns, action = a.command, a.action
     project = cx.team(db)
     rev = project["revision"]
+    if action == "index":
+        from .teams import usage
+
+        return usage(db) or {"teams": {project["identity"]: project["name"]}}
     if action == "catalog":
         from .. import operations
         from ..store import write
@@ -216,7 +234,7 @@ def execute(db, a):
         adapters.online(db)
         cx.guard(db)
         adapters.cipher(db)
-        if getattr(a, "pick", False):
+        if getattr(a, "pick", False) or getattr(a, "browser_pick", False):
             require(
                 a.provider in ("github", "drive"),
                 "Select an exact resource for this connector.",
@@ -228,9 +246,12 @@ def execute(db, a):
             if a.client_id
             else {"token": access.private_prompt("Access token (hidden): ")}
         )
-        if getattr(a, "pick", False):
+        if getattr(a, "pick", False) or getattr(a, "browser_pick", False):
             a.resource, secret["selected_id"] = adapters.pick(
-                a.provider, secret["token"]
+                a.provider,
+                secret["token"],
+                browser=getattr(a, "browser_pick", False),
+                check=lambda: cx.guard(db),
             )
         if a.webhook_secret:
             require(a.provider == "github", "Only GitHub issue webhooks are supported.")
@@ -242,6 +263,13 @@ def execute(db, a):
         return cx.register(
             db, a.alias, a.provider, a.resource, secret, rev, renew=action == "renew"
         )
+    if action == "listen":
+        from .webhook import receiver
+
+        require(1024 <= a.port <= 65535, "Use a nonprivileged port.")
+        with receiver(db, a.alias, a.port) as server:
+            server.serve_forever()
+        return {"stopped": True}
     if action == "ingest":
         from .webhook import ingest
 
@@ -256,8 +284,7 @@ def execute(db, a):
         return {
             "trigger": json.loads(r[0]),
             "fixture": a.fixture,
-            "output": "local draft",
-            "external_requests": 0,
+            **cx.simulate(db, json.loads(r[0])),
         }
     payload = {"op": action}
     preview = {}
@@ -292,7 +319,8 @@ def execute(db, a):
     elif ns == "team":
         if action == "export":
             require(a.team in (None, project["name"]), "Select the active team.")
-            value = lib.template(db)
+            value = lib.project_template(db) if a.project else lib.template(db)
+            lib.validate_team(db, value)
             if a.output:
                 with a.output.open("x") as f:
                     json.dump(value, f, indent=2)
@@ -300,7 +328,20 @@ def execute(db, a):
             return value
         body = data(a.file)
         preview = lib.validate_team(db, body)
-        payload = {"op": "team-import", "name": "imported", "body": body}
+        if a.skip:
+            body["workers"] = [w for w in body["workers"] if w["worker"] not in a.skip]
+            if body["format"] == 2:
+                available = lib.skills(db)
+                body["requested"] = sorted(
+                    {
+                        t
+                        for w in body["workers"]
+                        for h in w["skills"]
+                        for t in available[h].get("requires", [])
+                    }
+                )
+            preview = lib.validate_team(db, body)
+        payload = {"op": "team-import", "name": lib.label(a.name), "body": body}
     elif action == "review":
         payload = data(a.file)
     elif action in ("invoke", "inspect", "test"):

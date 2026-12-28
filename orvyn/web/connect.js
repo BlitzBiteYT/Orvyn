@@ -22,6 +22,16 @@ const cxTime = (s) => new Date(s * 1000).toLocaleString();
 const cxTools = {
   GitHub: "github",
   GitLab: "gitlab",
+  Bitbucket: "bitbucket",
+  Gitea: "gitea",
+  OneDrive: "onedrive",
+  Jira: "jira",
+  Trello: "trello",
+  Asana: "asana",
+  Netlify: "netlify",
+  Cloudflare: "cloudflare",
+  Render: "render",
+  Canva: "canva",
   Vercel: "vercel",
   Sentry: "sentry",
   Linear: "linear",
@@ -505,6 +515,16 @@ async function cxAction(op, v) {
       vercel: "PROJECT_ID",
       sentry: "ISSUE_ID",
       linear: "ISSUE_ID",
+      bitbucket: "WORKSPACE/REPO",
+      gitea: "OWNER/REPO",
+      onedrive: "ITEM_ID",
+      jira: "CLOUD_ID/ISSUE",
+      trello: "CARD_ID",
+      asana: "TASK_ID",
+      netlify: "SITE_ID",
+      cloudflare: "ZONE_ID",
+      render: "SERVICE_ID",
+      canva: "DESIGN_ID",
       notion: "PAGE_ID",
       figma: "FILE_KEY",
       gmail: "MESSAGE_ID",
@@ -526,7 +546,7 @@ async function cxAction(op, v) {
           "orvyn connect add " + v + " --alias work --resource " + resource,
         ) +
         (["drive", "github"].includes(v)
-          ? "<p>To select from accessible names in the terminal, replace the resource option with <code>--pick</code>. For browser sign-in add <code>--client-id CLIENT_ID</code>. Google OAuth permits Drive-wide reads. The hub limits this connection to one selected file.</p>"
+          ? "<p>To select from accessible names in the terminal, replace the resource option with <code>--pick</code>. For a private browser list on the hub machine use <code>--browser-pick</code> and open the printed link. For browser sign-in add <code>--client-id CLIENT_ID</code>. Google OAuth permits Drive-wide reads. The hub limits this connection to one selected file.</p>"
           : "") +
         "<small>Install the connect extra. Set ORVYN_CONNECT_KEY to a private path outside the project and state directory. Run orvyn connect keygen once. Enter credentials only at the hidden terminal prompt.</small>",
     );
@@ -561,7 +581,7 @@ async function cxAction(op, v) {
         ) +
         cxBtn("grant", "Review access", v) +
         (a.provider === "drive"
-          ? "<small>For a Sheet use {&quot;range&quot;:&quot;Sheet1!A1:B5&quot;}. For Slides use {&quot;slides&quot;:[1,3]}.</small>"
+          ? "<small>For a new .txt copy, paste drive.folder.inspect into target. For a Sheet use {&quot;range&quot;:&quot;Sheet1!A1:B5&quot;}. For Slides use {&quot;slides&quot;:[1,3]}.</small>"
           : "") +
         (["gmail", "outlook"].includes(a.provider)
           ? "<small>Search and send require a dedicated mailbox alias with resource mailbox. Review all to, cc, bcc and inline .txt attachments.</small>"
@@ -573,6 +593,8 @@ async function cxAction(op, v) {
       $("#cx-args").value = JSON.stringify(
         {
           "drive.document.append": { target: {}, text: "" },
+          "drive.text.create": { target: {}, name: "copy.txt", text: "" },
+          "github.pull.verify": { number: 1 },
           "github.issue.read": { number: 1 },
           "github.issue.comment": { number: 1, revision: "", body: "" },
           "github.issue.edit": { number: 1, revision: "", title: "", body: "" },
@@ -1011,38 +1033,35 @@ async function cxAction(op, v) {
     );
     return;
   }
-  if (op === "simulate")
+  if (op === "simulate") {
+    const body = {
+      skill: cx.skills[$("#cx-guide").selectedIndex].digest,
+      trigger: val("trigger"),
+      source: val("trigger") === "github.issue.labeled" ? val("source") : "",
+      notify: val("notify"),
+      every: Number(val("every")),
+      cooldown: Number(val("delay")),
+      otherwise: val("otherwise"),
+      limit: Number(val("limit")),
+      expires: Math.floor(Date.now() / 1000) + Number(val("days")) * 86400,
+    };
+    const result = await api("connect", { op: "simulate", body });
     return cxReview(
-      {
-        op: "save-rule",
-        name: val("name"),
-        body: {
-          skill: cx.skills[$("#cx-guide").selectedIndex].digest,
-          trigger: val("trigger"),
-          source:
-            val("trigger") === "github.issue.labeled" ? val("source") : "",
-          notify: val("notify"),
-          every: Number(val("every")),
-          cooldown: Number(val("delay")),
-          otherwise: val("otherwise"),
-          limit: Number(val("limit")),
-          expires: Math.floor(Date.now() / 1000) + Number(val("days")) * 86400,
-        },
-      },
-      cxJson(
-        val("trigger") +
-          " → " +
-          val("guide") +
-          " → Private draft · 0 external requests" +
-          (val("notify")
-            ? " in simulation. Once enabled, send to " +
-              cx.accounts.find((a) => a.alias === val("notify")).resource +
-              " · Orvyn · " +
-              val("trigger") +
-              " · A private draft is ready for review."
-            : ""),
-      ),
+      { op: "save-rule", name: val("name"), body },
+      cxJson("Synthetic events one second apart · 0 external requests") +
+        (body.notify
+          ? cxJson({
+              destination: cx.accounts.find((a) => a.alias === body.notify)
+                .resource,
+              notice:
+                "Orvyn · " +
+                body.trigger +
+                " · A private draft is ready for review.",
+            })
+          : "") +
+        cxJson(result),
     );
+  }
   if (op === "settle")
     return cxDialog(
       "Settle external cost",

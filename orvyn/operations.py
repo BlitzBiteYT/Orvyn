@@ -26,6 +26,9 @@ def stopped(db, worker=None):
 
 
 def check_stop(db, worker=None):
+    from .connect.teams import running
+
+    running(db)
     hold = stopped(db, worker)
     require(not hold, f"Emergency stop · {hold[0]}" if hold else "")
 

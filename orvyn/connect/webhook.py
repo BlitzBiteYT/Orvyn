@@ -88,3 +88,65 @@ def ingest(db, alias, delivery, signature, raw):
         )
         service.log(db, "github.issue.labeled", keys[1])
         return {"duplicate": False, "issue": issue["number"]}
+
+
+def receiver(db, alias, port):
+    """Bind one alias and one hub lease to a loopback-only HTTP receiver."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from ..store import config
+
+    adapters.online(db)
+    service.guard(db)
+    version = service.connection(db, alias)["version"]
+    lease = config(db)["lease"]
+    require(adapters.enabled("RULES"), "Rules disabled.")
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(3)
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            try:
+                require(
+                    self.path == "/github"
+                    and not self.headers.get_all("Transfer-Encoding")
+                    and all(
+                        len(self.headers.get_all(k, [])) == 1
+                        for k in (
+                            "Content-Length",
+                            "X-GitHub-Event",
+                            "X-GitHub-Delivery",
+                            "X-Hub-Signature-256",
+                        )
+                    )
+                    and self.headers["X-GitHub-Event"] == "issues",
+                    "Invalid delivery.",
+                )
+                size = int(self.headers["Content-Length"])
+                require(0 < size <= 65536, "Invalid size.")
+                raw = self.rfile.read(size)
+                require(
+                    len(raw) == size
+                    and config(db)["lease"] == lease
+                    and service.connection(db, alias)["version"] == version,
+                    "Restart receiver.",
+                )
+                ingest(
+                    db,
+                    alias,
+                    self.headers["X-GitHub-Delivery"],
+                    self.headers["X-Hub-Signature-256"],
+                    raw,
+                )
+            except Exception:  # noqa: BLE001 - never disclose request or vault details
+                self.send_response(400)
+            else:
+                self.send_response(204)
+            self.end_headers()
+
+    return HTTPServer(("127.0.0.1", port), Handler)

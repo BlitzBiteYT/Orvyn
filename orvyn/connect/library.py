@@ -313,7 +313,86 @@ def template(db):
     }
 
 
+def project_template(db):
+    """Export trigger recipes only. Drop all aliases, destinations and counters."""
+    from .service import rule
+
+    recipes = []
+    for (raw,) in db.execute("SELECT body FROM cx_rules ORDER BY name"):
+        try:
+            body = rule(json.loads(raw))
+        except (Problem, ValueError, TypeError):
+            continue
+        if body.get("source") or body["trigger"].startswith("github."):
+            continue
+        recipes.append(
+            {k: v for k, v in body.items() if k not in ("notify", "source", "expires")}
+        )
+    data = template(db)
+    available = skills(db)
+    return dict(
+        data,
+        format=2,
+        recipes=recipes,
+        requested=sorted(
+            {
+                tool
+                for row in data["workers"]
+                for h in row["skills"]
+                for tool in available[h].get("requires", [])
+            }
+        ),
+    )
+
+
 def validate_team(db, data):
+    if type(data) is dict and data.get("format") == 2:
+        from .service import rule
+
+        require(
+            type(data["format"]) is int
+            and set(data) == {"format", "workers", "recipes", "requested"}
+            and type(data["recipes"]) is list
+            and len(data["recipes"]) <= 50,
+            "Invalid project template.",
+        )
+        validate_team(db, {"format": 1, "workers": data["workers"]})
+        available = skills(db)
+        for body in data["recipes"]:
+            require(
+                type(body) is dict
+                and set(body)
+                <= {"trigger", "skill", "limit", "cooldown", "every", "otherwise"}
+                and body.get("trigger") in ("submitted", "tested", "completed")
+                and body.get("skill") in available,
+                "Use portable, installed draft recipes.",
+            )
+            rule(dict(body, expires=int(time.time()) + 86400))
+        requested = sorted(
+            {
+                tool
+                for row in data["workers"]
+                for h in row["skills"]
+                for tool in available[h].get("requires", [])
+            }
+        )
+        require(
+            data["requested"] == requested, "Requests must match the installed skills."
+        )
+        return {
+            "current": project_template(db),
+            "incoming": data,
+            "omitted": [
+                "accounts",
+                "permissions",
+                "notifications",
+                "private sources",
+                "history",
+                "credentials",
+                "sessions",
+            ],
+        }
+
     require(
         isinstance(data, dict)
         and set(data) == {"format", "workers"}
@@ -337,5 +416,12 @@ def validate_team(db, data):
             and len({available[h]["id"] for h in row["skills"]}) == len(row["skills"]),
             "Invalid role or missing skill. Install each reviewed dependency first.",
         )
+        prior = set()
+        for h in row["skills"]:
+            require(
+                set(available[h].get("dependencies", [])) <= prior,
+                "Include dependencies before their dependants.",
+            )
+            prior.add(h)
         seen.add(row["worker"])
     return {"current": template(db), "incoming": data}

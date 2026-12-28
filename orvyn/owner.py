@@ -274,6 +274,8 @@ def api(db, s, a, d):
         access.local(db, SimpleNamespace(command="workspace"))
         if d["op"] == "overview":
             return dict(cx.overview(db), control=s.control)
+        if d["op"] == "simulate":
+            return cx.simulate(db, d["body"])
         if d["op"] == "draft":
             return cx.draft(db, d["id"])
         if d["op"] == "inspect-package":

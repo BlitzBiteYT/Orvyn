@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .. import plugins, policy
 from ..store import Problem, config, home, require, unique_fields
-from . import outbound
+from . import outbound, resources
 from .library import key, label
 
 DRIVE_TYPES = {
@@ -24,11 +24,13 @@ DRIVE_TYPES = {
     "application/vnd.google-apps.spreadsheet",
 }
 TOOLS = {
+    **resources.TOOLS,
     "github": [
         "github.issue.read",
         "github.issues.list",
         "github.branches.list",
         "github.pulls.list",
+        "github.pull.verify",
         "github.checks.list",
         "github.package.read",
         "github.compare.read",
@@ -46,7 +48,13 @@ TOOLS = {
     "outlook": ["outlook.message.read", "outlook.search", "outlook.send"],
     "dropbox": ["dropbox.metadata.read"],
     "supabase": ["supabase.project.read"],
-    "drive": ["drive.file.read", "drive.document.inspect", "drive.document.append"],
+    "drive": [
+        "drive.file.read",
+        "drive.document.inspect",
+        "drive.document.append",
+        "drive.folder.inspect",
+        "drive.text.create",
+    ],
     "discord": ["discord.send"],
     "telegram": ["telegram.send"],
     "slack": ["slack.send"],
@@ -58,6 +66,7 @@ WRITES = {
     *outbound.ISSUE,
     "teams.send",
     "drive.document.append",
+    "drive.text.create",
     "github.pull.create",
     "discord.send",
     "telegram.send",
@@ -208,7 +217,9 @@ def request(
     if token:
         h["Authorization"] = ("Bot " if bot else "Bearer ") + token
     body = None
-    if payload is not None:
+    if isinstance(payload, bytes):
+        body = payload
+    elif payload is not None:
         body = (urlencode(payload) if form else json.dumps(payload)).encode()
         h["Content-Type"] = (
             "application/x-www-form-urlencoded" if form else "application/json"
@@ -375,7 +386,13 @@ def protocol(exchange, invocation, inspect):
 
 def metadata(provider, res, t):
     """Pick fixed routes and return only the fields needed to review a single resource."""
-    label(res)
+    if provider in resources.TOOLS:
+        return resources.inspect(request, provider, res, t)
+    if provider in ("gmail", "outlook"):
+        require(re.fullmatch(r"[A-Za-z0-9_+=-]{1,256}", res), "Use a message ID.")
+        res = quote(res, safe="")
+    else:
+        label(res)
     if provider == "linear":
         q = "query Issue($id:String!){viewer{id} issue(id:$id){id identifier title updatedAt}}"
         data = request(
@@ -554,11 +571,24 @@ def drive_info(res, t):
         "www.googleapis.com",
         "/drive/v3/files/"
         + res
-        + "?fields=id,name,mimeType,version,trashed,driveId,parents,owners(permissionId),shared,capabilities(canEdit)&supportsAllDrives=true",
+        + "?fields=id,name,mimeType,version,trashed,driveId,parents,owners(permissionId),shared,ownedByMe,capabilities(canEdit,canAddChildren)&supportsAllDrives=true",
         t,
     )
     require(info["id"] == res and not info.get("trashed"), "File unavailable.")
     return info
+
+
+def folder(res, t):
+    info = drive_info(res, t)
+    require(
+        info["mimeType"] == "application/vnd.google-apps.folder"
+        and info.get("ownedByMe") is True
+        and info.get("shared") is False
+        and not info.get("driveId")
+        and info["capabilities"]["canAddChildren"],
+        "Select an unshared folder you own.",
+    )
+    return {k: info[k] for k in ("id", "name", "version", "shared", "ownedByMe")}
 
 
 def document(res, t):
@@ -589,8 +619,37 @@ def document(res, t):
 
 def read(row, t, tool, args):
     res = row["resource"]
+    if tool == "drive.folder.inspect":
+        require(not args, "Folder aliases take no arguments.")
+        return folder(res, t)
     if tool == "drive.document.inspect":
         return document(res, t)
+    if tool == "github.pull.verify":
+        require(
+            set(args) == {"number"}
+            and type(args["number"]) is int
+            and args["number"] > 0,
+            "Supply a draft number.",
+        )
+        number = args["number"]
+        data = request("api.github.com", f"/repos/{res}/pulls/{number}", t)
+        require(
+            data["number"] == number
+            and data["draft"] is True
+            and all(
+                data[k]["repo"]["full_name"].casefold() == res.casefold()
+                for k in ("head", "base")
+            ),
+            "Check the repository and draft.",
+        )
+        effect = {"title": data["title"], "body": data["body"]}
+        for k in ("base", "head"):
+            effect[k] = data[k]["ref"]
+            effect[k + "_sha"] = data[k]["sha"]
+        return {
+            "id": key(["github", res, "github.pull.create", effect]),
+            "number": number,
+        }
     if tool == "github.compare.read":
         require(
             set(args) == {"base", "head", "base_sha", "head_sha"},
@@ -889,6 +948,29 @@ def send(row, t, tool, args):
             "Verify the returned draft on GitHub.",
         )
         return str(response["number"])
+    if tool == "drive.text.create":
+        boundary = "orvyn_" + secrets.token_hex(24)
+        metadata = json.dumps(
+            {"name": args["name"], "parents": [res], "mimeType": "text/plain"}
+        )
+        body = (
+            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n"
+            f"--{boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{args['text']}\r\n--{boundary}--\r\n"
+        ).encode()
+        result = request(
+            "www.googleapis.com",
+            "/upload/drive/v3/files?uploadType=multipart&fields=id,name,parents,shared",
+            t,
+            body,
+            headers={"Content-Type": "multipart/related; boundary=" + boundary},
+        )
+        require(
+            result["parents"] == [res]
+            and result["name"] == args["name"]
+            and result["shared"] is False,
+            "Verify uploaded file.",
+        )
+        return result["id"]
     if tool == "drive.document.append":
         reply = request(
             "docs.googleapis.com",
@@ -965,12 +1047,13 @@ def token(db, row):
     return data["token"]
 
 
-def pick(provider, token, *, prompt=input):
-    """Explicit terminal-only enumeration before issuing any scoped connection."""
+def pick(provider, token, *, prompt=input, browser=False, check=lambda: None):
+    """Explicit owner enumeration before issuing any scoped connection."""
     require(provider in ("github", "drive"), "Only GitHub and Drive support selection.")
     query = prompt("Filter names (optional): ").strip().casefold()
     cursor = None
     for page in range(1, 101):
+        check()
         if provider == "github":
             records = request(
                 "api.github.com", f"/user/repos?per_page=30&page={page}", token
@@ -995,12 +1078,19 @@ def pick(provider, token, *, prompt=input):
             choices = [
                 (r["name"], r["id"], r["id"])
                 for r in result["files"]
-                if r["mimeType"] in DRIVE_TYPES
+                if r["mimeType"] in DRIVE_TYPES | {"application/vnd.google-apps.folder"}
             ]
         choices = [x for x in choices if query in x[0].casefold()]
-        for i, (name, res, _) in enumerate(choices, 1):
-            print(i, ascii(name), ascii(res))
-        answer = prompt("Select number, n for next page or Enter to cancel: ").strip()
+        if browser:
+            from .picker import select
+
+            answer = select(choices, more)
+        else:
+            for i, (name, res, _) in enumerate(choices, 1):
+                print(i, ascii(name), ascii(res))
+            answer = prompt(
+                "Select number, n for next page or Enter to cancel: "
+            ).strip()
         if answer == "n" and more:
             continue
         require(
