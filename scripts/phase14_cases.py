@@ -27,6 +27,12 @@ RECOVERY = sorted(TERMINAL) + [
     "tests.test_android",
 ]
 BROWSER = {
+    "tests.test_collaboration.Collaboration.test_owner_collaboration_browser",
+    "tests.test_develop.Develop.test_owner_browser",
+    "tests.test_develop.Develop.test_usage_browser",
+    "tests.test_goals.Goals.test_browser",
+    "tests.test_timeline.Timeline.test_replay_browser",
+    "tests.test_workspace.Workspace.test_owner_browser_approval",
     "tests.test_connect.Browser.test_workspace",
     "tests.test_living.Living.test_scene",
     "tests.test_timeline.Timeline.test_live_success_once",
@@ -76,7 +82,7 @@ def flatten(suite):
 
 
 def needs_browser(test):
-    return test in BROWSER or "browser" in test.rsplit(".", 1)[-1]
+    return test in BROWSER
 
 
 def blocker(test, capabilities):

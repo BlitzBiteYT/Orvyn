@@ -88,6 +88,10 @@ class Recovery(unittest.TestCase):
             status, _ = runner.run_case("test.never", Path(tmp) / "output")
             self.assertEqual(status, "TIMEOUT")
         capabilities = {"browser": "not available", "terminal": "no PTY"}
+        for name in runner.flatten(
+            unittest.defaultTestLoader.loadTestsFromTestCase(Recovery)
+        ):
+            self.assertFalse(runner.blocker(name, capabilities))
         for name in runner.TERMINAL:
             self.assertEqual(runner.blocker(name, capabilities), "no PTY")
         self.assertEqual(
