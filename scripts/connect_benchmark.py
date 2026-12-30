@@ -7,8 +7,6 @@ from contextlib import closing
 from threading import Event
 from unittest.mock import patch
 
-from playwright.sync_api import sync_playwright
-
 from orvyn import operations, store
 from orvyn.connect import adapters, service
 from tests.test_connect import Connect
@@ -82,29 +80,40 @@ def bench_stop():
 
 
 def bench_search():
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path="/usr/bin/chromium")
+        browser = pw.chromium.launch(executable_path="/usr/bin/chromium", timeout=15000)
         print("Chromium", browser.version)
         page = browser.new_page()
+        page.set_default_timeout(10000)
         page.set_content('<div id="cx-view"></div>')
         page.add_style_tag(path="orvyn/web/connect.css")
         page.add_script_tag(
             content="const btn=()=>'<button>page</button>',$=s=>document.querySelector(s),esc=x=>String(x).replace(/[&<>]/g,'');"
         )
         page.add_script_tag(path="orvyn/web/connect.js")
-        samples = page.evaluate("""() => {
-        cx={catalog:{Development:Array.from({length:1000},(_,i)=>"Integration "+i)}};
-        const samples=[];
-        for(let i=0;i<31;i++){
-            cxQuery="integration";
-            const start=performance.now();
-            cxView();
-            document.body.getBoundingClientRect();
-            samples.push(performance.now()-start);
-            if(document.querySelectorAll(".cx-card").length!==48 || !document.querySelector("#cx-count").textContent.endsWith("of 1000")) throw Error("Missing results");
-        }
-        return samples.slice(1);
+        page.evaluate("""() => {
+          cx={catalog:{Development:Array.from({length:1000},(_,i)=>"Integration "+i)}};
+          cxQuery="integration";
         }""")
+        # Give the browser event loop a turn between layouts on slow devices.
+        samples = []
+        for i in range(31):
+            elapsed = page.evaluate("""() => {
+                const start=performance.now();
+                cxView();
+                document.body.getBoundingClientRect();
+                const elapsed=performance.now()-start;
+                if(document.querySelectorAll(".cx-card").length!==48 ||
+                   !document.querySelector("#cx-count").textContent.endsWith("of 1000"))
+                    throw Error("Missing results");
+                return elapsed;
+            }""")
+            if i:
+                samples.append(elapsed)
+            if i % 5 == 0:
+                print("Search samples", i, "of 30", flush=True)
         report("Local search with layout", samples)
         browser.close()
 

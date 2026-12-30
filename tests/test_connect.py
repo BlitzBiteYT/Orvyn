@@ -1803,9 +1803,13 @@ class Connect(unittest.TestCase):
 
 class Browser(unittest.TestCase):
     def test_workspace(self):
-        if not devrunner.capabilities()["preview"]:
-            self.skipTest("No browser")
-        from playwright.sync_api import sync_playwright
+        # This exercises the local owner UI, not a project preview sandbox.
+        if not Path("/usr/bin/chromium").is_file():
+            self.skipTest("Chromium unavailable")
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("Playwright unavailable")
 
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             p = Pilot(tmp)

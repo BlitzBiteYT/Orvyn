@@ -4,6 +4,10 @@
 
 [Master plan](phase-14-master-plan.md) · [Operator guide and current capability matrix](../connect.md) · [Local tests](../../tests/test_connect.py)
 
+## Android recovery follow-up
+
+The ARM64 Debian PRoot report at `a037c3a` recorded seven tmux launch errors, missing update verification dependencies in a nested environment and a disposable hub shutdown timeout. The search benchmark timed out and the collaboration browser test stalled. The [recovery run](../connect.md#recover-a-run-on-android) checks these paths with per-test deadlines. Blocked PTYs, an unavailable browser and unsupported nested isolation remain coverage gaps. Linux results and simulated denials do not certify Android. A fresh handset run and the existing provider gates remain open.
+
 ## Follow-up against the master plan
 
 | Milestone | Changes since the first audit | Still open |

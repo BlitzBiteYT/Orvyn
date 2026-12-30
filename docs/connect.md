@@ -144,6 +144,20 @@ Use `--help` for prerequisites. Install the Connect and preview extras in each i
 
 Exit code 0 means all requested checks passed, 1 indicates a failed check or timeout, and 2 indicates incomplete coverage or a setup problem. Check the logs before sharing them. A local pass leaves live provider and device gates open.
 
+### Recover a run on Android
+
+In the existing Debian PRoot checkout with its virtual environment active, use the following command. It needs no Android root access. Use `--out /mnt` if you bound a private Termux reports directory to `/mnt` at login.
+
+```bash
+bash scripts/test-phase14.sh --recheck
+```
+
+This adds the nine cases that errored in the recovery report, the stalled collaboration browser case and tests of the recovery code. Each test prints its name and result and writes a checkpoint. Browser cases have 90 seconds each and other cases have 240 seconds. A browser timeout stops further browser launches for that runtime. The stop benchmark runs independently of Chromium.
+
+To resume an interrupted run, repeat the same command with `--resume PATH_TO_REPORT_FOLDER`. Use the folder printed at startup, even if it contains no final Markdown file. The runner requires the same revision, mode, Python runtimes and network isolation. It reuses passing cases only, repeats probes and build checks, and writes a new report. Reports from before checkpoint support require a fresh run.
+
+Run `orvyn doctor` to inspect tmux and isolation. A PTY permission error means tmux could not start a pane inside Debian. Check that the container has working `/dev/ptmx` and `/dev/pts`. Use manual tasks or a Linux hub if the host blocks PTYs. Isolated project execution requires kernel support for the nested sandbox. The owner UI can run independently. When Chromium cannot start, the report identifies blocked checks. Use `--no-browser` for an explicitly incomplete run. Keep missing device capabilities open for verification.
+
 ### Individual checks
 
 Run `python -m unittest -v tests.test_connect` with the connect extra, Playwright and Chromium. The suite covers scoped reads, revision conflicts, simulated publication, replay, recovery, rule limits, transfer, backups, team isolation and a 390 px workspace flow. Review skipped cases in the output.

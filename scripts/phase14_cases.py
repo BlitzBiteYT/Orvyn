@@ -23,6 +23,8 @@ TERMINAL = {
 RECOVERY = sorted(TERMINAL) + [
     "tests.test_distribution.Distribution.test_signed_updates_install_and_rollback",
     "tests.test_goals.Goals.test_window",
+    "tests.test_collaboration.Collaboration.test_owner_collaboration_browser",
+    "tests.test_android",
 ]
 BROWSER = {
     "tests.test_connect.Browser.test_workspace",
@@ -73,10 +75,14 @@ def flatten(suite):
             yield test.id()
 
 
+def needs_browser(test):
+    return test in BROWSER or "browser" in test.rsplit(".", 1)[-1]
+
+
 def blocker(test, capabilities):
     if test in TERMINAL:
         return capabilities["terminal"]
-    if test in BROWSER or "browser" in test.rsplit(".", 1)[-1]:
+    if needs_browser(test):
         return capabilities["browser"]
     return ""
 
@@ -98,9 +104,10 @@ def execute(test, dest):
 
 def run_case(test, dest):
     dest.unlink(missing_ok=True)
-    rc = bounded([sys.executable, __file__, "case", test, str(dest)], 240)
+    limit = 90 if needs_browser(test) else 240
+    rc = bounded([sys.executable, __file__, "case", test, str(dest)], limit)
     if rc in (124, 137):
-        return "TIMEOUT", "Exceeded the 240 second case deadline."
+        return "TIMEOUT", f"Exceeded the {limit} second case deadline."
     if rc or not dest.exists():
         return "ERROR", f"Test process exited {rc} without a usable result."
     return json.loads(dest.read_text())
@@ -136,7 +143,7 @@ def run(dest, package, probe_path, previous, *names):
         for n, test in enumerate(ids, 1):
             print(f"[{n}/{len(ids)}] {test}", flush=True)
             reason = blocker(test, capabilities)
-            if test in prior:
+            if test in prior and not reason:
                 row = dict(prior[test], resumed=True)
             else:
                 start = time.monotonic()
@@ -145,6 +152,11 @@ def run(dest, package, probe_path, previous, *names):
                     if reason
                     else run_case(test, Path(tmp) / "result.json")
                 )
+                if status == "TIMEOUT" and needs_browser(test):
+                    capabilities["browser"] = (
+                        f"Browser timed out in {test}. Retry with --resume."
+                    )
+                    Path(probe_path).write_text(json.dumps(capabilities))
                 row = {
                     "test": test,
                     "status": status,
@@ -156,6 +168,7 @@ def run(dest, package, probe_path, previous, *names):
                 " ->",
                 row["status"],
                 "previous run" if row.get("resumed") else f"{row['seconds']}s",
+                row["detail"] if row["status"] in ("SKIP", "TIMEOUT") else "",
                 flush=True,
             )
             failed |= row["status"] not in ("PASS", "SKIP")

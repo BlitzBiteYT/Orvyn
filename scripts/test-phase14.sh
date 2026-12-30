@@ -14,7 +14,7 @@ Tests the local codex/phase-14 commit, falling back to origin/codex/phase-14.
               The first interpreter builds the wheel and runs tooling.
 --out DIR     Parent for a unique private report folder (default .orvyn/reports).
 --full        Also run all other test modules from source on the first Python.
---recheck     Also rerun the nine Android recovery errors on the first Python.
+--recheck     Rerun Android errors, the stalled browser case and recovery tests.
 --no-browser  Explicitly skip browser cases and search timing. Returns incomplete.
 --resume DIR  Reuse passing cases from the same commit, runtime and options.
               Writes a new folder. Supply the previous options again.
@@ -28,6 +28,9 @@ Exit 0 = passed, 1 = failure or timeout, 2 = incomplete or setup error.
 HELP
 }
 die() { printf 'Phase 14: %s\n' "$*" >&2; exit 2; }
+# Parse the entire run before starting. Edits during a long run must not
+# change the remaining steps or corrupt the report.
+main() {
 full=0
 recheck=0
 no_browser=0
@@ -91,7 +94,7 @@ git -C "$root" archive "$sha" | tar -xf - -C "$src"
 cd "$src"
 # An allowlist avoids passing real Connect, OAuth, SSH, model or hub settings.
 # This isolates the network when supported, not the host filesystem.
-clean=(env -i "PATH=$PATH" "HOME=$tmp/home" LANG=C.UTF-8 TERM=xterm-256color
+clean=(env -i "TMUX_TMPDIR=$tmp" "PATH=$PATH" "HOME=$tmp/home" LANG=C.UTF-8 TERM=xterm-256color
        GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
        PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INDEX=1
        PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1)
@@ -150,7 +153,7 @@ run() {
     *) status=FAIL ;;
   esac
   record "$name" "$status" "$rc" "$((SECONDS-began))"
-  if ((rc)); then tail -n 8 "$report/logs/$name.log" >&2; fi
+  if [[ $status == TIMEOUT || $status == FAIL ]]; then tail -n 8 "$report/logs/$name.log" >&2; fi
 }
 
 driver=$src/scripts/phase14_cases.py
@@ -213,6 +216,11 @@ for p in ("pip","setuptools","wheel","cryptography","playwright"):
   if ((i == 0)); then
     if "$py" -I -c 'import sys,json; sys.exit(bool(json.load(open(sys.argv[1]))["browser"]))' "$probe"; then
       (cd "$src"; run benchmark-search 90 "$primary" -c 'from scripts.connect_benchmark import bench_search; bench_search()')
+      if grep -q $'^benchmark-search\tTIMEOUT\t' "$report/steps.tsv"; then
+        "$py" -I -c 'import json, pathlib, sys
+p=pathlib.Path(sys.argv[1])
+p.write_text(json.dumps(dict(json.loads(p.read_text()),browser="Search benchmark timed out. Retry with --resume.")))' "$probe"
+      fi
     else
       skip benchmark-search "Browser unavailable. See runtime-1-probe.log."
     fi
@@ -332,7 +340,7 @@ lines = ["# Orvyn Phase 14 local test report", "",
          f"**{len(cases)} test executions** across {report['unique_cases']} distinct test IDs. "
          f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['ERROR']} errors, {counts['TIMEOUT']} timeouts, {counts['SKIP']} skipped.",
          f"Reused {sum(bool(c.get('resumed')) for c in cases)} passing records from prior checks.",
-         "Nine Android regression checks requested." if int(recheck) else "",
+         "Android recovery checks requested." if int(recheck) else "",
          "Counts include repeated cases across runtimes and any overlapping regression checks.",
          "Extended source regressions " + ("requested." if int(full) else "omitted. Use `--full` to include them."),
          "", "## Check results", "", "| Check | Result | Exit | Seconds | Test results |",
@@ -375,3 +383,5 @@ lines += ["", "Keep this folder private. Review logs before sharing, especially 
 print(verdict, dict(counts), "\nReport:", base / "report.md", "\nJSON:", base / "report.json")
 sys.exit({"PASS":0, "FAIL":1, "INCOMPLETE":2}[verdict])
 PY
+}
+main "$@"
