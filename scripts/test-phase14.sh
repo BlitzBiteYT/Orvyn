@@ -6,13 +6,18 @@ umask 077
 usage() {
   cat <<'HELP'
 Usage: bash scripts/test-phase14.sh [--python EXE]... [--out DIR] [--full]
-                                  [--require-isolation] [--remote-ref]
+                                  [--require-isolation] [--remote-ref] [--recheck]
+                                  [--no-browser] [--resume REPORT_FOLDER]
 Tests the local codex/phase-14 commit, falling back to origin/codex/phase-14.
 --remote-ref uses the cached origin ref only. No fetch, checkout or merge.
 --python EXE  Select Python 3.10+ (repeat for a matrix, default python3).
               The first interpreter builds the wheel and runs tooling.
 --out DIR     Parent for a unique private report folder (default .orvyn/reports).
 --full        Also run all other test modules from source on the first Python.
+--recheck     Also rerun the nine Android recovery errors on the first Python.
+--no-browser  Explicitly skip browser cases and search timing. Returns incomplete.
+--resume DIR  Reuse passing cases from the same commit, runtime and options.
+              Writes a new folder. Supply the previous options again.
 --require-isolation  Stop if a loopback-only Bubblewrap network is unavailable.
 
 Use a trusted local checkout. Needs Bash, git, tar, GNU timeout, Python, pip,
@@ -24,6 +29,9 @@ HELP
 }
 die() { printf 'Phase 14: %s\n' "$*" >&2; exit 2; }
 full=0
+recheck=0
+no_browser=0
+previous=
 isolate=0
 remote=0
 out=
@@ -34,12 +42,17 @@ while (($#)); do
     --out) [[ -n ${2:-} ]] || die 'Supply a report folder.'; out=$2; shift ;;
     --python) [[ -n ${2:-} ]] || die 'Supply a Python executable.'; pythons+=("$2"); shift ;;
     --full) full=1 ;;
+    --recheck) recheck=1 ;;
+    --no-browser) no_browser=1 ;;
+    --resume) [[ -d ${2:-} ]] || die 'Supply a previous report folder.'
+              previous=$(cd -- "$2" && pwd -P); shift ;;
     --remote-ref) remote=1 ;;
     --require-isolation) isolate=1 ;;
     *) usage >&2; die "Unknown option $1" ;;
   esac
   shift
 done
+(( !full || !recheck )) || die 'Select --full or --recheck.'
 for tool in git tar timeout mktemp; do
   command -v "$tool" >/dev/null || die "Missing prerequisite $tool"
 done
@@ -83,8 +96,15 @@ clean=(env -i "PATH=$PATH" "HOME=$tmp/home" LANG=C.UTF-8 TERM=xterm-256color
        PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INDEX=1
        PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1)
 network='Local fixtures only. OS network isolation unavailable.'
-sandbox=(bwrap --unshare-net --die-with-parent --bind / / --dev /dev --cap-drop ALL)
-if "${clean[@]}" "${sandbox[@]}" /bin/true 2>/dev/null; then
+# This is a network-only boundary. Keep the existing PTYs, including the
+# Android devpts mount. PRoot can emulate a successful unshare, so check it.
+sandbox=(bwrap --unshare-net --die-with-parent --bind / / --dev-bind /dev /dev --cap-drop ALL)
+parent_net=$(readlink /proc/self/ns/net || true)
+if [[ -n $parent_net ]] && timeout -k 3s 15s "${clean[@]}" "${sandbox[@]}" "$primary" -I -c '
+import os, socket, sys
+ok = os.readlink("/proc/self/ns/net") != sys.argv[1]
+ok &= {name for _,name in socket.if_nameindex()} == {"lo"}
+sys.exit(not ok)' "$parent_net" 2>/dev/null; then
   clean+=("${sandbox[@]}")
   network='Loopback-only Bubblewrap network namespace for every check.'
 elif ((isolate)); then
@@ -92,6 +112,16 @@ elif ((isolate)); then
 fi
 echo "$network"
 printf '%s\n' "$network" > "$report/network.txt"
+{
+  printf '%s\n' "$sha" "$full" "$recheck" "$no_browser" "$network"
+  for py in "${pythons[@]}"; do
+    "$py" -I -c 'import sys,platform;print(sys.executable,sys.version,platform.machine())'
+  done
+} > "$report/identity.txt"
+if [[ -n $previous ]]; then
+  cmp -s "$report/identity.txt" "$previous/identity.txt" || die 'Resume requires matching commit, runtimes and options.'
+  echo "Reusing passing cases from $previous"
+fi
 : > "$report/steps.tsv"
 
 record() {
@@ -107,68 +137,29 @@ run() {
   shift 2
   if ! command -v "$1" >/dev/null; then skip "$name" "Missing executable $1"; return; fi
   printf 'Running %s ...\n' "$name"
-  timeout --kill-after=15s "$limit" "${clean[@]}" "$@" > "$report/logs/$name.log" 2>&1 || rc=$?
+  if [[ $name == runtime-*-connect || $name == regressions ]]; then
+    timeout --kill-after=15s "$limit" "${clean[@]}" "$@" 2>&1 |
+      tee "$report/logs/$name.log" | sed -un '/^\[[0-9]/p; /^ ->/p' || rc=$?
+  else
+    timeout --kill-after=15s "$limit" "${clean[@]}" "$@" > "$report/logs/$name.log" 2>&1 || rc=$?
+  fi
   case $rc in
     0) ;;
     124|137) status=TIMEOUT ;;
+    3) if [[ $name == runtime-*-connect || $name == regressions ]]; then status=PARTIAL; else status=FAIL; fi ;;
     *) status=FAIL ;;
   esac
   record "$name" "$status" "$rc" "$((SECONDS-began))"
   if ((rc)); then tail -n 8 "$report/logs/$name.log" >&2; fi
 }
 
-# Capture exact case IDs, outcomes and durations without parsing unittest prose.
-cat > "$tmp/cases.py" <<'PY'
-import json, pathlib, sys, time, unittest
-import orvyn
-dest, package, *names = sys.argv[1:]
-print("Python", sys.version, "\nOrvyn", orvyn.__file__)
-if pathlib.Path(orvyn.__file__).resolve().parent != pathlib.Path(package).resolve() / "orvyn":
-    raise SystemExit("Unexpected import location")
-class Result(unittest.TextTestResult):
-    def startTest(self, test):
-        self.began = time.monotonic()
-        self.events = []
-        super().startTest(test)
-    def addSuccess(self, test):
-        self.events.append(("PASS", ""))
-        super().addSuccess(test)
-    def addSkip(self, test, reason):
-        self.events.append(("SKIP", reason))
-        super().addSkip(test, reason)
-    def addFailure(self, test, err):
-        self.events.append(("FAIL", str(err[1])))
-        super().addFailure(test, err)
-    def addError(self, test, err):
-        self.events.append(("ERROR", str(err[1])))
-        super().addError(test, err)
-    def addSubTest(self, test, subtest, err):
-        if err:
-            self.events.append(("FAIL", f"{subtest}: {err[1]}"))
-        super().addSubTest(test, subtest, err)
-    def addExpectedFailure(self, test, err):
-        self.events.append(("SKIP", "Expected failure"))
-        super().addExpectedFailure(test, err)
-    def addUnexpectedSuccess(self, test):
-        self.events.append(("FAIL", "Unexpected success"))
-        super().addUnexpectedSuccess(test)
-    def stopTest(self, test):
-        state = max((s for s, _ in self.events), key=["PASS","SKIP","FAIL","ERROR"].index, default="ERROR")
-        entry = dict(test=test.id(), status=state, seconds=round(time.monotonic()-self.began, 4),
-                     detail="\n".join(d for _, d in self.events if d)[:4096])
-        with open(dest, "a", encoding="utf-8") as f:
-            print(json.dumps(entry), file=f)
-        super().stopTest(test)
-
-suite = unittest.defaultTestLoader.loadTestsFromNames(names)
-result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(suite)
-sys.exit(not (result.testsRun and result.wasSuccessful()))
-PY
-run lint 120 ruff check orvyn tests scripts/connect_benchmark.py scripts/connect_fixture.py examples/connect/local_mcp.py
-run formatting 120 ruff format --check orvyn tests scripts/connect_benchmark.py scripts/connect_fixture.py examples/connect/local_mcp.py
+driver=$src/scripts/phase14_cases.py
+[[ -f $driver ]] || die 'This commit predates the resumable test runner.'
+run lint 120 ruff check orvyn tests scripts/connect_benchmark.py scripts/connect_fixture.py scripts/phase14_cases.py examples/connect/local_mcp.py
+run formatting 120 ruff format --check orvyn tests scripts/connect_benchmark.py scripts/connect_fixture.py scripts/phase14_cases.py examples/connect/local_mcp.py
 for part in connect owner; do run "javascript-$part" 30 node --check "orvyn/web/$part.js"; done
 run sdk-fixtures 120 "$primary" -m scripts.connect_fixture
-run benchmark 180 "$primary" -m scripts.connect_benchmark
+run benchmark-stop 90 "$primary" -c 'from scripts.connect_benchmark import bench_stop; bench_stop()'
 run wheel-build 240 "$primary" -m pip wheel --no-index --no-deps --no-build-isolation --no-cache-dir -w "$tmp/wheels" .
 wheels=("$tmp"/wheels/orvyn-*-py3-none-any.whl)
 cp -R tests examples "$tmp/check/"
@@ -213,27 +204,41 @@ print(sys.executable)
 for p in ("pip","setuptools","wheel","cryptography","playwright"):
     try: print(p,version(p))
     except PackageNotFoundError: print(p,"missing")'
-  run "$tag-connect" 900 env "PYTHONPATH=$tmp/check:$package" "$py" "$tmp/cases.py" \
-    "$report/$tag-connect.jsonl" "$package" tests.test_connect "${related[@]}"
+  probe="$report/$tag-probe.json"
+  run "$tag-probe" 75 env "PYTHONPATH=$tmp/check:$package" "$py" "$driver" probe "$probe" "$no_browser"
+  if [[ ! -s $probe ]]; then
+    echo '{"terminal":"Terminal probe failed","browser":"Browser probe failed"}' > "$probe"
+  fi
+  cat "$probe"; echo
+  if ((i == 0)); then
+    if "$py" -I -c 'import sys,json; sys.exit(bool(json.load(open(sys.argv[1]))["browser"]))' "$probe"; then
+      (cd "$src"; run benchmark-search 90 "$primary" -c 'from scripts.connect_benchmark import bench_search; bench_search()')
+    else
+      skip benchmark-search "Browser unavailable. See runtime-1-probe.log."
+    fi
+  fi
+  run "$tag-connect" 1800 env "PYTHONPATH=$tmp/check:$package" "$py" "$driver" suite \
+    "$report/$tag-connect.jsonl" "$package" "$probe" "$previous" tests.test_connect "${related[@]}"
 done
-if ((full)); then
+if ((full || recheck)); then
   cd "$src"
   modules=()
   for path in tests/test_*.py; do
     [[ $path == tests/test_connect.py ]] || modules+=("tests.${path:6:-3}")
   done
-  run regressions 5400 env "PYTHONPATH=$src" "$primary" "$tmp/cases.py" \
-    "$report/regressions.jsonl" "$src" "${modules[@]}"
+  if ((recheck)); then modules=(recheck); fi
+  run regressions 5400 env "PYTHONPATH=$src" "$primary" "$driver" suite \
+    "$report/regressions.jsonl" "$src" "$report/runtime-1-probe.json" "$previous" "${modules[@]}"
 fi
 
 # Build a standalone Markdown report and a machine-readable equivalent.
-"$primary" -I - "$report" "$sha" "$ref" "$cached" "$start" "$full" "$package" <<'PY'
+"$primary" -I - "$report" "$sha" "$ref" "$cached" "$start" "$full" "$package" "$recheck" "$previous" <<'PY'
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 import html, json, re, sys, time
 
-folder, commit, ref, cached, started, full, package = sys.argv[1:]
+folder, commit, ref, cached, started, full, package, recheck, previous = sys.argv[1:]
 base = Path(folder)
 steps, cases, metrics, runtimes = [], [], [], {}
 clock = int(started)
@@ -258,15 +263,17 @@ for row in read("steps.tsv").splitlines():
         cases.extend(rows)
         step["counts"] = dict(Counter(c["status"] for c in rows))
         if status == "PASS":
-            if not rows or any(c["status"] in {"FAIL","ERROR"} for c in rows):
+            if not rows or any(c["status"] in {"FAIL","ERROR","TIMEOUT"} for c in rows):
                 step.update(status="FAIL", note="No test records or failing cases")
             elif any(c["status"] == "SKIP" for c in rows) or "skipped=" in read(log):
                 step["status"] = "PARTIAL"
-    elif name.startswith("runtime-"):
+    elif re.fullmatch(r"runtime-\d+", name):
         runtimes[name] = read(log).strip()
-    elif name == "benchmark":
+    elif name in ("benchmark-stop", "benchmark-search"):
         for label, prefix, target in [("Stop acknowledgement", "Local stop commit during held delivery", 1000),
                                       ("Search 1,000 entries", "Local search with layout", 300)]:
+            if prefix.startswith("Local stop") != (name == "benchmark-stop"):
+                continue
             found = re.search("^" + re.escape(prefix) +
                 r" (\d+) samples, milliseconds, p95 ([0-9.]+) maximum ([0-9.]+)$", read(log), re.M)
             if found:
@@ -304,7 +311,7 @@ duration = int(time.time()) - clock
 timestamp = datetime.fromtimestamp(clock, timezone.utc).isoformat()
 report = dict(status=verdict, commit=commit, ref=ref, cached_origin=cached, started_utc=timestamp,
               seconds=duration, network=network, live_providers_tested=False,
-              extended_regressions=bool(int(full)), runtimes=runtimes,
+              extended_regressions=bool(int(full)), android_recheck=bool(int(recheck)), resumed_from=previous, runtimes=runtimes,
               tested_from="installed wheel" if Path(package).name=="pkg" else "source", steps=steps, counts=dict(counts), cases=cases,
               unique_cases=len({c["test"] for c in cases}), benchmarks=metrics)
 (base / "report.json").write_text(json.dumps(report, indent=2)+"\n")
@@ -323,7 +330,9 @@ lines = ["# Orvyn Phase 14 local test report", "",
          "provider permissions, delivery, charges, remote phones and native Termux remain unverified. "
          "A passing run alone does not establish merge readiness.", "",
          f"**{len(cases)} test executions** across {report['unique_cases']} distinct test IDs. "
-         f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['ERROR']} errors, {counts['SKIP']} skipped.",
+         f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['ERROR']} errors, {counts['TIMEOUT']} timeouts, {counts['SKIP']} skipped.",
+         f"Reused {sum(bool(c.get('resumed')) for c in cases)} passing records from prior checks.",
+         "Nine Android regression checks requested." if int(recheck) else "",
          "Counts include repeated cases across runtimes and any overlapping regression checks.",
          "Extended source regressions " + ("requested." if int(full) else "omitted. Use `--full` to include them."),
          "", "## Check results", "", "| Check | Result | Exit | Seconds | Test results |",
@@ -332,10 +341,10 @@ for s in steps:
     notes = ", ".join(f"{n} {key}" for key,n in s.get("counts",{}).items())
     lines.append(f"| [{s['name']}]({s['log']}) | {s['status']} | {s['exit_code'] if s['exit_code'] is not None else '—'} | {s['seconds']} | {cell(notes)} |")
 lines += ["", "## Connector and feature coverage", "",
-          "| Area | Passed | Failed | Errors | Skipped |", "|---|---:|---:|---:|---:|"]
+          "| Area | Passed | Failed | Errors | Timeouts | Skipped |", "|---|---:|---:|---:|---:|---:|"]
 for area in dict.fromkeys([*groups, *(c['area'] for c in cases)]):
     totals = Counter(c["status"] for c in cases if c["area"] == area)
-    lines.append(f"| {cell(area)} | {totals['PASS']} | {totals['FAIL']} | {totals['ERROR']} | {totals['SKIP']} |")
+    lines.append(f"| {cell(area)} | {totals['PASS']} | {totals['FAIL']} | {totals['ERROR']} | {totals['TIMEOUT']} | {totals['SKIP']} |")
 lines += ["", "## Performance", "", "Local acknowledgement excludes provider cancellation. Search includes layout for the first page.",
           "", "| Measurement | Samples | p95 ms | Maximum ms | Target ms | Result |", "|---|---:|---:|---:|---:|---|"]
 for m in metrics:
@@ -355,12 +364,12 @@ for s in steps:
                   block("\n".join(read(s["log"]).splitlines()[-40:])), ""]
 lines += ["", "## Environment and build evidence", ""]
 for s in steps:
-    if s["name"] in runtimes or s["name"] in {"packaged-assets","sdk-fixtures","benchmark"}:
+    if s["name"] in runtimes or s["name"].endswith("-probe") or s["name"] in {"packaged-assets","sdk-fixtures","benchmark-stop","benchmark-search"}:
         lines += ["### "+s["name"], "", block(read(s["log"])[:2400]), ""]
 lines += ["## Individual test results", "", "| Suite | Area | Test | Result | Seconds |",
           "|---|---|---|---|---:|"]
 for c in cases:
-    lines.append(f"| {c['suite']} | {cell(c['area'])} | `{c['test']}` | {c['status']} | {c['seconds']:.3f} |")
+    lines.append(f"| {c['suite']} | {cell(c['area'])} | `{c['test']}` | {c['status']}{' (reused)' if c.get('resumed') else ''} | {c['seconds']:.3f} |")
 lines += ["", "Keep this folder private. Review logs before sharing, especially after failures.", ""]
 (base / "report.md").write_text("\n".join(lines), encoding="utf-8")
 print(verdict, dict(counts), "\nReport:", base / "report.md", "\nJSON:", base / "report.json")

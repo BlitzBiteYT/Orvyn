@@ -25,6 +25,13 @@ def inspect():
             "termux-notification",
         )
     }
+    from . import devrunner, providers
+
+    terminal = (
+        "not probed offline"
+        if policy.isolated
+        else providers.terminal_check() or "ready"
+    )
     git_version = None
     if tools["git"]:
         try:
@@ -48,6 +55,8 @@ def inspect():
         "sqlite": sqlite3.sqlite_version,
         "git": git_version,
         "tools": tools,
+        "tmux_terminal": terminal,
+        "isolated_tools": devrunner.capabilities() if not policy.isolated else None,
         "offline_project": policy.isolated,
         "runner_filter": policy.supported(),
         "cryptography": bool(importlib.util.find_spec("cryptography")),

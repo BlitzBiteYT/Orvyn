@@ -163,3 +163,49 @@ def find_pane(session):
     except (OSError, subprocess.SubprocessError):
         return None
     return pane if pane_alive(pane, session) else None
+
+
+def terminal_check():
+    """Prove tmux can create a PTY without touching an owner's sessions."""
+    import os
+
+    binary = shutil.which("tmux")
+    if not binary:
+        return "tmux not installed"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [binary, "-f", "/dev/null", "-S", str(Path(tmp) / "probe")]
+            env = {
+                "PATH": os.environ.get("PATH", os.defpath),
+                "HOME": tmp,
+                "TERM": "xterm",
+                "SHELL": "/bin/sh",
+            }
+
+            def probe(*args):
+                return subprocess.run(
+                    [*cmd, *args],
+                    env=env,
+                    cwd=tmp,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+
+            try:
+                result = probe(
+                    "new-session", "-d", "-P", "-F", "#{pane_tty}", "sleep", "15"
+                )
+                if result.returncode or not result.stdout.strip().startswith("/dev/"):
+                    if "permission denied" in result.stderr.lower():
+                        return "tmux PTY permission denied. Check /dev/ptmx and /dev/pts in the current container."
+                    return "tmux could not allocate a terminal."
+                if probe("display-message", "-p", "#{pane_dead}").stdout.strip() != "0":
+                    return "tmux could not start a live pane."
+            finally:
+                probe("kill-server")
+    except (OSError, subprocess.SubprocessError):
+        return "tmux terminal probe unavailable or timed out."
+    return ""

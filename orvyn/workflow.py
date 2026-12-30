@@ -588,6 +588,11 @@ def start(db, args):
             shutil.which("tmux") and shutil.which("codex"),
             "Install tmux and Codex CLI.",
         )
+        terminal_error = providers.terminal_check()
+        require(
+            not terminal_error,
+            terminal_error + " Use --manual or a hub with working PTYs.",
+        )
         if not parallel(cfg) and not args.profile:
             git.clean_at(cfg["repo"], start_sha)
             require(

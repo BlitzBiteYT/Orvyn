@@ -4,6 +4,7 @@ import base64
 import codecs
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -108,16 +109,39 @@ def capabilities():
         supported = False
     if supported:
         try:
-            supported = (
-                subprocess.run(
-                    ROOT
-                    + ["--size", str(MIB), "--tmpfs", "/work", *INNER, "/bin/true"],
-                    check=False,
-                    capture_output=True,
-                    timeout=3,
-                ).returncode
-                == 0
+            # PRoot can report successful namespace setup without an isolated
+            # kernel view. Check the nested runner itself before accepting work.
+            probe = """import os,socket,sys
+if not all(os.readlink('/proc/self/ns/'+kind) != parent
+           for kind,parent in zip(('net','mnt'),sys.argv[1:])):
+    sys.exit(1)
+if {name for _,name in socket.if_nameindex()} - {'lo'}:
+    sys.exit(1)
+if not os.statvfs('/').f_flag & os.ST_RDONLY:
+    sys.exit(1)
+print('isolated')
+"""
+            result = subprocess.run(
+                ROOT
+                + [
+                    "--size",
+                    str(MIB),
+                    "--tmpfs",
+                    "/work",
+                    *INNER,
+                    "/usr/bin/python3",
+                    "-I",
+                    "-S",
+                    "-c",
+                    probe,
+                    os.readlink("/proc/self/ns/net"),
+                    os.readlink("/proc/self/ns/mnt"),
+                ],
+                check=False,
+                capture_output=True,
+                timeout=5,
             )
+            supported = result.returncode == 0 and result.stdout.strip() == b"isolated"
         except (OSError, subprocess.SubprocessError):
             supported = False
     return {

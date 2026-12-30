@@ -45,12 +45,18 @@ if (root/"bin/orvyn").exists() or (root/"bin/orvyn").is_symlink():
     sys.exit("Refusing to overwrite an existing launcher")' "$prefix"
 version="$prefix/versions/$id"
 mkdir "$version"
-"$python" -I -m venv --system-site-packages "$version"
+base=$("$python" -I -c 'import pathlib,sys; print(pathlib.Path(sys.executable).resolve())')
+"$base" -I -m venv --system-site-packages "$version"
 "$version/bin/python" -I -m pip --isolated install --no-index --no-build-isolation --no-deps --ignore-installed "$package"
 "$version/bin/python" -I -c 'import importlib.util,pathlib,sys
 spec=importlib.util.find_spec("orvyn")
 if not spec or not pathlib.Path(spec.origin).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve()):
     sys.exit("Orvyn was not installed in the managed environment")'
+# A child venv cannot see the invoking venv's optional crypto dependencies.
+helper=$("$version/bin/python" -I -c 'import pathlib,sysconfig; print(pathlib.Path(sysconfig.get_path("purelib"))/"orvyn/managed_deps.py")')
+if [ -f "$helper" ]; then
+    "$python" -I "$helper" "$version"
+fi
 "$version/bin/python" -I -m orvyn --version
 shell=$(command -v sh)
 {

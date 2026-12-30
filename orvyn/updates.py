@@ -191,7 +191,10 @@ def stage(db, a, release, root):
     with tempfile.TemporaryDirectory(dir=home()) as tmp:
         package = Path(tmp) / filename
         package.write_bytes(data)
-        run(sys.executable, ["-m", "venv", "--system-site-packages", str(directory)])
+        run(
+            Path(sys.executable).resolve(),
+            ["-m", "venv", "--system-site-packages", str(directory)],
+        )
         python = directory / "bin/python"
         run(
             python,
@@ -205,6 +208,10 @@ def stage(db, a, release, root):
                 "--ignore-installed",
                 str(package),
             ],
+        )
+        run(
+            sys.executable,
+            [str(Path(__file__).with_name("managed_deps.py")), str(directory)],
         )
         package_digest(directory)
         require(
@@ -250,7 +257,14 @@ def package_digest(directory):
         "Incomplete managed application.",
     )
     files = [directory / "pyvenv.cfg"]
-    for path in packages[0].rglob("*"):
+    site = packages[0].parent
+    # Include vendored runtime dependencies in the rollback integrity check.
+    for path in site.rglob("*"):
+        top = path.relative_to(site).parts[0]
+        if top != "orvyn" and not top.startswith(
+            ("cryptography", "cffi", "_cffi_backend.", "typing_extensions", "pycparser")
+        ):
+            continue
         require(not path.is_symlink(), "Linked application files are unsupported.")
         if path.is_file() and "__pycache__" not in path.parts:
             files.append(path)

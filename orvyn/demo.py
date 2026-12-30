@@ -96,11 +96,28 @@ class Pilot:
         require("Orvyn" in self.hub.stdout.readline(), "Could not start the demo hub.")
 
     def stop(self, crash=False):
-        if self.hub and self.hub.poll() is None:
-            self.hub.send_signal(signal.SIGKILL if crash else signal.SIGINT)
-            self.hub.wait(timeout=10)
-        if self.hub:
-            self.hub.stdout.close()
+        hub = self.hub
+        if not hub:
+            return
+        try:
+            if hub.poll() is None:
+                hub.send_signal(signal.SIGKILL if crash else signal.SIGINT)
+                try:
+                    hub.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    # Only escalate the disposable child owned by this Pilot.
+                    print(
+                        "Demo hub did not stop on interrupt. Terminating.",
+                        file=sys.stderr,
+                    )
+                    hub.terminate()
+                    try:
+                        hub.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        hub.kill()
+                        hub.wait(timeout=5)
+        finally:
+            hub.stdout.close()
 
     def draft(self):
         self.cli("plan", "Add version output", "--file", self.plan)

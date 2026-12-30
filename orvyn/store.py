@@ -334,7 +334,7 @@ def serve(db):
                 monitor(db)
             else:
                 while True:
-                    time.sleep(60)
+                    stop.wait(0.5)
         except KeyboardInterrupt:
             stop.set()
             if channel:
