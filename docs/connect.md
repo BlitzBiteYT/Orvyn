@@ -122,6 +122,30 @@ The owner CLI shows team names, IDs, aggregate committed cents and unpriced obli
 
 ## Verification and release boundary
 
+### Local Phase 14 report
+
+From an Orvyn checkout with the Phase 14 branch available locally, run the following command.
+
+```bash
+bash scripts/test-phase14.sh
+```
+
+The script tests the committed tip of `codex/phase-14` in a temporary snapshot, falling back to the cached `origin/codex/phase-14` ref. It never switches branches, fetches updates or includes working tree edits. Compare the recorded commit with the revision you intend to test.
+
+Each run writes a private folder under `.orvyn/reports/` with `report.md`, `report.json`, per-case timings and step logs. Use `--out DIR` to choose another parent folder. The default covers the Connect suite, seven related regression cases, SDK fixtures, syntax and style checks, wheel assets and performance targets. Use `--full` for the remaining source test modules on the first interpreter. This can take considerably longer. Some regression cases require a provisioned model or an opt-in large upload and may skip.
+
+For a two-version run with enforced Linux network isolation, supply both installed interpreters.
+
+```bash
+bash scripts/test-phase14.sh --python python3.12 --python python3.10 --require-isolation
+```
+
+Use `--help` for prerequisites. Install the Connect and preview extras in each interpreter beforehand. The first interpreter builds a single pure Python wheel using local tools. Tests run with a fresh home and without inherited provider credentials. Bubblewrap restricts networking to loopback where available. Without it the script reports the missing isolation and uses the same mocked providers unless `--require-isolation` is set. Only run trusted code. The network namespace does not isolate host files.
+
+Exit code 0 means all requested checks passed, 1 indicates a failed check or timeout, and 2 indicates incomplete coverage or a setup problem. Check the logs before sharing them. A local pass leaves live provider and device gates open.
+
+### Individual checks
+
 Run `python -m unittest -v tests.test_connect` with the connect extra, Playwright and Chromium. The suite covers scoped reads, revision conflicts, simulated publication, replay, recovery, rule limits, transfer, backups, team isolation and a 390 px workspace flow. Review skipped cases in the output.
 
 The [release audit](roadmap/phase-14-audit.md) lists outstanding capabilities and verification gaps. All live provider gates remain open. Keep this branch out of main until the applicable requirements have been met or the owner has explicitly changed the release scope.
